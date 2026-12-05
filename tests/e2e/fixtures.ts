@@ -1,0 +1,76 @@
+import { test as base, expect, type Page } from '@playwright/test'
+import type pg from 'pg'
+import { SmsSink } from '../support/sms-sink'
+import { readLocalStack, randomIndianMobile } from '../support/local-stack'
+import { authPhone, backdateOtp, dbClient } from '../integration/helpers'
+
+type WorkerFixtures = { sink: SmsSink; db: pg.Client; createdPhones: Set<string> }
+
+export const test = base.extend<object, WorkerFixtures>({
+  sink: [
+    async ({}, use) => {
+      const sink = new SmsSink(readLocalStack().sinkSecret)
+      await sink.start()
+      await use(sink)
+      await sink.stop()
+    },
+    { scope: 'worker' },
+  ],
+  db: [
+    async ({}, use) => {
+      const db = await dbClient()
+      await use(db)
+      await db.end()
+    },
+    { scope: 'worker' },
+  ],
+  // Users created by the tests are deleted afterwards (profiles cascade).
+  createdPhones: [
+    async ({ db }, use) => {
+      const phones = new Set<string>()
+      await use(phones)
+      if (phones.size) await db.query('delete from auth.users where phone = any($1)', [[...phones].map(authPhone)])
+    },
+    { scope: 'worker' },
+  ],
+})
+
+export { expect }
+
+/** "+917012345678" → the 10 national digits typed into the form. */
+export const nationalDigits = (e164: string) => e164.replace(/^\+91/, '')
+
+export function newPhone(created: Set<string>): string {
+  const phone = randomIndianMobile()
+  created.add(phone)
+  return phone
+}
+
+/** From /login: choose phone, enter the number, send the code. Returns the code from the sink. */
+export async function requestCode(page: Page, sink: SmsSink, phone: string): Promise<string> {
+  const sentAfter = Date.now() - 1000
+  await page.getByRole('button', { name: 'Continue with Phone Number' }).click()
+  await expect(page.getByRole('combobox', { name: 'Country' })).toHaveValue('IN')
+  await page.getByLabel('Mobile number').fill(nationalDigits(phone))
+  await page.getByRole('button', { name: 'Send code' }).click()
+  await expect(page).toHaveURL(/\/auth\/verify$/)
+  return sink.waitForCode(phone, { after: sentAfter })
+}
+
+export async function typeCode(page: Page, code: string): Promise<void> {
+  await expect(page.getByRole('textbox', { name: 'Digit 1 of 6' })).toBeFocused()
+  await page.keyboard.type(code)
+}
+
+/** New user: phone sign-up + onboarding. Ends on the dashboard. */
+export async function signUp(page: Page, sink: SmsSink, phone: string, name: string, avatar = '🐼'): Promise<void> {
+  await page.goto('/login')
+  await typeCode(page, await requestCode(page, sink, phone))
+  await expect(page).toHaveURL(/\/onboarding$/)
+  await page.getByLabel('What should we call you?').fill(name)
+  await page.getByRole('radio', { name: `Avatar ${avatar}` }).click()
+  await page.getByRole('button', { name: "Let's go" }).click()
+  await expect(page).toHaveURL(/\/app$/)
+}
+
+export { backdateOtp }

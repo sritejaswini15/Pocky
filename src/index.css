@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+/* Pocky design tokens, carried over unchanged from prototype/index.html.
+   VOICE: warm, friendly, low-stress money app. COLOUR and TYPE: cream ground, candy-pink action,
+   pastel tints, Nunito throughout. Light and dark values follow the prototype. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#FFF6EC, #1B1815);
+  --panel: light-dark(#FFFDF8, #25211D);
+  --side: light-dark(#FFF9F1, #201C19);
+  --line: light-dark(#F0E3D2, #3A332C);
+  --ink: light-dark(#2B2623, #F5EDE3);
+  --mute: light-dark(#7C716A, #B3A79C);
+  --pink: light-dark(#FFC2D1, #F4A3B8);
+  --pinkink: #3A2228;
+  --bar: light-dark(#FFA6BC, #F08AA5);
+  --chip: light-dark(#FBF0E3, #2F2924);
+  --good: light-dark(#DCF6E2, #1F3A27);
+  --goodi: light-dark(#1E7A3C, #8BE0A4);
+  --bad: light-dark(#FFE3D6, #43291F);
+  --badi: light-dark(#B4472A, #FFB49A);
+  --shadow: 0 1px 2px rgba(80, 50, 20, 0.06), 0 4px 14px rgba(80, 50, 20, 0.05);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-side: var(--side);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-pink: var(--pink);
+  --color-pinkink: var(--pinkink);
+  --color-bar: var(--bar);
+  --color-chip: var(--chip);
+  --color-good: var(--good);
+  --color-goodi: var(--goodi);
+  --color-bad: var(--bad);
+  --color-badi: var(--badi);
+  --font-sans: "Nunito", system-ui, sans-serif;
+  --shadow-soft: var(--shadow);
+  --animate-pop: pop 0.4s ease-out;
+  --animate-pop-fast: pop 0.2s ease-out;
+  --animate-slide-in: slide-in 0.25s ease-out;
+}
+
+@keyframes pop {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+}
+
+/* Prototype phone drawer: slides in from the left (transform .25s). */
+@keyframes slide-in {
+  from { transform: translateX(-102%); }
+}
+
+@layer base {
+  *, *::before, *::after { min-width: 0; }
+  [hidden] { display: none !important; }
+  html, body, #root { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.5 "Nunito", system-ui, sans-serif;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button:not(:disabled), [role="button"]:not([aria-disabled="true"]) { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--bar); outline-offset: 2px; }
+  h1, h2, h3 { margin: 0; line-height: 1.1; font-weight: 900; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

@@ -1,0 +1,75 @@
+import { Route, Routes } from 'react-router'
+import { GuestOnly, RequireAuth, RequireNotOnboarded, RequireOnboarded, RootRedirect } from './auth/guards'
+import { AppShell, AppShellSkeleton } from './components/AppShell'
+import { LoginPage } from './pages/LoginPage'
+import { VerifyOtpPage } from './pages/VerifyOtpPage'
+import { AuthCallbackPage } from './pages/AuthCallbackPage'
+import { OnboardingPage } from './pages/OnboardingPage'
+import { DashboardPage } from './pages/DashboardPage'
+import { ProfilePage } from './pages/ProfilePage'
+import { SettingsPage } from './pages/SettingsPage'
+import {
+  AppNotFoundPage,
+  ExpensesPage,
+  GroupsPage,
+  InboxPage,
+  InsightsPage,
+  LedgersPage,
+  SettlementsPage,
+} from './pages/SectionPages'
+import { LegalPlaceholderPage, NotFoundPage } from './pages/StaticPages'
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/" element={<RootRedirect />} />
+      <Route
+        path="/login"
+        element={
+          <GuestOnly>
+            <LoginPage />
+          </GuestOnly>
+        }
+      />
+      <Route path="/auth/callback" element={<AuthCallbackPage />} />
+      <Route path="/auth/verify" element={<VerifyOtpPage />} />
+      <Route
+        path="/onboarding"
+        element={
+          <RequireAuth>
+            <RequireNotOnboarded>
+              <OnboardingPage />
+            </RequireNotOnboarded>
+          </RequireAuth>
+        }
+      />
+
+      {/* Authenticated application: one shell, nested pages, client-side navigation. */}
+      <Route
+        path="/app"
+        element={
+          <RequireAuth loading={<AppShellSkeleton />}>
+            <RequireOnboarded>
+              <AppShell />
+            </RequireOnboarded>
+          </RequireAuth>
+        }
+      >
+        <Route index element={<DashboardPage />} />
+        <Route path="groups" element={<GroupsPage />} />
+        <Route path="expenses" element={<ExpensesPage />} />
+        <Route path="ledgers" element={<LedgersPage />} />
+        <Route path="settlements" element={<SettlementsPage />} />
+        <Route path="insights" element={<InsightsPage />} />
+        <Route path="inbox" element={<InboxPage />} />
+        <Route path="profile" element={<ProfilePage />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="*" element={<AppNotFoundPage />} />
+      </Route>
+
+      <Route path="/legal/terms" element={<LegalPlaceholderPage kind="terms" />} />
+      <Route path="/legal/privacy" element={<LegalPlaceholderPage kind="privacy" />} />
+      <Route path="*" element={<NotFoundPage />} />
+    </Routes>
+  )
+}

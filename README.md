@@ -1,0 +1,398 @@
+# Pocky
+
+Intelligent group expense manager and personal finance tracker.
+
+**Built so far:**
+1. Authentication, sign-in and user accounts.
+2. The main application shell and dashboard.
+
+Expense calculations, groups, ledgers, settlements, bill scanning and insights are later phases.
+They are intentionally not built yet: the app shows labelled "coming soon" or empty states for them,
+never sample data.
+
+- Frontend: React 19, TypeScript, Vite, Tailwind CSS v4, React Router, Zod
+- Backend: Supabase (Auth, Postgres with Row Level Security)
+- Tests: Vitest (unit + integration), pgTAP (database), Playwright (end-to-end)
+
+The original static prototype lives unchanged in [`prototype/index.html`](prototype/index.html).
+It is the visual reference (colours, Nunito, cards, buttons, emoji avatars). It runs on its own
+browser-local demo data and is **not** part of the app or the production build.
+
+---
+
+## Project layout
+
+```
+index.html                     Vite entry
+src/
+  main.tsx                     Boot: validates env → setup screen or app
+  App.tsx                      Routes
+  index.css                    Design tokens (ported from the prototype) → Tailwind theme
+  auth/                        AuthProvider (session + profile), route guards, provider availability
+  pages/                       Auth pages, Dashboard, Profile, Settings, section pages, static pages
+  components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, dashboard/ sections,
+                               states (skeleton, empty, error), OtpInput, PhoneNumberForm, AccountCard, icons
+  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard contracts, feature list
+  lib/                         env (Zod), supabase client, phone, otp, profile, money (paise), theme, auth errors
+scripts/
+  sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
+supabase/
+  config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
+  migrations/                  Database migrations (profiles, RLS, triggers)
+  tests/                       pgTAP database tests
+tests/
+  support/                     Test-only helpers: fake client (unit), SMS sink, local stack reader
+  integration/                 Real GoTrue + Postgres tests (phone OTP, sessions, RLS)
+  e2e/                         Playwright browser tests
+```
+
+## Routes
+
+| Route            | Who                                  | Behaviour |
+| ---------------- | ------------------------------------ | --------- |
+| `/login`         | signed-out only                      | Google or phone sign-in. Signed-in users are redirected. |
+| `/auth/callback` | anyone                               | Google OAuth return (PKCE). Handles cancel / errors / linking. |
+| `/auth/verify`   | after a code is sent                 | 6-digit OTP, resend cooldown, expiry, change number. |
+| `/onboarding`    | signed-in, onboarding not completed  | Name + emoji avatar. |
+| `/app`           | signed-in, onboarded                 | Dashboard |
+| `/app/groups`, `/app/expenses`, `/app/ledgers`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
+| `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
+| `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
+| `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
+| `/legal/terms`, `/legal/privacy` | anyone               | Clearly labelled placeholders. |
+
+Unauthenticated → `/login`. New user → `/onboarding`. Existing / onboarded user → `/app`.
+
+### App shell (Phase 2)
+
+- **Desktop (≥ 1024 px):** left sidebar with the brand, a notifications bell, an **Add expense** button,
+  navigation (Dashboard, Groups, Expenses, Ledgers, Settlements, Insights, Inbox), Settings and a
+  profile chip.
+- **Phones:** a top bar (menu → drawer with the full navigation, bell) and a bottom bar (Dashboard,
+  Groups, central **+**, Insights, Profile).
+- All `/app/*` pages are nested routes, so navigation is client-side and never touches the session.
+  While the session and profile load, a skeleton of the shell is shown.
+
+### How dashboard data works
+
+Every dashboard figure, list and chart reads from a **source** (`src/data/dashboard.ts`):
+
+```ts
+availableBalance: notYet<number>('personal-finance'),   // today: labelled empty state, no request
+groups:           notYet<GroupSummary[]>('groups'),
+```
+
+`notYet(feature)` renders an honest "— · Arrives with …" state. When a module lands, its source
+becomes a real query:
+
+```ts
+groups: remote('groups', async ({ client, userId, signal }) => { /* Supabase query */ }),
+```
+
+The components already handle the loading (skeleton), error (retry) and data states. Those states are
+covered by unit tests using test-only fixtures. Amounts are integer paise, formatted by
+`formatPaise`. The only real data today is the user's profile: the name, avatar and verified
+contact details.
+
+---
+
+## Local development
+
+Prerequisites: **Node ≥ 22.12**, **Docker Desktop** (running).
+
+```bash
+npm install
+
+# 1. Local Supabase config (git-ignored). Generate the test-sink secret as shown in the file.
+cp supabase/.env.example supabase/.env
+
+# 2. Start the local Supabase stack (first run pulls Docker images) — applies migrations.
+npm run db:start
+
+# 3. App env (git-ignored). Use API_URL and PUBLISHABLE_KEY from `npx supabase status`.
+cp .env.example .env.local
+
+npm run dev            # http://localhost:5173
+```
+
+### Phone sign-in locally (no SMS provider, no SMS credits)
+
+The local stack has no SMS provider, so it never texts anyone. Codes are still real: Supabase
+Auth generates, expires and checks them exactly as in production. Two ways to receive one:
+
+**1. Local SMS inbox: any number, including your own.** In a second terminal:
+
+```bash
+npm run sms:inbox      # then open http://127.0.0.1:54330
+```
+
+Sign in with any mobile number (India +91 is the default). The code appears on the inbox page
+within a second. Nothing is sent to the phone. The inbox keeps codes in memory for 10 minutes,
+never prints them and never writes them to disk. Stop it (Ctrl+C) before running
+`npm run test:integration` or `npm run test:e2e`, because their SMS sink uses the same port.
+
+**2. Local test credentials: fixed codes, no inbox needed.**
+
+| Country (pick in the selector) | Number | Code |
+| --- | --- | --- |
+| United States (+1) | `201 555 0100` | `123456` |
+| United States (+1) | `201 555 0101` | `123456` |
+
+These are reserved fictional numbers that nobody owns, configured in `supabase/config.jsonc` →
+`auth.sms.test_otp` for the local stack only. `0100` is for trying things by hand. The e2e
+tests use `0101`, and delete that account afterwards if the test created it. Never configure test
+numbers on a hosted project.
+
+With neither running, other numbers fail after a few seconds with "We couldn't send a code". In
+`npm run dev` the message also says how to get a code locally.
+
+To register the same number again as a brand-new user, delete it in Studio
+(http://127.0.0.1:54323 → Authentication → Users) or reset the local database with
+`npm run db:reset`. The profile is removed with the user.
+
+> Local SMS codes stay valid for longer than 5 minutes: the Supabase CLI hardcodes the local
+> expiry to 6000 s. The app still counts down 5 minutes (`VITE_OTP_EXPIRY_SECONDS`), as it does
+> against a hosted project.
+
+### Google sign-in locally
+
+Google sign-in is disabled until you add your own OAuth client (see
+[Google OAuth setup](#google-oauth-setup)). Until then the app says "Google sign-in isn't set up
+on this Pocky server yet" instead of pretending.
+
+If `.env.local` is missing or invalid, the app shows a "Pocky isn't connected yet" screen. It
+never falls back to sample data, and it refuses to start with a secret/service-role key.
+
+### Tests
+
+```bash
+npm test                  # unit tests (jsdom, fake client — test-only)
+npm run typecheck
+npm run test:db           # pgTAP: triggers, constraints, privileges (needs db:start)
+npm run test:integration  # real GoTrue + Postgres: OTP, expiry, rate limits, sessions, RLS (needs db:start)
+npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
+npx playwright install chromium   # once
+npm run test:e2e          # browser journeys against the local stack (needs db:start)
+```
+
+Google checks depend on whether Google is configured in `supabase/.env`. When it isn't, the
+tests check that the Auth server refuses Google and the app says so; the configured-Google
+tests are reported as skipped. When it is, they check the hand-off to Google (client ID, callback
+URL, PKCE), and that Google itself accepts the client ID and redirect URI. No automated test can
+sign in to a real Google account, so the last step is manual (see below).
+
+Integration and e2e tests receive real OTPs from GoTrue through a local send-SMS hook that
+points at an in-memory sink (`tests/support/sms-sink.ts`, signature-verified, never printed or
+stored). Test users are deleted afterwards.
+
+---
+
+## Environment variables
+
+### Frontend (`.env.local`, browser-visible — public values only)
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `VITE_SUPABASE_URL` | yes | Supabase project URL |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | yes | Publishable key (`sb_publishable_…`) or legacy anon key. **Never** a secret/service-role key — the app refuses those. |
+| `VITE_OTP_EXPIRY_SECONDS` | no (300) | Must match the project's SMS OTP expiry |
+| `VITE_OTP_RESEND_SECONDS` | no (60) | Must match the project's minimum SMS interval |
+
+### Local Supabase stack (`supabase/.env`, read by the Supabase CLI only)
+
+| Variable | Purpose |
+| --- | --- |
+| `SUPABASE_AUTH_EXTERNAL_GOOGLE_ENABLED` / `_CLIENT_ID` / `_SECRET` | Google OAuth for the local stack |
+| `SUPABASE_AUTH_SMS_TWILIO_ACCOUNT_SID` / `_MESSAGE_SERVICE_SID` / `_AUTH_TOKEN` | Placeholders locally (see note in config.jsonc) |
+| `POCKY_LOCAL_SMS_SINK_ENABLED` / `POCKY_LOCAL_SMS_SINK_SECRET` | Local send-SMS hook: delivers codes to the local SMS inbox (`npm run sms:inbox`) or the automated tests' sink |
+
+### Where each kind of setting lives
+
+| Kind | Examples | Where |
+| --- | --- | --- |
+| Public frontend config | Supabase URL, publishable key, OTP timings | `.env.local` (local) / hosting provider env (prod). Visible to anyone using the app. |
+| Backend-only secrets | Supabase secret / service-role key, database password | Never in this app. Only the Supabase CLI and tests use the local service key, read at runtime from `supabase status`. |
+| Supabase-managed provider config | Google Client ID + **Client Secret**, SMS provider credentials, OTP expiry, rate limits | Local: `supabase/.env` + `supabase/config.jsonc`. Hosted: Supabase Dashboard → Authentication. |
+
+No secrets are needed in the frontend. The Google client secret and SMS provider credentials live
+only in Supabase. All `.env` files are git-ignored. Only the `*.env.example` files are meant to
+be committed.
+
+---
+
+## Hosted Supabase setup
+
+1. **Create a project** at supabase.com. Note the project ref, URL and publishable key.
+2. **Apply the migrations** (do not create tables by hand):
+   ```bash
+   npx supabase login
+   npx supabase link --project-ref <your-project-ref>
+   npx supabase db push
+   ```
+   > Do **not** run `supabase config push` without reviewing it: `config.jsonc` contains
+   > local-only settings (fictional test OTP numbers, placeholder Twilio values, and the local
+   > SMS-sink hook) that must never reach production. Configure hosted Auth in the dashboard.
+3. **Authentication → URL Configuration**
+   - Site URL: your production URL, e.g. `https://pocky.example.com`
+   - Redirect URLs: `https://pocky.example.com/auth/callback` (add any preview/staging URLs too)
+4. **Authentication → Providers**
+   - **Email: disable.** Pocky does not offer email sign-in; leaving it on opens an extra sign-up path.
+   - **Phone: enable**, and keep **"Enable phone confirmations" ON**. With it off, Supabase marks a
+     number as confirmed when a code is merely *requested*; Pocky relies on confirmation meaning
+     "the OTP was verified". (This was caught by the integration tests.)
+   - SMS OTP expiry: `300` seconds · OTP length: `6` (match `VITE_OTP_EXPIRY_SECONDS`).
+   - Google: see below.
+5. **Authentication → Sign In / Providers → Allow manual linking: ON** (lets a signed-in user add
+   Google to their account; linking always requires signing in to both identities).
+6. **Authentication → Rate Limits**: keep the defaults or tighten them (SMS sent per hour, sign-ins
+   and verifications per 5 minutes per IP). Consider enabling CAPTCHA (hCaptcha/Turnstile) before
+   launch to limit SMS pumping.
+7. Set `VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY` in your hosting provider's env.
+
+## Google OAuth setup
+
+Pocky uses Supabase Auth's Google provider with PKCE:
+Google → Supabase (`/auth/v1/callback`) → Pocky (`/auth/callback?code=…`). The code is exchanged
+in the same browser that started sign-in. The Google **client secret is only ever stored in
+Supabase**, never in the app or `.env.local`.
+
+### 1. Google Cloud (one-time)
+
+1. Open https://console.cloud.google.com/ and create a project (e.g. "Pocky"), or pick one.
+2. Open **Google Auth Platform** (https://console.cloud.google.com/auth/overview). If it says
+   "not configured yet", click **Get started**:
+   - App information: App name `Pocky`, User support email: your address.
+   - Audience: **External**.
+   - Contact information: your address. Agree to the policy, then **Create**.
+3. **Data Access** (https://console.cloud.google.com/auth/scopes) → **Add or remove scopes**:
+   tick `.../auth/userinfo.email`, `.../auth/userinfo.profile` and `openid` → **Update** →
+   **Save**. These are non-sensitive scopes, so Google needs no app review for them.
+4. **Audience** (https://console.cloud.google.com/auth/audience) → **Test users** → **Add users**:
+   add every Google account that should be able to sign in while the app is in **Testing**.
+   Accounts not on this list are refused by Google.
+5. **Clients** (https://console.cloud.google.com/auth/clients) → **Create client**:
+   - Application type: **Web application**. Name: `Pocky`.
+   - Authorized JavaScript origins: `http://localhost:5173` (and your production URL later).
+   - Authorized redirect URIs: this is **Supabase's** callback, not Pocky's:
+     - Local stack: `http://127.0.0.1:54321/auth/v1/callback`
+     - Hosted: `https://<project-ref>.supabase.co/auth/v1/callback` (shown on the Supabase
+       Dashboard's Google provider page; use your custom auth domain instead if you have one)
+   - **Create**, then copy the **Client ID** and **Client secret**. Google shows the secret in
+     full only now, so keep it (or download the JSON) somewhere safe.
+
+### 2a. Local stack
+
+Edit `supabase/.env` (git-ignored) yourself; never paste the secret into the app or a chat:
+
+```bash
+SUPABASE_AUTH_EXTERNAL_GOOGLE_ENABLED=true
+SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=<Client ID>.apps.googleusercontent.com
+SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=<Client secret>
+```
+
+Then restart the stack and check the configuration:
+
+```bash
+npm run db:stop
+npm run db:start
+npm run test:google    # Supabase → Google hand-off, client ID and redirect URI accepted by Google
+npm run dev            # then: http://localhost:5173 → Continue with Google
+```
+
+`test:google` cannot check the client secret: Google only checks it after someone signs in. A
+wrong secret shows up after you choose your account, as "Google sign-in isn't set up correctly
+on this Pocky server".
+
+### 2b. Hosted project (production)
+
+1. Google client: add `https://<project-ref>.supabase.co/auth/v1/callback` to Authorized redirect
+   URIs and your production origin (e.g. `https://pocky.example.com`) to JavaScript origins.
+   Remove `localhost` entries from a production-only client, or use separate clients for local
+   and production.
+2. Supabase Dashboard → **Authentication → Sign In / Providers → Google**: enable, paste the
+   Client ID and Client Secret, **Save**.
+3. Supabase Dashboard → **Authentication → URL Configuration**: Site URL
+   `https://pocky.example.com`; Redirect URLs `https://pocky.example.com/auth/callback`.
+4. Google Auth Platform → **Audience** → **Publish app** when you're ready for everyone (in
+   Testing only listed test users can sign in). Basic scopes don't need a security review, but
+   Google may ask for brand verification (app name, logo, homepage, privacy policy link) before
+   showing your branding. That can take a few business days.
+
+### What the user sees when something is wrong
+
+| Problem | What happens |
+| --- | --- |
+| Google not enabled on the server | Pocky says "Google sign-in isn't set up on this Pocky server yet" and doesn't redirect |
+| Wrong client ID / missing redirect URI | Google shows its own error page (`invalid_client` / `redirect_uri_mismatch`). `npm run test:google` reports which one |
+| Wrong client secret | Back in Pocky: "Google sign-in isn't set up correctly on this Pocky server". Nobody is signed in |
+| User cancels / presses Back | "Google sign-in was cancelled", or the login page resets. Nothing is created |
+| Account not on the Test users list | Google refuses ("Access blocked") while the app is in Testing |
+| Callback opened in another browser / reused | "That sign-in link expired or was opened in a different browser" |
+
+## SMS provider setup (production)
+
+Locally no provider is needed (see [Phone sign-in locally](#phone-sign-in-locally-no-sms-provider-no-sms-credits)).
+**Real SMS delivery has not been configured or tested for Pocky yet.** It needs a paid provider
+account. Supabase Auth supports **Twilio**, **Twilio Verify**, **MessageBird**, **Vonage** and
+**Textlocal** directly, or any gateway (e.g. an Indian one such as MSG91) through a
+**Send SMS Hook**.
+
+**Twilio (Programmable Messaging):**
+1. Create a Twilio account, buy/enable a sender, and create a **Messaging Service** with it.
+2. Supabase Dashboard → **Authentication → Sign In / Providers → Phone**: enable Phone, keep
+   **Enable phone confirmations** on, SMS provider **Twilio**, then enter the **Account SID**,
+   **Auth Token** and **Messaging Service SID**.
+3. SMS message template: `Your Pocky code is {{ .Code }}. It expires in 5 minutes. Never share it with anyone.`
+4. **SMS OTP expiry `300`** s and **OTP length `6`** (match `VITE_OTP_EXPIRY_SECONDS`).
+
+**Twilio Verify** instead: enter the Account SID, Auth Token and **Verify Service SID**. Twilio
+then generates and texts the code with its own template and expiry, so Supabase's template is
+not used. Set `VITE_OTP_EXPIRY_SECONDS` to the Verify service's code lifetime.
+
+**India (TRAI DLT):** commercial SMS to Indian numbers must be registered on a DLT platform
+(e.g. Jio, Airtel, Vi or BSNL portals) under TRAI's TCCCPR rules:
+- register your business as a **Principal Entity** (PE ID),
+- register a **header / sender ID** (6 characters for transactional/service SMS),
+- register the **content template** in the *Service Implicit* (OTP) category, with the code as a
+  variable, e.g. `Your Pocky code is {#var#}. It expires in 5 minutes. Never share it with anyone.`
+  The text sent must match the registered template exactly, or operators block it,
+- make sure your provider sends with your PE ID, header and template ID. Some providers'
+  OTP/verify products send to India with their own pre-registered templates, so check your
+  provider's India documentation.
+
+International providers often cost more and deliver less reliably to India without DLT
+registration. An Indian gateway connected through a Send SMS Hook (an Edge Function that receives
+the same signed payload the local SMS inbox does) is a common choice. Not implemented yet.
+
+**Rate limits and abuse** (Dashboard → Authentication → Rate Limits): keep the defaults or
+tighten them. The minimum interval between SMS to one number is 60 s (matches
+`VITE_OTP_RESEND_SECONDS`). There is also a project-wide cap on SMS sent per hour (the hosted
+default is low; raise it deliberately). Enable CAPTCHA (hCaptcha/Turnstile) before launch to
+limit SMS pumping, and consider restricting the countries you send to.
+
+Pocky never sees, stores or logs OTP values: codes are generated, sent and checked by Supabase
+Auth. The local SMS inbox only shows them on a local page, from memory.
+
+---
+
+## Data model and security (Phase 1)
+
+`public.profiles` (1:1 with `auth.users`): `id`, `full_name`, `email`, `phone_number`,
+`avatar_url`, `avatar_emoji`, `auth_provider`, `onboarding_completed`, `created_at`, `updated_at`.
+
+- **Created by the database, exactly once, only after verification.** A trigger on `auth.users`
+  inserts the profile when an email (Google) or phone (OTP) becomes confirmed; `ON CONFLICT DO
+  NOTHING` + primary key guarantee one row. Requesting an OTP alone never creates a profile.
+- **Identity fields mirror verified Auth state.** `email` / `phone_number` only ever hold
+  verified values; a pending phone change appears only after its OTP is verified.
+- **RLS:** users can read and update only their own row; no client inserts or deletes; `anon`
+  has no access. **Column grants** limit client updates to `full_name`, `avatar_emoji` and
+  `onboarding_completed`; check constraints validate them server-side; onboarding can't be undone.
+- **Google profile data** (name, avatar) is taken only from Google's claims and never
+  overwrites what the user chose. Client-supplied metadata on phone sign-ups is ignored.
+- **No automatic merging.** Adding Google or a phone requires being signed in *and* verifying
+  the new identity. A Google account or number that belongs to another user is refused.
+- **Sessions** are managed by supabase-js (persisted in `localStorage`, auto-refreshed, PKCE for
+  OAuth). Restored sessions are re-validated with the Auth server; revoked/expired sessions end
+  with a "Your session has ended" message. Sign-out clears the device first, then revokes the
+  session's refresh token on the server.

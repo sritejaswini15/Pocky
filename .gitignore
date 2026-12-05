@@ -1,0 +1,21 @@
+# dependencies / build
+node_modules/
+dist/
+*.tsbuildinfo
+
+# local environment (never commit credentials)
+.env
+.env.local
+.env.*.local
+
+# test output
+test-results/
+playwright-report/
+blob-report/
+coverage/
+
+# editors / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
