@@ -8,6 +8,8 @@ import { OnboardingPage } from './pages/OnboardingPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { SettingsPage } from './pages/SettingsPage'
+import { GroupInfoPage } from './pages/GroupInfoPage'
+import { GroupLayout } from './pages/GroupLayout'
 import { GroupPage } from './pages/GroupPage'
 import { GroupsPage } from './pages/GroupsPage'
 import { JoinPage } from './pages/JoinPage'
@@ -61,7 +63,11 @@ export function AppRoutes() {
       >
         <Route index element={<DashboardPage />} />
         <Route path="groups" element={<GroupsPage />} />
-        <Route path="groups/:groupId" element={<GroupPage />} />
+        {/* A group: its workspace (feed) and its info panel share the loaded group and live updates. */}
+        <Route path="groups/:groupId" element={<GroupLayout />}>
+          <Route index element={<GroupPage />} />
+          <Route path="info" element={<GroupInfoPage />} />
+        </Route>
         <Route path="expenses" element={<ExpensesPage />} />
         <Route path="ledgers" element={<LedgersPage />} />
         <Route path="settlements" element={<SettlementsPage />} />

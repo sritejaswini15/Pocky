@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { formatPaise } from './money'
 import { formatPhoneForDisplay } from './phone'
 import type { PockyClient } from './supabase'
 
@@ -98,16 +99,21 @@ export type GroupRole = 'admin' | 'member'
 /** active: in the group · pending: invited by phone, not on Pocky yet · left · removed */
 export type MemberStatus = 'active' | 'pending' | 'left' | 'removed'
 
+/** Something in a group's activity feed: a message, a money event or a change to the group. */
 export type GroupActivity = {
   id: number
   /** Known kinds are listed in activityText(); unknown future kinds still render. */
   kind: string
   actorId: string | null
   actorName: string | null
-  /** The member an event is about (e.g. who became admin), if any. */
+  actorAvatarEmoji: string | null
+  actorAvatarUrl: string | null
+  /** The member an event is about (e.g. who became admin, who was paid), if any. */
   subjectId: string | null
   subjectName: string | null
   details: Record<string, unknown>
+  /** A message's text (kind 'message'); null otherwise. */
+  body: string | null
   at: string
 }
 
@@ -117,8 +123,11 @@ const activitySchema = z
     kind: z.string(),
     actor_id: z.string().nullable(),
     actor_name: z.string().nullable(),
+    actor_avatar_emoji: z.string().nullable().optional(),
+    actor_avatar_url: z.string().nullable().optional(),
     subject_name: z.string().nullable(),
     details: z.record(z.string(), z.unknown()).nullable(),
+    body: z.string().nullable().optional(),
     created_at: z.string(),
   })
   .transform(
@@ -127,11 +136,63 @@ const activitySchema = z
       kind: a.kind,
       actorId: a.actor_id,
       actorName: a.actor_name,
+      actorAvatarEmoji: a.actor_avatar_emoji ?? null,
+      actorAvatarUrl: a.actor_avatar_url ?? null,
       subjectId: typeof a.details?.user_id === 'string' ? a.details.user_id : null,
       subjectName: a.subject_name,
       details: a.details ?? {},
+      body: a.body ?? null,
       at: a.created_at,
     }),
+  )
+
+/** Feed kinds about money, shown as cards. Written by the expense, approval and settlement phases. */
+export const MONEY_ACTIVITY_KINDS = ['expense_created', 'expense_approved', 'expense_disputed', 'payment_recorded', 'settlement_completed'] as const
+export type MoneyActivityKind = (typeof MONEY_ACTIVITY_KINDS)[number]
+
+export function isMoneyActivity(activity: Pick<GroupActivity, 'kind'>): activity is GroupActivity & { kind: MoneyActivityKind } {
+  return (MONEY_ACTIVITY_KINDS as readonly string[]).includes(activity.kind)
+}
+
+/** A money event's amount in paise, if it has a valid one. */
+export function activityAmount(activity: Pick<GroupActivity, 'details'>): number | null {
+  const amount = activity.details.amount_paise
+  return typeof amount === 'number' && Number.isSafeInteger(amount) && amount > 0 ? amount : null
+}
+
+/** A money event's title (e.g. the expense's description), if any. */
+export function activityTitle(activity: Pick<GroupActivity, 'details'>): string | null {
+  const title = activity.details.title
+  return typeof title === 'string' && title.trim() ? title.trim() : null
+}
+
+/* ---------- Messages ---------- */
+
+export const MESSAGE_MAX = 1000
+
+/** Tidies a message like the database does (private.clean_message); empty → ''. */
+export function normalizeMessage(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/\t/g, ' ')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
+    .replace(/ +\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/^[ \n]+|[ \n]+$/g, '')
+}
+
+/** Characters as the database counts them (code points, not UTF-16 units). */
+export function messageLength(text: string): number {
+  return [...text].length
+}
+
+/** The group's shareable invite link (anyone with it can join until it expires). */
+export type GroupInviteLink = { token: string; expiresAt: string; createdAt: string | null; createdByName: string | null }
+
+const groupInviteLinkSchema = z
+  .object({ token: z.string(), expires_at: z.string(), created_at: z.string().nullable().optional(), created_by_name: z.string().nullable().optional() })
+  .transform(
+    (l): GroupInviteLink => ({ token: l.token, expiresAt: l.expires_at, createdAt: l.created_at ?? null, createdByName: l.created_by_name ?? null }),
   )
 
 export type Group = {
@@ -357,6 +418,8 @@ export type GroupAction =
   | 'cancel-invite'
   | 'change-role'
   | 'join'
+  | 'post'
+  | 'link'
 
 /** A failure with a message that is safe and helpful to show as-is. */
 export class GroupActionError extends Error {
@@ -385,6 +448,8 @@ const FALLBACK: Record<GroupAction, string> = {
   'cancel-invite': "We couldn't cancel the invitation. Please try again.",
   'change-role': "We couldn't change their role. Please try again.",
   join: "We couldn't open this invitation. Please try again.",
+  post: "We couldn't send your message. Please try again.",
+  link: "We couldn't update the invite link. Please try again.",
 }
 
 const NOT_ALLOWED: Partial<Record<GroupAction, string>> = {
@@ -395,6 +460,8 @@ const NOT_ALLOWED: Partial<Record<GroupAction, string>> = {
   'cancel-invite': 'Only admins, or whoever sent the invitation, can cancel it.',
   'change-role': "Only this group's admins can change roles.",
   join: 'Sign in and finish setting up your profile to join this group.',
+  post: "You can't post in this group. You may no longer be a member.",
+  link: "You can't change this group's invite link. Ask one of its admins.",
 }
 
 /** Maps a Supabase/PostgREST error (see the error codes in the groups migration) to a message. */
@@ -414,7 +481,9 @@ export function describeGroupError(error: DbError, action: GroupAction): GroupAc
           ? 'Enter a valid mobile number with its country code.'
           : action === 'change-role'
             ? 'Only current members can be given a role.'
-            : FALLBACK[action]
+            : action === 'post'
+              ? `Write a message of up to ${MESSAGE_MAX} characters.`
+              : FALLBACK[action]
       case 'PKY01':
         return action === 'leave'
           ? 'You still have an unsettled balance in this group. Settle up before leaving.'
@@ -443,6 +512,10 @@ export function describeGroupError(error: DbError, action: GroupAction): GroupAc
         return 'This invitation has expired. Ask whoever invited you for a new link.'
       case 'PKY11':
         return 'This invitation has already been used. Ask whoever invited you for a new link.'
+      case 'PKY12':
+        return "You're sending messages quickly. Wait a moment and try again."
+      case 'PKY13':
+        return 'You were removed from this group, so this link no longer works for you. Ask an admin to add you back.'
       default:
         return FALLBACK[action]
     }
@@ -483,16 +556,49 @@ export async function fetchGroupMembers(client: PockyClient, groupId: string, si
   return z.array(memberSchema).parse(data)
 }
 
+/** A page of the feed, newest first; `before` (an activity id) asks for the page before it. */
 export async function fetchGroupActivity(
   client: PockyClient,
   groupId: string,
-  { limit = 20, signal }: { limit?: number; signal?: AbortSignal } = {},
+  { limit = 30, before, signal }: { limit?: number; before?: number; signal?: AbortSignal } = {},
 ): Promise<GroupActivity[]> {
-  let query = client.rpc('get_group_activity', { p_group_id: groupId, p_limit: limit })
+  let query = client.rpc('get_group_activity', { p_group_id: groupId, p_limit: limit, ...(before !== undefined ? { p_before: before } : {}) })
   if (signal) query = query.abortSignal(signal)
   const { data, error } = await query
   if (error) throw describeGroupError(error, 'load')
   return z.array(activitySchema).parse(data)
+}
+
+/**
+ * Posts a message and returns its activity id. `requestId` makes it safe to retry: sending the
+ * same request again returns the same message.
+ */
+export async function postGroupMessage(client: PockyClient, groupId: string, body: string, requestId: string): Promise<number> {
+  const { data, error } = await client.rpc('post_group_message', { p_group_id: groupId, p_body: body, p_request_id: requestId })
+  if (error) throw describeGroupError(error, 'post')
+  return z.number().parse(data)
+}
+
+/** The group's working invite link, or null if there is none (or you may not share it). */
+export async function fetchGroupInviteLink(client: PockyClient, groupId: string, signal?: AbortSignal): Promise<GroupInviteLink | null> {
+  let query = client.rpc('get_group_invite_link', { p_group_id: groupId })
+  if (signal) query = query.abortSignal(signal)
+  const { data, error } = await query.maybeSingle()
+  if (error) throw describeGroupError(error, 'load')
+  return data ? groupInviteLinkSchema.parse(data) : null
+}
+
+/** Returns the group's link, creating one if needed; `reset` replaces a working one (admins). */
+export async function createGroupInviteLink(client: PockyClient, groupId: string, { reset = false } = {}): Promise<GroupInviteLink> {
+  const { data, error } = await client.rpc('create_group_invite_link', { p_group_id: groupId, p_reset: reset }).maybeSingle()
+  if (error) throw describeGroupError(error, 'link')
+  if (!data) throw new GroupActionError(FALLBACK.link)
+  return groupInviteLinkSchema.parse(data)
+}
+
+export async function disableGroupInviteLink(client: PockyClient, groupId: string): Promise<void> {
+  const { error } = await client.rpc('disable_group_invite_link', { p_group_id: groupId })
+  if (error) throw describeGroupError(error, 'link')
 }
 
 /**
@@ -641,7 +747,27 @@ export function activityText(activity: GroupActivity, myUserId: string | null): 
   const whom = isMe ? 'you' : (activity.subjectName ?? 'a member')
   /** A pending invitee: the name the inviter typed, or a masked number. */
   const invitee = typeof activity.details.name === 'string' ? activity.details.name : 'someone'
+  const amount = activityAmount(activity)
+  const money = amount === null ? '' : ` ${formatPaise(amount)}`
+  const title = activityTitle(activity)
+  const forTitle = title ? ` for “${title}”` : ''
   switch (activity.kind) {
+    case 'message':
+      return activity.body ? `${who}: ${activity.body}` : `${who} sent a message`
+    case 'expense_created':
+      return `${who} added an expense${money ? ` of${money}` : ''}${forTitle}`
+    case 'expense_approved':
+      return `${who} approved an expense${money ? ` of${money}` : ''}${forTitle}`
+    case 'expense_disputed':
+      return `${who} disputed an expense${money ? ` of${money}` : ''}${forTitle}`
+    case 'payment_recorded':
+      return activity.subjectId || activity.subjectName ? `${who} paid ${whom}${money}` : `${who} recorded a payment${money ? ` of${money}` : ''}`
+    case 'settlement_completed':
+      return activity.subjectId || activity.subjectName ? `${who} settled up with ${whom}${money ? ` (${money.trim()})` : ''}` : `${who} settled up${money ? ` (${money.trim()})` : ''}`
+    case 'invite_link_created':
+      return activity.details.reset === true ? `${who} reset the invite link` : `${who} created an invite link`
+    case 'invite_link_disabled':
+      return activity.details.automatic === true ? 'The invite link was turned off' : `${who} turned off the invite link`
     case 'group_created':
       return `${who} created the group`
     case 'group_renamed':
@@ -659,7 +785,7 @@ export function activityText(activity: GroupActivity, myUserId: string | null): 
     case 'group_restored':
       return `${who} restored the group`
     case 'member_joined':
-      return `${who} joined the group`
+      return activity.details.via === 'link' ? `${who} joined with the invite link` : `${who} joined the group`
     case 'member_left':
       return `${who} left the group`
     case 'admin_assigned':

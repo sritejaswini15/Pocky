@@ -30,9 +30,18 @@ test('create, find, edit, archive and restore groups; they persist after signing
   await expect(page).toHaveURL(/\/app\/groups\/[0-9a-f-]{36}$/)
   const goaUrl = page.url()
   await expect(page.getByRole('heading', { level: 1, name: 'Goa Trip' })).toBeVisible()
-  await expect(page.getByText(/1 member · Created .* by you/)).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Activity' }).getByText('You created the group')).toBeVisible()
+  await expect(page.getByRole('link', { name: '1 member' })).toBeVisible()
+  await expect(page.getByRole('log', { name: 'Group activity' }).getByText('You created the group')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Your money here' })).toBeVisible()
+
+  // The group's information panel.
+  await page.getByRole('link', { name: /info & settings/i }).click()
+  await expect(page).toHaveURL(/\/app\/groups\/[0-9a-f-]{36}\/info$/)
+  await expect(page.getByRole('region', { name: 'About' }).getByText(/Created .* by you/)).toBeVisible()
   await expect(page.getByRole('region', { name: 'Members' }).getByText('Meera Iyer (you)')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Admins' }).getByText('Meera Iyer (you)')).toBeVisible()
+  await page.getByRole('link', { name: 'Back to Goa Trip' }).click()
+  await expect(page).toHaveURL(goaUrl)
   const { rows: created } = await db.query(
     `select g.name, g.theme, g.description, m.role
        from public.groups g join public.group_members m on m.group_id = g.id
@@ -57,21 +66,26 @@ test('create, find, edit, archive and restore groups; they persist after signing
   await expect(page.getByRole('link', { name: 'Roommates' })).toBeVisible()
   await expect(page).toHaveURL(/\?q=room$/)
 
-  // Rename Goa Trip.
-  await page.goto(goaUrl)
+  // Rename Goa Trip from its info panel; the workspace's feed shows it.
+  await page.goto(`${goaUrl}/info`)
   await page.getByRole('button', { name: 'Edit group' }).click()
   const edit = page.getByRole('dialog', { name: 'Edit group' })
   await edit.getByLabel('Group name').fill('Goa 2026')
   await edit.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Goa 2026' })).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Activity' }).getByText('You renamed the group to “Goa 2026”')).toBeVisible()
+  await page.getByRole('link', { name: 'Back to Goa 2026' }).click()
+  await expect(page.getByRole('log', { name: 'Group activity' }).getByText('You renamed the group to “Goa 2026”')).toBeVisible()
 
   // Archive Roommates: it leaves the active list and shows under Archived.
   await page.goto('/app/groups')
   await page.getByRole('link', { name: 'Roommates' }).click()
+  await page.getByRole('link', { name: /info & settings/i }).click()
   await page.getByRole('button', { name: 'Archive group' }).click()
   await page.getByRole('dialog', { name: 'Archive Roommates?' }).getByRole('button', { name: 'Archive group' }).click()
   await expect(page.getByText(/this group is archived/i)).toBeVisible()
+  await page.getByRole('link', { name: 'Back to Roommates' }).click()
+  await expect(page.getByText('This group is archived, so new messages are off.')).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Message Roommates' })).toHaveCount(0)
   await page.goto('/app/groups')
   await expect(page.getByRole('article')).toHaveCount(1)
   await page.getByRole('button', { name: /^Archived/ }).click()
@@ -92,7 +106,8 @@ test('create, find, edit, archive and restore groups; they persist after signing
 
   // Restore it.
   await page.getByRole('link', { name: 'Roommates' }).click()
-  await page.getByRole('button', { name: 'Restore' }).click()
+  await page.getByRole('link', { name: /info & settings/i }).click()
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Edit group' })).toBeVisible()
   const { rows } = await db.query(
     `select count(*)::int as n from public.groups g join auth.users u on u.id = g.created_by where u.phone = $1 and g.status = 'active'`,

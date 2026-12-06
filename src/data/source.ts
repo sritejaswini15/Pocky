@@ -41,7 +41,8 @@ const DEFAULT_ERROR = "We couldn't load this right now."
  * Loads a source for the signed-in user. Requests are aborted when the component unmounts.
  *   retry():   loads again from scratch (shows the loading state), e.g. after an error.
  *   refresh(): loads again but keeps showing the current data until the new data arrives, e.g.
- *              after the user changed something. Falls back to a normal load for a different source.
+ *              after the user changed something; if that load fails, the current data stays.
+ *              Falls back to a normal load for a different source.
  */
 export function useSource<T>(source: Source<T>): Resource<T> & { retry: () => void; refresh: () => void } {
   const { client, user } = useAuth()
@@ -76,6 +77,8 @@ export function useSource<T>(source: Source<T>): Resource<T> & { retry: () => vo
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return
+        // A background refresh that fails keeps what's on screen; the next one tries again.
+        if (attempt.silent && shownKey.current === sourceKey) return
         shownKey.current = null
         setState({ status: 'error', message: err instanceof SourceError ? err.message : DEFAULT_ERROR })
       })

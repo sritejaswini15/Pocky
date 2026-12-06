@@ -7,14 +7,14 @@ export type Database = {
           Tables: {
             "group_activity": {
                   Row: {
-                    "actor_id": string | null,"created_at": string,"details": NonNullable<Json>,"group_id": string,"id": number,"kind": string
+                    "actor_id": string | null,"body": string | null,"created_at": string,"details": NonNullable<Json>,"group_id": string,"id": number,"kind": string,"request_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "actor_id"?: string | null,"created_at"?: string,"details"?: NonNullable<Json>,"group_id": string,"id"?: never,"kind": string
+                    "actor_id"?: string | null,"body"?: string | null,"created_at"?: string,"details"?: NonNullable<Json>,"group_id": string,"id"?: never,"kind": string,"request_id"?: string | null
                   }
                   Update: {
-                    "actor_id"?: string | null,"created_at"?: string,"details"?: NonNullable<Json>,"group_id"?: string,"id"?: never,"kind"?: string
+                    "actor_id"?: string | null,"body"?: string | null,"created_at"?: string,"details"?: NonNullable<Json>,"group_id"?: string,"id"?: never,"kind"?: string,"request_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -123,17 +123,30 @@ isOneToOne: false
 "create_group":
 { Args: { "p_description"?: string,"p_emoji": string,"p_name": string,"p_request_id": string,"p_theme": string }; Returns: string
                            },
+"create_group_invite_link":
+{ Args: { "p_group_id": string,"p_reset"?: boolean }; Returns: {
+              "expires_at": string,"token": string
+            }[]
+                           },
 "delete_group":
 { Args: { "p_group_id": string }; Returns: undefined
                            },
+"disable_group_invite_link":
+{ Args: { "p_group_id": string }; Returns: undefined
+                           },
 "get_group_activity":
-{ Args: { "p_group_id": string,"p_limit"?: number }; Returns: {
-              "actor_id": string,"actor_name": string,"created_at": string,"details": Json,"id": number,"kind": string,"subject_name": string
+{ Args: { "p_before"?: number,"p_group_id": string,"p_limit"?: number }; Returns: {
+              "actor_avatar_emoji": string,"actor_avatar_url": string,"actor_id": string,"actor_name": string,"body": string,"created_at": string,"details": Json,"id": number,"kind": string,"subject_name": string
             }[]
                            },
 "get_group_invite":
 { Args: { "p_token": string }; Returns: {
               "expires_at": string,"group_emoji": string,"group_id": string,"group_name": string,"group_theme": string,"invite_status": string,"invited_name": string,"inviter_name": string,"member_count": number
+            }[]
+                           },
+"get_group_invite_link":
+{ Args: { "p_group_id": string }; Returns: {
+              "created_at": string,"created_by_name": string,"expires_at": string,"token": string
             }[]
                            },
 "get_group_members":
@@ -148,6 +161,9 @@ isOneToOne: false
 { Args: Record<PropertyKey, never>; Returns: {
               "archived_at": string,"can_add_members": boolean,"created_at": string,"created_by": string,"description": string,"emoji": string,"id": string,"joined_at": string,"last_activity": Json,"member_count": number,"members_can_add": boolean,"my_balance_paise": number,"my_role": string,"name": string,"pending_count": number,"status": string,"theme": string,"updated_at": string
             }[]
+                           },
+"post_group_message":
+{ Args: { "p_body": string,"p_group_id": string,"p_request_id"?: string }; Returns: number
                            },
 "remove_group_member":
 { Args: { "p_member_id": string }; Returns: undefined

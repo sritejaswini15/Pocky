@@ -8,6 +8,7 @@ import type { PockyClient } from '../../src/lib/supabase'
 import type { PublicConfig } from '../../src/lib/env'
 import type { Profile } from '../../src/lib/profile'
 import { createFakeGroups } from './fake-groups'
+import { createFakeRealtime } from './fake-realtime'
 
 export const TEST_CONFIG: PublicConfig = {
   supabaseUrl: 'http://supabase.test',
@@ -110,6 +111,7 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
     },
   })
   const rpc = vi.fn(groups.rpc)
+  const realtime = createFakeRealtime()
 
   const from = vi.fn((table: string) => {
     if (table === 'groups') return groups.table()
@@ -132,12 +134,14 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
   })
 
   return {
-    client: { auth, from, rpc } as unknown as PockyClient,
+    client: { auth, from, rpc, channel: realtime.channel, removeChannel: realtime.removeChannel } as unknown as PockyClient,
     auth,
     from,
     rpc,
     /** In-memory groups backend (see fake-groups.ts). */
     groups,
+    /** Live channels (see fake-realtime.ts). */
+    realtime,
     emit,
     setProfile(next: Profile | null) {
       profile = next

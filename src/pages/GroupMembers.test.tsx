@@ -18,6 +18,13 @@ const RAHUL = makeMemberRow({ user_id: RAHUL_ID, full_name: 'Rahul', avatar_emoj
 
 const members = () => screen.getByRole('region', { name: 'Members' })
 
+/** Goes back from the info panel to the group's workspace and checks its feed. */
+async function expectInFeed(user: ReturnType<typeof userEvent.setup>, groupName: string, texts: string[]) {
+  await user.click(screen.getByRole('link', { name: `Back to ${groupName}` }))
+  const feed = await screen.findByRole('log', { name: 'Group activity' })
+  for (const text of texts) expect(await within(feed).findByText(text)).toBeInTheDocument()
+}
+
 async function openAddPeople(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await within(await screen.findByRole('region', { name: 'Members' })).findByRole('button', { name: /add people/i }))
   return screen.getByRole('dialog', { name: 'Add people' })
@@ -36,7 +43,7 @@ describe('group members', () => {
     const fake = signedIn()
     fake.groups.addPerson({ id: RAHUL_ID, name: 'Rahul', emoji: '😎', phone: '+919700000002' })
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     const dialog = await openAddPeople(user)
     expect(within(dialog).getByLabelText('Mobile number')).toHaveFocus()
@@ -49,14 +56,14 @@ describe('group members', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Done' }))
     expect(await within(members()).findByText('Rahul')).toBeInTheDocument()
     expect(within(members()).getByText('2 members')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Activity' })).getByText('You added Rahul')).toBeInTheDocument()
+    await expectInFeed(user, 'Goa Trip', ['You added Rahul'])
   })
 
   it('invites someone who isn’t on Pocky: a link to share, and they show as invited', async () => {
     const user = userEvent.setup()
     const fake = signedIn()
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     const dialog = await openAddPeople(user)
     await user.type(within(dialog).getByLabelText(/^Name/), '  Esha ')
@@ -87,14 +94,14 @@ describe('group members', () => {
     expect(within(invited).getByText(/\+91 97000 00099 · Link expires in 7 days/)).toBeInTheDocument()
     expect(within(invited).getByText('Invited by you')).toBeInTheDocument()
     expect(within(members()).getByText('1 member · 1 invited')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Activity' })).getByText('You invited Esha')).toBeInTheDocument()
+    await expectInFeed(user, 'Goa Trip', ['You invited Esha'])
   })
 
   it('checks the number first, and explains a refusal from the server', async () => {
     const user = userEvent.setup()
     const fake = signedIn()
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     const dialog = await openAddPeople(user)
     await user.type(within(dialog).getByLabelText('Mobile number'), '12345')
@@ -116,7 +123,7 @@ describe('group members', () => {
     const fake = signedIn()
     fake.groups.addPerson({ id: RAHUL_ID, name: 'Rahul', emoji: '😎', phone: '+919700004455', known: true })
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     const dialog = await openAddPeople(user)
     const known = await within(dialog).findByRole('region', { name: 'People you know on Pocky' })
@@ -134,7 +141,7 @@ describe('group members', () => {
     Object.defineProperty(navigator, 'contacts', { value: { select }, configurable: true })
     const fake = signedIn()
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     const dialog = await openAddPeople(user)
     expect(within(dialog).getByText('Your phone asks first, and Pocky only sees the contact you pick.')).toBeInTheDocument()
@@ -152,7 +159,7 @@ describe('group members', () => {
     const user = userEvent.setup()
     const fake = signedIn()
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL] })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     await user.click(await within(await screen.findByRole('list', { name: 'Current members' })).findByRole('button', { name: /Rahul/ }))
     let sheet = screen.getByRole('dialog', { name: 'Rahul' })
@@ -171,9 +178,7 @@ describe('group members', () => {
     expect(await screen.findByText('Rahul was removed from Goa Trip')).toBeInTheDocument()
     await waitFor(() => expect(within(members()).getByText('Past members (1)')).toBeInTheDocument())
     expect(within(screen.getByRole('list', { name: 'Current members' })).queryByText('Rahul')).not.toBeInTheDocument()
-    const activity = screen.getByRole('region', { name: 'Activity' })
-    expect(within(activity).getByText('You made Rahul an admin')).toBeInTheDocument()
-    expect(within(activity).getByText('You removed Rahul')).toBeInTheDocument()
+    await expectInFeed(user, 'Goa Trip', ['You made Rahul an admin', 'You removed Rahul'])
   })
 
   it('pending invitations: invite again gives a new link; cancelling takes it away', async () => {
@@ -190,7 +195,7 @@ describe('group members', () => {
       invite_expires_at: '2026-01-01T00:00:00Z',
     })
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, esha] })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     const invited = await within(await screen.findByRole('region', { name: 'Members' })).findByRole('region', { name: /invited/i })
     expect(within(invited).getByText(/Link expired/)).toBeInTheDocument()
@@ -215,7 +220,7 @@ describe('group members', () => {
     const g = fake.groups.seed(makeGroupRow({ name: 'Office', my_role: 'member', members_can_add: false }), {
       members: [{ ...RAHUL, role: 'admin' }, { ...ME, role: 'member' }, pending],
     })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     expect(await within(await screen.findByRole('region', { name: 'Members' })).findByText('Only admins can add people to this group.')).toBeInTheDocument()
     expect(within(members()).queryByRole('button', { name: /add people/i })).not.toBeInTheDocument()
@@ -235,7 +240,7 @@ describe('group members', () => {
     const user = userEvent.setup()
     const fake = signedIn()
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL] })
-    renderApp(`/app/groups/${g.id}`, fake)
+    renderApp(`/app/groups/${g.id}/info`, fake)
 
     const toggle = await screen.findByRole('switch', { name: 'Members can add people' })
     expect(toggle).toHaveAttribute('aria-checked', 'true')
@@ -243,6 +248,6 @@ describe('group members', () => {
     expect(await screen.findByText('Only admins can add people now')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Members can add people' })).toHaveAttribute('aria-checked', 'false'))
     expect(fake.groups.calls.find((c) => c.fn === 'groups.update')?.args).toEqual({ id: g.id, members_can_add: false })
-    expect(within(screen.getByRole('region', { name: 'Activity' })).getByText('You let only admins add people')).toBeInTheDocument()
+    await expectInFeed(user, 'Goa Trip', ['You let only admins add people'])
   })
 })

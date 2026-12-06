@@ -9,7 +9,7 @@ async function signOut(page: Page) {
   await expect(page).toHaveURL(/\/login$/)
 }
 
-/** Creates a group from the Groups page and returns its URL. */
+/** Creates a group from the Groups page, opens its info panel (members) and returns the group's URL. */
 async function createGroup(page: Page, name: string): Promise<string> {
   await page.goto('/app/groups')
   await page.getByRole('button', { name: 'New group' }).click()
@@ -17,7 +17,10 @@ async function createGroup(page: Page, name: string): Promise<string> {
   await dialog.getByLabel('Group name').fill(name)
   await dialog.getByRole('button', { name: 'Create group' }).click()
   await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
-  return page.url()
+  const url = page.url()
+  await page.getByRole('link', { name: /info & settings/i }).click()
+  await expect(page).toHaveURL(`${url}/info`)
+  return url
 }
 
 async function addByPhone(page: Page, phone: string, name?: string) {
@@ -58,7 +61,7 @@ test('a Pocky user is added at once; an invited number joins the group when its 
   await signOut(page)
   await signUp(page, sink, eshaPhone, 'Esha Nair', '🐯')
   await expect(page.getByRole('region', { name: 'Your groups' }).getByText('Flat 4B', { exact: true })).toBeVisible()
-  await page.goto(groupUrl)
+  await page.goto(`${groupUrl}/info`)
   const current = page.getByRole('list', { name: 'Current members' })
   await expect(current.getByRole('listitem')).toHaveCount(3)
   await expect(current).toContainText('Esha Nair (you)')
@@ -94,6 +97,8 @@ test('an invitation link takes someone through sign-up and into the group, and w
   await page.getByRole('button', { name: 'Join Book Club' }).click()
   await expect(page).toHaveURL(groupUrl)
   await expect(page.getByText('You joined Book Club 🎉')).toBeVisible()
+  await expect(page.getByRole('log', { name: 'Group activity' }).getByText('You joined the group')).toBeVisible()
+  await page.getByRole('link', { name: /^2 members/ }).click()
   await expect(page.getByRole('list', { name: 'Current members' })).toContainText('Chitra (you)')
 
   await page.goto(link)

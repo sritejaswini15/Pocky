@@ -48,10 +48,19 @@ export type FakeActivityRow = {
   kind: string
   actor_id: string | null
   actor_name: string | null
+  actor_avatar_emoji: string | null
+  actor_avatar_url: string | null
   subject_name: string | null
   details: Record<string, unknown>
+  body: string | null
   created_at: string
 }
+
+/** An activity row to seed: the newer columns are optional. */
+export type FakeActivityInput = Omit<FakeActivityRow, 'id' | 'actor_avatar_emoji' | 'actor_avatar_url' | 'body'> &
+  Partial<Pick<FakeActivityRow, 'actor_avatar_emoji' | 'actor_avatar_url' | 'body'>>
+
+type FakeGroupLink = { token: string; expires_at: string; created_at: string; created_by_name: string | null }
 
 /** A registered Pocky user the fake knows about (found by phone; suggested if `known`). */
 export type FakePerson = { id: string; name: string; emoji: string | null; phone: string; known?: boolean }
@@ -128,6 +137,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const failures = new Map<string, DbError>()
   const people: FakePerson[] = []
   const invites = new Map<string, FakeInviteRow>()
+  const links = new Map<string, FakeGroupLink>()
+  const messageRequests = new Map<string, number>()
   const calls: { fn: string; args: Record<string, unknown> }[] = []
   let activitySeq = 0
 
@@ -146,10 +157,29 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const myRow = (groupId: string) => listOf(groupId).find((m) => m.user_id === me.id && m.status === 'active')
   const canAdd = (g: FakeGroupRow) => g.status === 'active' && (g.my_role === 'admin' || g.members_can_add)
 
-  function log(groupId: string, kind: string, details: Record<string, unknown> = {}, subjectName: string | null = null) {
+  function log(groupId: string, kind: string, details: Record<string, unknown> = {}, subjectName: string | null = null, body: string | null = null) {
     const list = activity.get(groupId) ?? []
-    list.unshift({ id: ++activitySeq, kind, actor_id: me.id, actor_name: me.name, subject_name: subjectName, details, created_at: now() })
+    const row: FakeActivityRow = {
+      id: ++activitySeq,
+      kind,
+      actor_id: me.id,
+      actor_name: me.name,
+      actor_avatar_emoji: me.emoji,
+      actor_avatar_url: null,
+      subject_name: subjectName,
+      details,
+      body,
+      created_at: now(),
+    }
+    list.unshift(row)
     activity.set(groupId, list)
+    return row
+  }
+
+  /** Newest first, like the database; activity is stored newest first. */
+  function activityPage(groupId: string, limit: unknown, before: unknown) {
+    const size = Math.min(Math.max(typeof limit === 'number' ? limit : 30, 1), 100)
+    return (activity.get(groupId) ?? []).filter((a) => typeof before !== 'number' || a.id < before).slice(0, size)
   }
 
   function listRow(g: FakeGroupRow) {
@@ -196,7 +226,47 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       data: find(args.p_group_id) ? structuredClone(listOf(args.p_group_id as string).filter((m) => !(m.status === 'removed' && m.user_id === null))) : [],
       error: null,
     }),
-    get_group_activity: (args) => ({ data: find(args.p_group_id) ? structuredClone(activity.get(args.p_group_id as string) ?? []) : [], error: null }),
+    get_group_activity: (args) => ({
+      data: find(args.p_group_id) ? structuredClone(activityPage(args.p_group_id as string, args.p_limit, args.p_before)) : [],
+      error: null,
+    }),
+    post_group_message: (args) => {
+      const g = find(args.p_group_id)
+      if (!g) return notAllowed
+      const requestId = args.p_request_id as string | undefined
+      if (requestId && messageRequests.has(requestId)) return { data: messageRequests.get(requestId), error: null }
+      if (g.status === 'archived') return fail('PKY03')
+      const body = String(args.p_body ?? '').trim()
+      if (!body || [...body].length > 1000) return fail('22023')
+      const row = log(g.id, 'message', {}, null, body)
+      if (requestId) messageRequests.set(requestId, row.id)
+      return { data: row.id, error: null }
+    },
+    get_group_invite_link: (args) => {
+      const g = find(args.p_group_id)
+      const link = g && canAdd(g) ? links.get(g.id) : undefined
+      return { data: link && Date.parse(link.expires_at) > Date.now() ? [structuredClone(link)] : [], error: null }
+    },
+    create_group_invite_link: (args) => {
+      const g = find(args.p_group_id)
+      if (!g) return notAllowed
+      if (g.status === 'archived') return fail('PKY03')
+      if (!canAdd(g)) return notAllowed
+      const current = links.get(g.id)
+      const live = !!current && Date.parse(current.expires_at) > Date.now()
+      if (live && !args.p_reset) return { data: [{ token: current.token, expires_at: current.expires_at }], error: null }
+      if (live && g.my_role !== 'admin') return notAllowed
+      const link: FakeGroupLink = { token: fakeInviteToken(), expires_at: new Date(Date.now() + WEEK_MS).toISOString(), created_at: now(), created_by_name: me.name }
+      links.set(g.id, link)
+      log(g.id, 'invite_link_created', { reset: live })
+      return { data: [{ token: link.token, expires_at: link.expires_at }], error: null }
+    },
+    disable_group_invite_link: (args) => {
+      const g = find(args.p_group_id)
+      if (!g || g.my_role !== 'admin') return notAllowed
+      if (links.delete(g.id)) log(g.id, 'invite_link_disabled')
+      return { data: null, error: null }
+    },
     create_group: (args) => {
       const existing = requestIds.get(args.p_request_id as string)
       if (existing) return { data: existing, error: null }
@@ -418,19 +488,49 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     table,
     calls,
     /** Adds an existing group (as list_my_groups would return it) with its members and history. */
-    seed(row: FakeGroupRow, extra: { members?: FakeMemberRow[]; activity?: Omit<FakeActivityRow, 'id'>[] } = {}) {
+    seed(row: FakeGroupRow, extra: { members?: FakeMemberRow[]; activity?: FakeActivityInput[] } = {}) {
       groups.push(row)
       members.set(
         row.id,
         extra.members ? structuredClone(extra.members) : [makeMemberRow({ user_id: me.id, full_name: me.name, avatar_emoji: me.emoji, role: row.my_role, joined_at: row.joined_at })],
       )
+      // Given newest first; ids increase from the oldest, like the database's.
+      const history: FakeActivityInput[] = extra.activity ?? [
+        { kind: 'group_created', actor_id: me.id, actor_name: me.name, subject_name: null, details: {}, created_at: row.created_at },
+      ]
       activity.set(
         row.id,
-        (extra.activity ?? [{ kind: 'group_created', actor_id: me.id, actor_name: me.name, subject_name: null, details: {}, created_at: row.created_at }]).map(
-          (a) => ({ ...a, id: ++activitySeq }),
-        ),
+        [...history]
+          .reverse()
+          .map((a): FakeActivityRow => ({ actor_avatar_emoji: null, actor_avatar_url: null, body: null, ...a, id: ++activitySeq }))
+          .reverse(),
       )
       return row
+    },
+    /** Something someone else did (a message, a money event…): added as the newest activity. */
+    addActivity(groupId: string, input: Partial<FakeActivityInput> & Pick<FakeActivityInput, 'kind'>) {
+      const row: FakeActivityRow = {
+        actor_id: null,
+        actor_name: null,
+        actor_avatar_emoji: null,
+        actor_avatar_url: null,
+        subject_name: null,
+        details: {},
+        body: null,
+        created_at: now(),
+        ...input,
+        id: ++activitySeq,
+      }
+      activity.set(groupId, [row, ...(activity.get(groupId) ?? [])])
+      return row
+    },
+    /** The group's activity, newest first. */
+    activity(groupId: string) {
+      return activity.get(groupId) ?? []
+    },
+    /** Sets the group's invite link (as get_group_invite_link returns it). */
+    seedLink(groupId: string, link: FakeGroupLink) {
+      links.set(groupId, link)
     },
     /** A registered Pocky user: added directly by phone, and suggested when `known`. */
     addPerson(person: FakePerson) {

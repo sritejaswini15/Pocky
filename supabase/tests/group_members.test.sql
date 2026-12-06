@@ -227,7 +227,8 @@ select throws_ok(format('select public.set_group_member_role(%L, %L)', current_s
 set local request.jwt.claims = '{"sub":"d0000000-0000-4000-8000-00000000000a","role":"authenticated"}';
 select lives_ok(format('select public.set_group_member_role(%L, %L)', current_setting('pocky.bilal'), 'admin'),
   'Admins can make a member an admin');
-select results_eq(
+-- Asha and Bilal joined in the same transaction here, so compare as a set (their order is a tie).
+select set_eq(
   format($$select full_name, role from public.get_group_members(%L) where status = 'active'$$, current_setting('pocky.flat')),
   $$values ('Asha', 'admin'), ('Bilal', 'admin'), ('Chitra', 'member')$$,
   'The new admin is listed with the other admins');

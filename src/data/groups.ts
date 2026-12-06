@@ -1,13 +1,11 @@
 import {
   activityText,
   fetchGroup,
-  fetchGroupActivity,
   fetchGroupMembers,
   GroupActionError,
   listMyGroups,
   themeTint,
   type Group,
-  type GroupActivity,
   type GroupMember,
 } from '../lib/groups'
 import type { GroupSummary } from './dashboard'
@@ -28,22 +26,19 @@ export const myGroupsSource: Source<Group[]> = remote('groups:mine', ({ client, 
   withFriendlyErrors(() => listMyGroups(client, signal)),
 )
 
-export type GroupDetail =
-  | { found: false }
-  | { found: true; group: Group; members: GroupMember[]; activity: GroupActivity[] }
+export type GroupDetail = { found: false } | { found: true; group: Group; members: GroupMember[] }
 
-/** One group with its members and recent activity; `found: false` if it isn't the user's. */
+/** One group with its members; `found: false` if it isn't the user's. Its feed loads separately. */
 export function groupDetailSource(groupId: string): Source<GroupDetail> {
   return remote(`groups:detail:${groupId}`, ({ client, signal }) =>
     withFriendlyErrors(async () => {
-      const [group, members, activity] = await Promise.all([
+      const [group, members] = await Promise.all([
         fetchGroup(client, groupId, signal),
         fetchGroupMembers(client, groupId, signal).catch(() => null),
-        fetchGroupActivity(client, groupId, { signal }).catch(() => null),
       ])
       if (!group) return { found: false }
-      if (!members || !activity) throw new SourceError("We couldn't load this group right now.")
-      return { found: true, group, members, activity }
+      if (!members) throw new SourceError("We couldn't load this group right now.")
+      return { found: true, group, members }
     }),
   )
 }

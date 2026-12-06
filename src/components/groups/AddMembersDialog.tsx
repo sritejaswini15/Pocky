@@ -14,20 +14,23 @@ import {
 import { canPickContacts, pickContact } from '../../lib/invites'
 import { DEFAULT_COUNTRY, normalizePhone, splitE164 } from '../../lib/phone'
 import { fullNameSchema } from '../../lib/profile'
-import { ContactsIcon, UserPlusIcon } from '../icons'
+import { ContactsIcon, LinkIcon, UserPlusIcon } from '../icons'
 import { Modal } from '../Modal'
 import { PhoneField } from '../PhoneNumberForm'
 import { Skeleton } from '../states'
 import { useToast } from '../Toast'
 import { Avatar, Button, cx, Notice } from '../ui'
+import { GroupInviteLink } from './GroupInviteLink'
 import { InviteShare } from './InviteShare'
 
 type Invited = { name: string | null; phone: string; invite: InviteLink }
+type DialogGroup = Pick<Group, 'id' | 'name' | 'status' | 'myRole' | 'canAddMembers'>
 
 /**
  * "Add people": by phone number (typed, or picked from the phone's contacts where the browser
  * offers a picker), or from people the user already shares a group with. A Pocky user joins
- * straight away; anyone else gets a pending membership and a link to share.
+ * straight away; anyone else gets a pending membership and a link to share. The group's own
+ * invite link (for anyone) is one step away.
  */
 export function AddMembersDialog({
   open,
@@ -37,15 +40,19 @@ export function AddMembersDialog({
 }: {
   open: boolean
   onClose: () => void
-  group: Pick<Group, 'id' | 'name'>
+  group: DialogGroup
   /** Called after each addition, so the page can refresh its member list. */
   onAdded: () => void
 }) {
   const [invited, setInvited] = useState<Invited | null>(null)
+  const [sharingLink, setSharingLink] = useState(false)
   const [formKey, setFormKey] = useState(0)
 
   useEffect(() => {
-    if (open) setInvited(null)
+    if (open) {
+      setInvited(null)
+      setSharingLink(false)
+    }
   }, [open])
 
   return (
@@ -53,10 +60,26 @@ export function AddMembersDialog({
       open={open}
       onClose={onClose}
       variant="sheet"
-      title={invited ? 'Send the invitation' : 'Add people'}
-      description={invited ? undefined : `Add friends to ${group.name} by phone number. Anyone not on Pocky yet gets an invitation link.`}
+      title={invited ? 'Send the invitation' : sharingLink ? 'Share an invite link' : 'Add people'}
+      description={
+        invited
+          ? undefined
+          : sharingLink
+            ? `Anyone with the link can join ${group.name} until it expires.`
+            : `Add friends to ${group.name} by phone number. Anyone not on Pocky yet gets an invitation link.`
+      }
     >
-      {invited ? (
+      {sharingLink ? (
+        <>
+          <GroupInviteLink group={group} manage={false} />
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <Button onClick={() => setSharingLink(false)}>Back</Button>
+            <Button variant="pink" onClick={onClose}>
+              Done
+            </Button>
+          </div>
+        </>
+      ) : invited ? (
         <InvitedStep
           group={group}
           invited={invited}
@@ -67,7 +90,15 @@ export function AddMembersDialog({
           onDone={onClose}
         />
       ) : (
-        <AddForm key={formKey} group={group} onAdded={onAdded} onInvited={setInvited} onClose={onClose} />
+        <>
+          <AddForm key={formKey} group={group} onAdded={onAdded} onInvited={setInvited} onClose={onClose} />
+          <div className="mt-4 border-t border-line pt-3">
+            <Button onClick={() => setSharingLink(true)} wide>
+              <LinkIcon className="size-4" /> Invite with a link instead
+            </Button>
+            <p className="mt-1.5 mb-0 text-[13px] text-mute">One link for a group chat: anyone who opens it can join.</p>
+          </div>
+        </>
       )}
     </Modal>
   )

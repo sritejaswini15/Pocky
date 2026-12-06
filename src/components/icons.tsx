@@ -85,3 +85,6 @@ export const CopyIcon = (p: P) => <Icon {...p}><rect x="8" y="8" width="12" heig
 export const ShareIcon = (p: P) => <Icon {...p}><path d="M12 15V4M8 8l4-4 4 4" /><path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></Icon>
 export const ChatIcon = (p: P) => <Icon {...p}><path d="M4 18.5V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8z" /><path d="M8 9h8M8 12.5h5" /></Icon>
 export const ContactsIcon = (p: P) => <Icon {...p}><rect x="4" y="3" width="15" height="18" rx="2" /><circle cx="11.5" cy="10" r="2.6" /><path d="M7.5 17c.6-2 2.1-3 4-3s3.4 1 4 3M21 7v3M21 14v3" /></Icon>
+export const SendIcon = (p: P) => <Icon {...p}><path d="M4 12l16-8-6 16-2.5-6.5z" /><path d="M11.5 13.5L20 4" /></Icon>
+export const FlagIcon = (p: P) => <Icon {...p}><path d="M5 21V4M5 4h11l-2 4 2 4H5" /></Icon>
+export const ArrowDownIcon = (p: P) => <Icon {...p}><path d="M12 5v14M6 13l6 6 6-6" /></Icon>

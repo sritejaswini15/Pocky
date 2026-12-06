@@ -8,13 +8,16 @@ Intelligent group expense manager and personal finance tracker.
 3. Groups (Phase 3A): create, list, search, edit, archive, leave and delete reusable groups.
 4. Group members and invitations (Phase 3B): add people by phone, from people you know or from
    your phone's contacts; invite people who aren't on Pocky yet with a link; roles; removal.
+5. Group workspace and activity feed (Phase 3C): each group's page with its members, your money
+   in it and a live feed of messages, expenses, payments and changes; a separate group info panel;
+   a shareable group invite link; live updates between members (Supabase Realtime).
 
 Expense calculations, ledgers, settlements, bill scanning and insights are later
 phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty states
 for them, never sample data.
 
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS v4, React Router, Zod
-- Backend: Supabase (Auth, Postgres with Row Level Security)
+- Backend: Supabase (Auth, Postgres with Row Level Security, Realtime)
 - Tests: Vitest (unit + integration), pgTAP (database), Playwright (end-to-end)
 
 The original static prototype lives unchanged in [`prototype/index.html`](prototype/index.html).
@@ -32,22 +35,25 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups + Group, Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info), Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
-                               people, invitation sharing), states, OtpInput,
+                               people, invitation sharing, header, overview, feed, group invite link),
+                               states, OtpInput,
                                PhoneNumberForm, AccountCard, icons
-  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups sources, feature list
+  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups sources, group feed,
+                               live group channel (Realtime), feature list
   lib/                         env (Zod), supabase client, phone, otp, profile, groups, invites, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
   config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
-  migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations)
+  migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
+                               group workspace: messages, group links, live updates)
   tests/                       pgTAP database tests
 tests/
-  support/                     Test-only helpers: fake client (unit), SMS sink, local stack reader
-  integration/                 Real GoTrue + Postgres tests (phone OTP, sessions, RLS)
+  support/                     Test-only helpers: fake client and fake Realtime (unit), SMS sink, local stack reader
+  integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates)
   e2e/                         Playwright browser tests
 ```
 
@@ -61,8 +67,9 @@ tests/
 | `/onboarding`    | signed-in, onboarding not completed  | Name + emoji avatar. |
 | `/app`           | signed-in, onboarded                 | Dashboard |
 | `/app/groups`    | signed-in                            | Your groups: search, filter (active / archived / all), sort, create |
-| `/app/groups/:id`| signed-in member of that group       | Group info, members, balance, activity; edit, archive / restore, leave, delete; add people, invitations, roles, removal |
-| `/join#<token>`  | anyone with an invitation link       | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
+| `/app/groups/:id`| signed-in member of that group       | The group's workspace: header (members, invite, settings), your money in the group, live activity feed and messages |
+| `/app/groups/:id/info` | signed-in member of that group | Group info: description, members, admins, invite link, settings; edit, archive / restore, leave, delete; add people, invitations, roles, removal |
+| `/join#<token>`  | anyone with an invitation or group link | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
 | `/app/expenses`, `/app/ledgers`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
@@ -178,11 +185,11 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only)
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards (needs db:start)
-npm run test:integration  # real GoTrue + Postgres: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
-npm run test:e2e          # browser journeys against the local stack (needs db:start)
+npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
 ```
 
 Google checks depend on whether Google is configured in `supabase/.env`. When it isn't, the
@@ -262,7 +269,10 @@ be committed.
 6. **Authentication → Rate Limits**: keep the defaults or tighten them (SMS sent per hour, sign-ins
    and verifications per 5 minutes per IP). Consider enabling CAPTCHA (hCaptcha/Turnstile) before
    launch to limit SMS pumping.
-7. Set `VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY` in your hosting provider's env.
+7. **Realtime → Settings → Allow public access: OFF.** Pocky only uses private channels, so this
+   makes the server refuse any channel without an authorisation policy (see Phase 3C). No
+   publication changes are needed: the database sends its signals with `realtime.send`.
+8. Set `VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY` in your hosting provider's env.
 
 ## Google OAuth setup
 
@@ -463,11 +473,11 @@ outstanding balance, `PKY02` last member can't leave, `PKY03` group is archived.
 
 Migration: `supabase/migrations/20261207120000_group_members_and_invitations.sql`.
 
-**Adding people.** From a group's Members card, "Add people" adds someone by mobile number (with
+**Adding people.** From the group's Invite button, or the Members card in group info, "Add people" adds someone by mobile number (with
 country code), from **People you know on Pocky** (users you already share a group with), or, where
 the browser has a contact picker (Chrome on Android), from the phone's contacts. The picker is the
 browser's own: it asks first, and Pocky only sees the one contact chosen. Admins decide whether
-every member can add people or only admins (Manage group → "Members can add people").
+every member can add people or only admins (Group info → Settings → "Members can add people").
 
 **Someone who isn't on Pocky yet** becomes a *pending* membership: a real `group_members` row
 holding their number (and the name the inviter typed), with no account attached. Two ways in:
@@ -531,3 +541,88 @@ used.
 **Hosted project:** apply with `npx supabase db push`. Invitation links use the site's own origin,
 so they work on whichever domain serves the app. Make sure `/join` is served by the SPA fallback
 like every other route.
+
+## Group workspace and activity feed (Phase 3C)
+
+Migration: `supabase/migrations/20261208120000_group_workspace.sql`.
+
+**The group page** (`/app/groups/:id`) is the group's workspace:
+- **Header:** name, icon and colour, status and your role; member avatars and count (linking to
+  group info); **Invite** (for people who may add members); **Info & settings**.
+- **Your money here:** total group spending, what you paid, what you owe, what you're owed,
+  pending expenses and outstanding settlements. "You owe" and "Owed to you" come from the
+  database's balance function (`private.member_balance_paise`), which is 0 until the ledger
+  exists. The other four need tables that later phases add (expenses, approvals, settlements), so
+  they say which phase brings them instead of showing a made-up figure. Nothing is calculated
+  here: expense logic is a later phase.
+- **Activity:** a chat-style feed, oldest at the top. It holds messages, money cards and changes
+  to the group (joined, left, renamed and so on).
+  - It loads 30 items at a time, with "Show earlier activity" for more.
+  - Items are grouped by day. If you've scrolled up, new items show as "N new updates".
+  - Messages are bubbles, with yours on the right. Expenses, payments and settlements are cards
+    with a coloured header, a title and the amount. Changes are small centred notes.
+  - The message box sits at the bottom: Enter sends, Shift+Enter starts a new line.
+
+**Group info** (`/app/groups/:id/info`) is a separate panel. It has the description and who
+created the group, the members, the admins, the invite link and the settings ("Members can add
+people"). It also has leave, archive, restore and delete. Editing the group, adding people and
+member profiles (Phases 3A and 3B) are here too.
+
+**Messages** are `group_activity` rows with `kind = 'message'` and the text in `body`. Members
+post them through `post_group_message(group, body, request_id)`:
+- Only active members of active groups can post. An archived group is read-only (`PKY03`).
+- The app and the database tidy messages the same way: line endings normalised, control
+  characters removed, at most one blank line in a row, trimmed. A message must be 1–1000
+  characters (`22023` otherwise).
+- The request id makes retries safe. Sending the same message again after a lost response
+  returns the original instead of posting it twice.
+- Each person can post at most 20 messages a minute (`PKY12`).
+- Members who join later can read earlier messages, like the rest of the group's history.
+  Messages can't be edited or deleted yet.
+
+**Money events.** The feed already displays `expense_created`, `expense_approved`,
+`expense_disputed`, `payment_recorded` and `settlement_completed`. Nothing writes them yet; the
+expense, approval and settlement phases will. The contract, enforced by a constraint:
+`details.amount_paise` must be a whole number of paise from 1 to 10^13. The details may also hold
+a `title`, an `expense_id`, a `user_id` (the other person, such as who was paid) and a `reason`
+(for disputes).
+
+**Group invite link** (`/join#<token>`): one link to share in a group chat. It's in group info,
+and in Add people → "Invite with a link instead".
+- Anyone who opens it can join until it expires after 7 days. It works any number of times, up to
+  the group's 100-member limit (`PKY04`).
+- People who may add members can create and share it. Only admins can reset it (the old link
+  stops working at once) or turn it off.
+- If an admin switches off "Members can add people", a link created by a non-admin is turned off
+  too.
+- Someone who was removed can't use it to come back (`PKY13`); someone who left can. It doesn't
+  work for an archived group (`PKY09`) or after it expires (`PKY10`).
+- Unlike personal invitations, the token is stored as-is, because it has to be shown again to
+  every member who shares it. It lives in `private.group_invite_links`, which clients can't read.
+  `get_group_invite_link` returns it only to people who may share it.
+- Every create, reset and turn-off appears in the feed.
+
+**Live updates (Supabase Realtime).** Each group has a private channel, `group:<id>`:
+- Triggers on `group_activity`, `group_members` and `groups` call `realtime.send` once per
+  statement. Each sends a content-free signal: `activity` (with the newest activity id),
+  `members`, `group` or `deleted`. Signals carry ids only, never names, messages or amounts.
+- The page then reloads what changed through the functions above, so every permission rule
+  applies to live data too.
+- **Who can listen:** an RLS policy on `realtime.messages` lets a signed-in user join
+  `group:<id>` only while they're an active member (`private.can_receive_group_topic`). Removed
+  members, people who left, invitees and outsiders are refused. There's no insert policy, so no
+  client can send on the channel; only the database does.
+- **Catching up:** when the channel connects, and whenever it reconnects after a drop, the page
+  reloads the group and the feed once. The feed's header shows Live, Connecting… or
+  Reconnecting….
+- If a member is removed, or the group is deleted, while someone has it open, their page says so.
+- The Realtime server starts streaming a project's database signals when the first private
+  channel joins, a moment after it reports the channel as connected. A change made in that moment
+  shows up with the next signal or on reload. The integration tests wait for the stream before
+  they start.
+
+New error codes: `PKY12` too many messages; `PKY13` removed members can't rejoin with the group
+link.
+
+**Hosted project:** apply the migration with `npx supabase db push`, and switch off Realtime's
+public access ([Hosted Supabase setup](#hosted-supabase-setup), step 7).

@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { makeGroupRow, makeMemberRow } from '../../tests/support/fake-groups'
+import { makeGroupRow, makeMemberRow, type FakeActivityInput } from '../../tests/support/fake-groups'
 import { createFakeSupabase, makeProfile, makeSession, TEST_USER_ID } from '../../tests/support/fake-supabase'
 import { renderApp, stubAuthSettings } from '../../tests/support/render-app'
 
@@ -12,166 +12,244 @@ function signedIn() {
   })
 }
 
+const RAHUL_ID = '22222222-2222-4222-8222-222222222222'
 const ME = makeMemberRow({ user_id: TEST_USER_ID, full_name: 'Asha Rao', avatar_emoji: '🦊', role: 'admin', joined_at: '2026-12-01T10:00:00Z', phone: '+919876543210', phone_last4: '3210' })
-const RAHUL = makeMemberRow({ user_id: '22222222-2222-4222-8222-222222222222', full_name: 'Rahul', avatar_emoji: '😎', joined_at: '2026-12-02T10:00:00Z', phone_last4: '4455' })
+const RAHUL = makeMemberRow({ user_id: RAHUL_ID, full_name: 'Rahul', avatar_emoji: '😎', joined_at: '2026-12-02T10:00:00Z', phone_last4: '4455' })
 
 const location = () => screen.getByTestId('location').textContent
+const feed = () => screen.getByRole('log', { name: 'Group activity' })
 
-describe('GroupPage', () => {
+/** The database's live signal for this group, as Realtime delivers it. */
+function signal(fake: ReturnType<typeof signedIn>, groupId: string, event: string) {
+  act(() => {
+    expect(fake.realtime.broadcast(`group:${groupId}`, event)).toBe(true)
+  })
+}
+
+const fromRahul = (overrides: Partial<FakeActivityInput> & Pick<FakeActivityInput, 'kind'>) => ({
+  actor_id: RAHUL_ID,
+  actor_name: 'Rahul',
+  actor_avatar_emoji: '😎',
+  ...overrides,
+})
+
+describe('GroupPage (workspace)', () => {
   beforeEach(() => {
     stubAuthSettings()
   })
 
-  it('shows the group’s information, members, balance and history', async () => {
+  it('shows the group, who is in it, your money in it and its activity', async () => {
     const fake = signedIn()
-    const g = fake.groups.seed(
-      makeGroupRow({ name: 'Goa Trip', description: 'Beach,\nscooters', created_by: TEST_USER_ID, created_at: '2026-12-01T10:00:00Z' }),
-      { members: [ME, RAHUL] },
-    )
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip', created_by: TEST_USER_ID }), { members: [ME, RAHUL] })
     renderApp(`/app/groups/${g.id}`, fake)
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Goa Trip' })).toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('Goa Trip · Pocky'))
-    expect(screen.getByText(/Beach,\s+scooters/)).toBeInTheDocument()
-    expect(screen.getByText('2 members · Created 1 Dec 2026 by you')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '2 members' })).toHaveAttribute('href', `/app/groups/${g.id}/info`)
+    expect(screen.getByRole('link', { name: /info & settings/i })).toHaveAttribute('href', `/app/groups/${g.id}/info`)
+    expect(screen.getByRole('button', { name: 'Invite' })).toBeInTheDocument()
 
-    const members = screen.getByRole('region', { name: 'Members' })
-    const rows = within(members).getAllByRole('listitem')
-    expect(rows[0]).toHaveTextContent('Asha Rao (you)')
-    expect(rows[0]).toHaveTextContent('Admin')
-    expect(rows[1]).toHaveTextContent('Rahul')
-    expect(rows[1]).not.toHaveTextContent('Admin')
-    expect(rows[0]).toHaveTextContent('+91 98765 43210')
-    expect(rows[1]).toHaveTextContent('•••• 4455')
-    expect(within(members).getByRole('button', { name: /add people/i })).toBeInTheDocument()
+    const money = screen.getByRole('region', { name: 'Your money here' })
+    const figure = (label: string) => within(money).getByText(label).closest('li')!
+    expect(figure('You owe')).toHaveTextContent('₹0')
+    expect(figure('Owed to you')).toHaveTextContent('₹0')
+    expect(figure('Total group spending')).toHaveTextContent('Arrives with expense tracking')
+    expect(figure('You paid')).toHaveTextContent('Arrives with expense tracking')
+    expect(figure('Pending expenses')).toHaveTextContent('Arrives with expense approvals')
+    expect(figure('Outstanding settlements')).toHaveTextContent('Arrives with settlements')
 
-    expect(within(screen.getByRole('region', { name: 'Your balance' })).getByText('All settled')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Activity' })).getByText('You created the group')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Expenses' })).getByText(/arrives with expense tracking/i)).toBeInTheDocument()
+    expect(await within(await screen.findByRole('log', { name: 'Group activity' })).findByText('You created the group')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Activity' })).getByRole('status')).toHaveTextContent('Live')
+    expect(fake.realtime.channels()).toEqual([{ topic: `group:${g.id}`, params: { config: { private: true } }, state: 'joined' }])
   })
 
-  it('an admin can rename the group and change its icon, colour and description', async () => {
+  it('posts a message with Enter; it appears in the feed', async () => {
     const user = userEvent.setup()
     const fake = signedIn()
-    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip', theme: 'peach' }))
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL] })
     renderApp(`/app/groups/${g.id}`, fake)
 
-    await user.click(await screen.findByRole('button', { name: /edit group/i }))
-    const dialog = screen.getByRole('dialog', { name: 'Edit group' })
-    const name = within(dialog).getByLabelText('Group name')
-    expect(name).toHaveValue('Goa Trip')
-    expect(within(dialog).getByRole('radio', { name: 'Peach' })).toHaveAttribute('aria-checked', 'true')
-    await user.clear(name)
-    await user.type(name, 'Goa 2026')
-    await user.click(within(dialog).getByRole('radio', { name: 'Icon 🏔️' }))
-    await user.click(within(dialog).getByRole('radio', { name: 'Mint' }))
-    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    const box = await screen.findByRole('textbox', { name: 'Message Goa Trip' })
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+    await user.type(box, 'Villa booked!{Shift>}{Enter}{/Shift}Pay me later  {Enter}')
 
+    expect(await within(feed()).findByText(/Villa booked!\s+Pay me later/)).toBeInTheDocument()
+    const call = fake.groups.calls.find((c) => c.fn === 'post_group_message')!
+    expect(call.args).toEqual({ p_group_id: g.id, p_body: 'Villa booked!\nPay me later', p_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/) })
+    expect(box).toHaveValue('')
+    expect(box).toHaveFocus()
+  })
+
+  it('a message that fails keeps its text and is retried as the same request', async () => {
+    const user = userEvent.setup()
+    const fake = signedIn()
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
+    renderApp(`/app/groups/${g.id}`, fake)
+
+    const box = await screen.findByRole('textbox', { name: 'Message Goa Trip' })
+    await user.type(box, 'Hello')
+    fake.groups.failNext('post_group_message', { code: 'PKY12', message: 'slow down' })
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("You're sending messages quickly. Wait a moment and try again.")
+    expect(box).toHaveValue('Hello')
+
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(await within(feed()).findByText('Hello')).toBeInTheDocument()
+    const [first, second] = fake.groups.calls.filter((c) => c.fn === 'post_group_message')
+    expect(second!.args.p_request_id).toBe(first!.args.p_request_id)
+  })
+
+  it('counts down near the limit and refuses messages that are too long', async () => {
+    const user = userEvent.setup()
+    const fake = signedIn()
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }))
+    renderApp(`/app/groups/${g.id}`, fake)
+
+    const box = await screen.findByRole('textbox', { name: 'Message Goa Trip' })
+    await user.click(box)
+    await user.paste('a'.repeat(1001))
+    expect(screen.getByText('1 character too long')).toBeInTheDocument()
+    expect(box).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+    await user.keyboard('{Backspace}{Backspace}')
+    expect(screen.getByText('1 character left')).toBeInTheDocument()
+  })
+
+  it('messages from others and money events arrive live; money events are cards', async () => {
+    const fake = signedIn()
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL] })
+    renderApp(`/app/groups/${g.id}`, fake)
+    await within(await screen.findByRole('log', { name: 'Group activity' })).findByText('You created the group')
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Activity' })).getByRole('status')).toHaveTextContent('Live'))
+
+    fake.groups.addActivity(g.id, fromRahul({ kind: 'message', body: 'Who has the keys?' }))
+    signal(fake, g.id, 'activity')
+    const message = await within(feed()).findByText('Who has the keys?')
+    expect(message.closest('li')).toHaveTextContent('Rahul')
+    expect(message.closest('article')).toBeNull()
+
+    fake.groups.addActivity(g.id, fromRahul({ kind: 'expense_created', details: { amount_paise: 240000, title: 'Groceries' } }))
+    fake.groups.addActivity(g.id, fromRahul({ kind: 'payment_recorded', subject_name: 'Asha Rao', details: { amount_paise: 50000, user_id: TEST_USER_ID } }))
+    fake.groups.addActivity(g.id, fromRahul({ kind: 'expense_disputed', details: { amount_paise: 99900, title: 'Taxi', reason: 'I wasn’t there' } }))
+    signal(fake, g.id, 'activity')
+
+    const expense = await within(feed()).findByRole('article', { name: 'Expense added' })
+    expect(expense).toHaveTextContent('Groceries')
+    expect(expense).toHaveTextContent('₹2,400')
+    expect(expense).toHaveTextContent('Rahul added an expense of ₹2,400 for “Groceries”')
+    expect(within(feed()).getByRole('article', { name: 'Payment recorded' })).toHaveTextContent('Rahul paid you ₹500')
+    expect(within(feed()).getByRole('article', { name: 'Expense disputed' })).toHaveTextContent('“I wasn’t there”')
+  })
+
+  it('changes made elsewhere show up live: new members, renames', async () => {
+    const fake = signedIn()
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
+    renderApp(`/app/groups/${g.id}`, fake)
+    expect(await screen.findByRole('link', { name: '1 member' })).toBeInTheDocument()
+    await waitFor(() => expect(fake.realtime.channels()[0]?.state).toBe('joined'))
+
+    fake.groups.members(g.id).push(RAHUL)
+    fake.groups.groups.find((x) => x.id === g.id)!.name = 'Goa 2026'
+    signal(fake, g.id, 'members')
+    signal(fake, g.id, 'group')
     expect(await screen.findByRole('heading', { level: 1, name: 'Goa 2026' })).toBeInTheDocument()
-    expect(screen.queryByRole('dialog', { name: 'Edit group' })).not.toBeInTheDocument()
-    expect(screen.getByText('Group updated')).toBeInTheDocument()
-    expect(fake.groups.calls.find((c) => c.fn === 'groups.update')?.args).toEqual({ id: g.id, name: 'Goa 2026', emoji: '🏔️', theme: 'mint' })
-    const activity = screen.getByRole('region', { name: 'Activity' })
-    expect(within(activity).getByText('You renamed the group to “Goa 2026”')).toBeInTheDocument()
-    expect(within(activity).getByText('You changed the colour to mint')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '2 members' })).toBeInTheDocument()
   })
 
-  it('saving without changes sends nothing', async () => {
-    const user = userEvent.setup()
+  it('says so when the group is deleted, or you are removed, while it is open', async () => {
     const fake = signedIn()
-    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }))
-    renderApp(`/app/groups/${g.id}`, fake)
-    await user.click(await screen.findByRole('button', { name: /edit group/i }))
-    await user.click(within(screen.getByRole('dialog', { name: 'Edit group' })).getByRole('button', { name: 'Save changes' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit group' })).not.toBeInTheDocument())
-    expect(fake.groups.calls.some((c) => c.fn === 'groups.update')).toBe(false)
-  })
-
-  it('archives a group (read-only) and restores it', async () => {
-    const user = userEvent.setup()
-    const fake = signedIn()
-    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }))
-    renderApp(`/app/groups/${g.id}`, fake)
-
-    await user.click(await screen.findByRole('button', { name: /archive group/i }))
-    const dialog = screen.getByRole('dialog', { name: 'Archive Goa Trip?' })
-    await user.click(within(dialog).getByRole('button', { name: 'Archive group' }))
-
-    expect(await screen.findByText(/this group is archived/i)).toBeInTheDocument()
-    expect(screen.getByText('Archived')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /edit group/i })).not.toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Activity' })).getByText('You archived the group')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: /restore/i }))
-    expect(await screen.findByRole('button', { name: /edit group/i })).toBeInTheDocument()
-    expect(screen.queryByText(/this group is archived/i)).not.toBeInTheDocument()
-  })
-
-  it('the only member cannot leave; with others, leaving takes you back to your groups', async () => {
-    const user = userEvent.setup()
-    const fake = signedIn()
-    const solo = fake.groups.seed(makeGroupRow({ name: 'Solo' }))
-    const shared = fake.groups.seed(makeGroupRow({ name: 'Shared' }), { members: [ME, RAHUL] })
-    const { unmount } = renderApp(`/app/groups/${solo.id}`, fake)
-
-    await user.click(await screen.findByRole('button', { name: /leave group/i }))
-    let dialog = screen.getByRole('dialog', { name: 'Leave Solo?' })
-    expect(within(dialog).getByText(/you're the only member of solo/i)).toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: 'Leave group' })).not.toBeInTheDocument()
-    await user.click(within(dialog).getByRole('button', { name: 'OK' }))
+    const deleted = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL] })
+    const { unmount } = renderApp(`/app/groups/${deleted.id}`, fake)
+    await screen.findByRole('heading', { level: 1, name: 'Goa Trip' })
+    await waitFor(() => expect(fake.realtime.channels()[0]?.state).toBe('joined'))
+    signal(fake, deleted.id, 'deleted')
+    expect(await screen.findByRole('heading', { name: 'Goa Trip was deleted' })).toBeInTheDocument()
     unmount()
 
-    renderApp(`/app/groups/${shared.id}`, fake)
-    await user.click(await screen.findByRole('button', { name: /leave group/i }))
-    dialog = screen.getByRole('dialog', { name: 'Leave Shared?' })
-    expect(within(dialog).getByText(/another member will become admin/i)).toBeInTheDocument()
-    await user.click(within(dialog).getByRole('button', { name: 'Leave group' }))
-    await waitFor(() => expect(location()).toBe('/app/groups'))
-    expect(screen.getByText('You left Shared')).toBeInTheDocument()
-    expect(fake.groups.groups.map((x) => x.name)).toEqual(['Solo'])
+    const removed = fake.groups.seed(makeGroupRow({ name: 'Office' }), { members: [{ ...RAHUL, role: 'admin' }, { ...ME, role: 'member' }] })
+    renderApp(`/app/groups/${removed.id}`, fake)
+    await screen.findByRole('heading', { level: 1, name: 'Office' })
+    await waitFor(() => expect(fake.realtime.channels().some((c) => c.topic === `group:${removed.id}` && c.state === 'joined')).toBe(true))
+    fake.groups.groups.splice(fake.groups.groups.findIndex((x) => x.id === removed.id), 1)
+    signal(fake, removed.id, 'members')
+    expect(await screen.findByRole('heading', { name: "You're no longer in Office" })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to your groups' })).toHaveAttribute('href', '/app/groups')
   })
 
-  it('deleting asks first; a refusal from the server is explained', async () => {
+  it('shows when live updates drop, and catches up when they come back', async () => {
+    const fake = signedIn()
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL] })
+    renderApp(`/app/groups/${g.id}`, fake)
+    const status = () => within(screen.getByRole('region', { name: 'Activity' })).getByRole('status')
+    await waitFor(() => expect(status()).toHaveTextContent('Live'))
+
+    act(() => fake.realtime.setStatus(`group:${g.id}`, 'CHANNEL_ERROR'))
+    expect(status()).toHaveTextContent('Reconnecting…')
+    fake.groups.addActivity(g.id, fromRahul({ kind: 'message', body: 'Sent while you were offline' }))
+    act(() => fake.realtime.setStatus(`group:${g.id}`, 'SUBSCRIBED'))
+    expect(await within(feed()).findByText('Sent while you were offline')).toBeInTheDocument()
+    expect(status()).toHaveTextContent('Live')
+  })
+
+  it('loads earlier activity on request', async () => {
     const user = userEvent.setup()
     const fake = signedIn()
-    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }))
+    const history = Array.from({ length: 35 }, (_, i) => ({
+      kind: 'message',
+      actor_id: RAHUL_ID,
+      actor_name: 'Rahul',
+      subject_name: null,
+      details: {},
+      body: `Message ${35 - i}`,
+      created_at: '2026-12-02T10:00:00Z',
+    }))
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL], activity: history })
     renderApp(`/app/groups/${g.id}`, fake)
 
-    await user.click(await screen.findByRole('button', { name: /delete group/i }))
-    const dialog = screen.getByRole('dialog', { name: 'Delete Goa Trip?' })
-    expect(within(dialog).getByText(/can't be undone/i)).toBeInTheDocument()
-
-    fake.groups.failNext('delete_group', { code: 'PKY01', message: 'outstanding balances' })
-    await user.click(within(dialog).getByRole('button', { name: 'Delete for everyone' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('This group still has unsettled balances. Settle up before deleting it.')
-    expect(fake.groups.groups).toHaveLength(1)
-
-    await user.click(within(dialog).getByRole('button', { name: 'Delete for everyone' }))
-    await waitFor(() => expect(location()).toBe('/app/groups'))
-    expect(screen.getByText('Goa Trip was deleted')).toBeInTheDocument()
-    expect(fake.groups.groups).toHaveLength(0)
+    expect(await within(await screen.findByRole('log', { name: 'Group activity' })).findByText('Message 35')).toBeInTheDocument()
+    expect(within(feed()).queryByText('Message 5')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Show earlier activity' }))
+    expect(await within(feed()).findByText('Message 1')).toBeInTheDocument()
+    expect(within(feed()).getAllByText(/^Message \d+$/)).toHaveLength(35)
+    expect(screen.queryByRole('button', { name: 'Show earlier activity' })).not.toBeInTheDocument()
+    const pages = fake.groups.calls.filter((c) => c.fn === 'get_group_activity')
+    expect(pages.at(-1)!.args).toEqual({ p_group_id: g.id, p_limit: 30, p_before: expect.any(Number) })
   })
 
-  it('a member with an unsettled balance is told to settle up before leaving or deleting', async () => {
-    const user = userEvent.setup()
+  it('an archived group is read-only: no messages, no inviting', async () => {
     const fake = signedIn()
-    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip', my_balance_paise: -2500 }), { members: [ME, RAHUL] })
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip', status: 'archived' }), { members: [ME, RAHUL] })
     renderApp(`/app/groups/${g.id}`, fake)
-    expect(await screen.findByText('You owe ₹25')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /leave group/i }))
-    expect(within(screen.getByRole('dialog', { name: 'Leave Goa Trip?' })).getByText(/settle up before leaving/i)).toBeInTheDocument()
+    expect(await screen.findByText('This group is archived, so new messages are off.')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Message Goa Trip' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Invite' })).not.toBeInTheDocument()
+    expect(screen.getByText(/This group is archived, so it's read-only/)).toHaveTextContent('Restore it from group info to make changes.')
   })
 
-  it('regular members can view and leave, but not edit, archive or delete', async () => {
+  it('members who may not add people see no Invite button', async () => {
     const fake = signedIn()
-    const g = fake.groups.seed(makeGroupRow({ name: 'Office', my_role: 'member' }), { members: [{ ...RAHUL, role: 'admin' }, { ...ME, role: 'member' }] })
+    const g = fake.groups.seed(makeGroupRow({ name: 'Office', my_role: 'member', members_can_add: false }), { members: [{ ...RAHUL, role: 'admin' }, { ...ME, role: 'member' }] })
     renderApp(`/app/groups/${g.id}`, fake)
     expect(await screen.findByRole('heading', { level: 1, name: 'Office' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /edit group/i })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /archive group/i })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /delete group/i })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /leave group/i })).toBeInTheDocument()
-    expect(screen.getByText('Only admins can edit, archive or delete this group.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Invite' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Message Office' })).toBeInTheDocument()
+  })
+
+  it('Invite opens Add people, which can also share the group link', async () => {
+    const user = userEvent.setup()
+    const fake = signedIn()
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
+    renderApp(`/app/groups/${g.id}`, fake)
+
+    await user.click(await screen.findByRole('button', { name: 'Invite' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add people' })
+    await user.click(within(dialog).getByRole('button', { name: /invite with a link instead/i }))
+    const share = screen.getByRole('dialog', { name: 'Share an invite link' })
+    await user.click(within(share).getByRole('button', { name: 'Create invite link' }))
+    expect(((await within(share).findByLabelText('Group invite link')) as HTMLInputElement).value).toMatch(/\/join#tok\d{4}x+$/)
+    expect(within(share).queryByRole('button', { name: /reset link/i })).not.toBeInTheDocument()
+    await user.click(within(share).getByRole('button', { name: 'Done' }))
+    expect(location()).toBe(`/app/groups/${g.id}`)
   })
 
   it.each([
@@ -182,5 +260,6 @@ describe('GroupPage', () => {
     renderApp(`/app/groups/${id}`, fake)
     expect(await screen.findByText("This group isn't available")).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to your groups' })).toHaveAttribute('href', '/app/groups')
+    expect(fake.realtime.channels()).toEqual([])
   })
 })

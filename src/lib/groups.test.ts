@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  activityAmount,
   activityText,
   describeGroupError,
+  isMoneyActivity,
+  messageLength,
+  normalizeMessage,
   filterGroups,
   groupChanges,
   groupFormSchema,
@@ -17,7 +21,20 @@ import {
 const ME = '11111111-1111-4111-8111-111111111111'
 
 function activity(overrides: Partial<GroupActivity>): GroupActivity {
-  return { id: 1, kind: 'group_created', actorId: ME, actorName: 'Asha', subjectId: null, subjectName: null, details: {}, at: '2026-12-06T10:00:00Z', ...overrides }
+  return {
+    id: 1,
+    kind: 'group_created',
+    actorId: ME,
+    actorName: 'Asha',
+    actorAvatarEmoji: '🦊',
+    actorAvatarUrl: null,
+    subjectId: null,
+    subjectName: null,
+    details: {},
+    body: null,
+    at: '2026-12-06T10:00:00Z',
+    ...overrides,
+  }
 }
 
 function group(overrides: Partial<Group>): Group {
@@ -217,5 +234,53 @@ describe('members and invitations', () => {
     expect(inviteExpiryLabel('2026-12-06T18:00:00Z', now)).toBe('Link expires in 8 hours')
     expect(inviteExpiryLabel('2026-12-06T10:30:00Z', now)).toBe('Link expires within an hour')
     expect(inviteExpiryLabel('2026-12-06T09:59:00Z', now)).toBe('Link expired')
+  })
+})
+
+describe('the group feed', () => {
+  const RAHUL = '22222222-2222-4222-8222-222222222222'
+
+  it('describes messages, money events and the invite link', () => {
+    const text = (overrides: Partial<GroupActivity>) => activityText(activity(overrides), ME)
+    expect(text({ kind: 'message', actorId: RAHUL, actorName: 'Rahul', body: 'Hi all' })).toBe('Rahul: Hi all')
+    expect(text({ kind: 'expense_created', details: { amount_paise: 240000, title: 'Groceries' } })).toBe('You added an expense of ₹2,400 for “Groceries”')
+    expect(text({ kind: 'expense_approved', actorId: RAHUL, actorName: 'Rahul', details: { amount_paise: 99950 } })).toBe('Rahul approved an expense of ₹999.50')
+    expect(text({ kind: 'expense_disputed', details: { title: 'Taxi' } })).toBe('You disputed an expense for “Taxi”')
+    expect(text({ kind: 'payment_recorded', actorId: RAHUL, actorName: 'Rahul', subjectId: ME, details: { amount_paise: 50000, user_id: ME } })).toBe(
+      'Rahul paid you ₹500',
+    )
+    expect(text({ kind: 'payment_recorded', details: { amount_paise: 50000 } })).toBe('You recorded a payment of ₹500')
+    expect(text({ kind: 'settlement_completed', subjectId: RAHUL, subjectName: 'Rahul', details: { amount_paise: 120000, user_id: RAHUL } })).toBe(
+      'You settled up with Rahul (₹1,200)',
+    )
+    expect(text({ kind: 'invite_link_created', details: { reset: false } })).toBe('You created an invite link')
+    expect(text({ kind: 'invite_link_created', details: { reset: true } })).toBe('You reset the invite link')
+    expect(text({ kind: 'invite_link_disabled', actorId: RAHUL, actorName: 'Rahul' })).toBe('Rahul turned off the invite link')
+    expect(text({ kind: 'invite_link_disabled', details: { automatic: true } })).toBe('The invite link was turned off')
+    expect(text({ kind: 'member_joined', actorId: RAHUL, actorName: 'Rahul', details: { via: 'link' } })).toBe('Rahul joined with the invite link')
+  })
+
+  it('only trusts well-formed amounts', () => {
+    expect(activityAmount(activity({ details: { amount_paise: 1250 } }))).toBe(1250)
+    for (const amount of [0, -5, 12.5, '1250', null, Number.MAX_SAFE_INTEGER + 2]) {
+      expect(activityAmount(activity({ details: { amount_paise: amount } }))).toBeNull()
+    }
+    expect(isMoneyActivity({ kind: 'payment_recorded' })).toBe(true)
+    expect(isMoneyActivity({ kind: 'message' })).toBe(false)
+  })
+
+  it('tidies messages like the database does', () => {
+    expect(normalizeMessage('  Hello\r\n\r\n\r\n\tflat  ')).toBe('Hello\n\n flat')
+    expect(normalizeMessage('a  \nb\u0007c')).toBe('a\nbc')
+    expect(normalizeMessage(' \n\t ')).toBe('')
+    expect(messageLength('é'.repeat(3) + '🙂')).toBe(4)
+  })
+
+  it('explains refusals when posting', () => {
+    expect(describeGroupError({ code: 'PKY12' }, 'post').message).toBe("You're sending messages quickly. Wait a moment and try again.")
+    expect(describeGroupError({ code: '22023' }, 'post').message).toBe('Write a message of up to 1000 characters.')
+    expect(describeGroupError({ code: '42501' }, 'post').message).toBe("You can't post in this group. You may no longer be a member.")
+    expect(describeGroupError({ code: 'PKY03' }, 'post').message).toBe('This group is archived. Restore it to make changes.')
+    expect(describeGroupError({ code: 'PKY13' }, 'join').message).toMatch(/You were removed from this group/)
   })
 })
