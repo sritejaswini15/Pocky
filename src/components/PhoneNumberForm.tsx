@@ -30,12 +30,9 @@ export function PhoneNumberForm({
   autoFocus,
   hint,
 }: Props) {
-  const countries = useMemo(() => listCountries(), [])
   const [country, setCountry] = useState<CountryCode>(initialCountry)
   const [number, setNumber] = useState(initialNumber)
   const [error, setError] = useState<string | null>(null)
-  const ids = { country: useId(), number: useId(), error: useId(), hint: useId() }
-  const selected = countries.find((c) => c.code === country)
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -51,8 +48,63 @@ export function PhoneNumberForm({
 
   return (
     <form onSubmit={handleSubmit} noValidate className="text-left">
+      <PhoneField
+        country={country}
+        number={number}
+        onCountryChange={(next) => {
+          setCountry(next)
+          setError(null)
+        }}
+        onNumberChange={(next) => {
+          setNumber(next)
+          if (error) setError(null)
+        }}
+        error={error}
+        hint={hint}
+        disabled={busy}
+        autoFocus={autoFocus}
+      />
+      <Button type="submit" variant="pink" wide loading={busy}>
+        {busy ? busyLabel : submitLabel}
+        {!busy && <ArrowRightIcon />}
+      </Button>
+    </form>
+  )
+}
+
+/** Country picker + national number, with its label and error/hint line. Validate with normalizePhone. */
+export function PhoneField({
+  label = 'Mobile number',
+  country,
+  number,
+  onCountryChange,
+  onNumberChange,
+  error,
+  hint,
+  disabled,
+  autoFocus,
+  numberProps,
+}: {
+  label?: string
+  country: CountryCode
+  number: string
+  onCountryChange: (country: CountryCode) => void
+  onNumberChange: (number: string) => void
+  error?: string | null
+  hint?: string
+  disabled?: boolean
+  autoFocus?: boolean
+  /** Extra attributes for the number input (e.g. data-autofocus inside a dialog). */
+  numberProps?: Record<`data-${string}`, string | boolean>
+}) {
+  const countries = useMemo(() => listCountries(), [])
+  const ids = { country: useId(), number: useId(), error: useId(), hint: useId() }
+  const selected = countries.find((c) => c.code === country)
+
+  return (
+    <>
       <label htmlFor={ids.number} className="mb-1.5 block text-[15px] font-extrabold">
-        Mobile number
+        {label}
       </label>
       <div className="mb-2 flex gap-2">
         {/* Native select for accessibility; the compact flag + code is drawn on top of it. */}
@@ -63,10 +115,9 @@ export function PhoneNumberForm({
           <select
             id={ids.country}
             value={country}
-            disabled={busy}
+            disabled={disabled}
             onChange={(e) => {
-              if (isCountryCode(e.target.value)) setCountry(e.target.value)
-              setError(null)
+              if (isCountryCode(e.target.value)) onCountryChange(e.target.value)
             }}
             className="peer absolute inset-0 z-10 cursor-pointer opacity-0 disabled:cursor-not-allowed"
           >
@@ -88,18 +139,16 @@ export function PhoneNumberForm({
           </span>
         </div>
         <input
+          {...numberProps}
           id={ids.number}
           type="tel"
           inputMode="tel"
           autoComplete="tel-national"
           placeholder={country === 'IN' ? '98765 43210' : 'Mobile number'}
           value={number}
-          disabled={busy}
+          disabled={disabled}
           autoFocus={autoFocus}
-          onChange={(e) => {
-            setNumber(e.target.value)
-            if (error) setError(null)
-          }}
+          onChange={(e) => onNumberChange(e.target.value)}
           aria-invalid={error ? true : undefined}
           aria-describedby={cx(error && ids.error, hint && ids.hint) || undefined}
           className={cx(
@@ -118,10 +167,6 @@ export function PhoneNumberForm({
           {hint}
         </p>
       ) : null}
-      <Button type="submit" variant="pink" wide loading={busy}>
-        {busy ? busyLabel : submitLabel}
-        {!busy && <ArrowRightIcon />}
-      </Button>
-    </form>
+    </>
   )
 }

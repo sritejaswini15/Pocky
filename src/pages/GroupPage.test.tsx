@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { makeGroupRow, type FakeMemberRow } from '../../tests/support/fake-groups'
+import { makeGroupRow, makeMemberRow } from '../../tests/support/fake-groups'
 import { createFakeSupabase, makeProfile, makeSession, TEST_USER_ID } from '../../tests/support/fake-supabase'
 import { renderApp, stubAuthSettings } from '../../tests/support/render-app'
 
@@ -12,8 +12,8 @@ function signedIn() {
   })
 }
 
-const ME: FakeMemberRow = { user_id: TEST_USER_ID, full_name: 'Asha Rao', avatar_emoji: '🦊', avatar_url: null, role: 'admin', joined_at: '2026-12-01T10:00:00Z' }
-const RAHUL: FakeMemberRow = { user_id: '22222222-2222-4222-8222-222222222222', full_name: 'Rahul', avatar_emoji: '😎', avatar_url: null, role: 'member', joined_at: '2026-12-02T10:00:00Z' }
+const ME = makeMemberRow({ user_id: TEST_USER_ID, full_name: 'Asha Rao', avatar_emoji: '🦊', role: 'admin', joined_at: '2026-12-01T10:00:00Z', phone: '+919876543210', phone_last4: '3210' })
+const RAHUL = makeMemberRow({ user_id: '22222222-2222-4222-8222-222222222222', full_name: 'Rahul', avatar_emoji: '😎', joined_at: '2026-12-02T10:00:00Z', phone_last4: '4455' })
 
 const location = () => screen.getByTestId('location').textContent
 
@@ -41,7 +41,9 @@ describe('GroupPage', () => {
     expect(rows[0]).toHaveTextContent('Admin')
     expect(rows[1]).toHaveTextContent('Rahul')
     expect(rows[1]).not.toHaveTextContent('Admin')
-    expect(within(members).getByText(/arrives with group invites/i)).toBeInTheDocument()
+    expect(rows[0]).toHaveTextContent('+91 98765 43210')
+    expect(rows[1]).toHaveTextContent('•••• 4455')
+    expect(within(members).getByRole('button', { name: /add people/i })).toBeInTheDocument()
 
     expect(within(screen.getByRole('region', { name: 'Your balance' })).getByText('All settled')).toBeInTheDocument()
     expect(within(screen.getByRole('region', { name: 'Activity' })).getByText('You created the group')).toBeInTheDocument()

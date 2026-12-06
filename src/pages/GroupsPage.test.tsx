@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { makeGroupRow } from '../../tests/support/fake-groups'
+import { makeGroupRow, makeMemberRow } from '../../tests/support/fake-groups'
 import { createFakeSupabase, makeProfile, makeSession } from '../../tests/support/fake-supabase'
 import { renderApp, stubAuthSettings } from '../../tests/support/render-app'
 
@@ -98,8 +98,8 @@ describe('GroupsPage', () => {
     const fake = signedIn()
     fake.groups.seed(makeGroupRow({ name: 'Goa Trip', emoji: '🏖️', my_balance_paise: 210_050 }), {
       members: [
-        { user_id: 'u1', full_name: 'Asha Rao', avatar_emoji: '🦊', avatar_url: null, role: 'admin', joined_at: '2026-12-01T10:00:00Z' },
-        { user_id: 'u2', full_name: 'Rahul', avatar_emoji: '😎', avatar_url: null, role: 'member', joined_at: '2026-12-01T10:00:00Z' },
+        makeMemberRow({ user_id: 'u1', full_name: 'Asha Rao', avatar_emoji: '🦊', role: 'admin' }),
+        makeMemberRow({ user_id: 'u2', full_name: 'Rahul', avatar_emoji: '😎' }),
       ],
       activity: [{ kind: 'group_renamed', actor_id: 'u2', actor_name: 'Rahul', subject_name: null, details: { to: 'Goa Trip' }, created_at: '2026-12-02T10:00:00Z' }],
     })

@@ -1,4 +1,4 @@
-import { GROUP_THEMES, type GroupRole, type GroupStatus, type GroupTheme } from '../../lib/groups'
+import { GROUP_THEMES, type GroupRole, type GroupStatus, type GroupTheme, type MemberStatus } from '../../lib/groups'
 import { cx } from '../ui'
 
 /* Prototype .ge: a group's emoji on its pastel tint. */
@@ -50,6 +50,28 @@ export function GroupRoleBadge({ role, className }: { role: GroupRole; className
   return (
     <span className={cx('inline-block rounded-lg bg-pink px-2 py-px text-[12px] font-extrabold whitespace-nowrap text-pinkink', className)}>
       Admin
+    </span>
+  )
+}
+
+const MEMBER_STATUS_LABEL: Record<Exclude<MemberStatus, 'active'>, string> = {
+  pending: 'Invited',
+  left: 'Left',
+  removed: 'Removed',
+}
+
+/** "Invited", "Left" or "Removed"; nothing for current members. */
+export function MemberStatusBadge({ status, className }: { status: MemberStatus; className?: string }) {
+  if (status === 'active') return null
+  return (
+    <span
+      className={cx(
+        'inline-block rounded-lg px-2 py-px text-[12px] font-extrabold whitespace-nowrap',
+        status === 'pending' ? 'border border-dashed border-mute/60 text-ink' : 'bg-chip text-mute',
+        className,
+      )}
+    >
+      {MEMBER_STATUS_LABEL[status]}
     </span>
   )
 }

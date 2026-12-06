@@ -10,6 +10,7 @@ import { ProfilePage } from './pages/ProfilePage'
 import { SettingsPage } from './pages/SettingsPage'
 import { GroupPage } from './pages/GroupPage'
 import { GroupsPage } from './pages/GroupsPage'
+import { JoinPage } from './pages/JoinPage'
 import {
   AppNotFoundPage,
   ExpensesPage,
@@ -34,6 +35,8 @@ export function AppRoutes() {
       />
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
       <Route path="/auth/verify" element={<VerifyOtpPage />} />
+      {/* Invitation links: open to everyone; joining needs an account (the page handles sign-in). */}
+      <Route path="/join" element={<JoinPage />} />
       <Route
         path="/onboarding"
         element={

@@ -2,15 +2,16 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useAuth } from '../auth/context'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { AddMembersDialog } from '../components/groups/AddMembersDialog'
 import { GroupForm } from '../components/groups/GroupForm'
 import { GroupBadge, GroupRoleBadge, GroupStatusBadge } from '../components/groups/GroupVisuals'
-import { ArchiveIcon, ArrowLeftIcon, LogOutIcon, PencilIcon, RetryIcon, TrashIcon } from '../components/icons'
+import { MembersSection } from '../components/groups/MembersSection'
+import { ArchiveIcon, ArrowLeftIcon, LogOutIcon, PencilIcon, RetryIcon, TrashIcon, UserPlusIcon } from '../components/icons'
 import { Modal } from '../components/Modal'
 import { NAV } from '../components/nav'
 import { BalancePill, EmptyState, SectionCard, SectionError, Skeleton, UnavailableState } from '../components/states'
 import { useToast } from '../components/Toast'
-import { Avatar, Button, Notice } from '../components/ui'
-import { arrivesWith } from '../data/features'
+import { Button, cx, Notice } from '../components/ui'
 import { groupDetailSource, type GroupDetail } from '../data/groups'
 import { useSource } from '../data/source'
 import { whenLabel } from '../lib/greeting'
@@ -20,7 +21,7 @@ import {
   groupChanges,
   GroupActionError,
   leaveGroup,
-  memberCountLabel,
+  membersSummary,
   setGroupArchived,
   themeTint,
   updateGroup,
@@ -50,7 +51,7 @@ export function GroupPage() {
   )
 }
 
-type Dialog = 'edit' | 'archive' | 'leave' | 'delete' | null
+type Dialog = 'edit' | 'add' | 'archive' | 'leave' | 'delete' | null
 
 function GroupDetailView({ detail, onChanged }: { detail: Extract<GroupDetail, { found: true }>; onChanged: () => void }) {
   const { group, members, activity } = detail
@@ -126,14 +127,26 @@ function GroupDetailView({ detail, onChanged }: { detail: Extract<GroupDetail, {
             </p>
           </SectionCard>
 
-          <SectionCard id="group-members" title="Members" subtitle={memberCountLabel(group.memberCount)}>
-            <MemberList members={members} me={me} />
-            <p className="mt-2 mb-0 text-[13px] text-mute">
-              Inviting friends: <span className="font-bold">{arrivesWith('group-invites').toLowerCase()}.</span>
-            </p>
+          <SectionCard
+            id="group-members"
+            title="Members"
+            subtitle={membersSummary(group)}
+            action={
+              group.canAddMembers ? (
+                <Button onClick={() => setDialog('add')} aria-haspopup="dialog" className="min-h-[38px] shrink-0 px-3 text-sm">
+                  <UserPlusIcon className="size-4" /> Add people
+                </Button>
+              ) : undefined
+            }
+          >
+            <MembersSection group={group} members={members} onChanged={onChanged} />
+            {!group.canAddMembers && !archived && (
+              <p className="mt-2 mb-0 text-[13px] text-mute">Only admins can add people to this group.</p>
+            )}
           </SectionCard>
 
           <SectionCard id="group-manage" title="Manage group">
+            {isAdmin && !archived && <MembersCanAddSwitch group={group} onChanged={onChanged} />}
             <div className="grid gap-2">
               {isAdmin && !archived && (
                 <Button onClick={() => setDialog('archive')} aria-haspopup="dialog" className="justify-start">
@@ -172,6 +185,8 @@ function GroupDetailView({ detail, onChanged }: { detail: Extract<GroupDetail, {
         />
       </Modal>
 
+      <AddMembersDialog open={dialog === 'add'} onClose={close} group={group} onAdded={onChanged} />
+
       <ConfirmDialog
         open={dialog === 'archive'}
         onClose={close}
@@ -194,7 +209,7 @@ function GroupDetailView({ detail, onChanged }: { detail: Extract<GroupDetail, {
         title={`Leave ${group.name}?`}
         description={
           group.memberCount > 1
-            ? `You'll lose access to this group and its history.${isAdmin && members.filter((m) => m.role === 'admin').length === 1 ? ' Another member will become admin.' : ''}`
+            ? `You'll lose access to this group. Your history stays with it.${isAdmin && members.filter((m) => m.status === 'active' && m.role === 'admin').length === 1 ? ' Another member will become admin.' : ''}`
             : undefined
         }
         blockedReason={
@@ -261,32 +276,10 @@ function GroupHero({ group, members, me, onEdit }: { group: Group; members: Grou
         </div>
         {group.description && <p className="mt-2 mb-0 text-[15px] break-words whitespace-pre-line">{group.description}</p>}
         <p className="mt-2 mb-0 text-sm text-mute">
-          {memberCountLabel(group.memberCount)} · Created {created} by {creator}
+          {membersSummary(group)} · Created {created} by {creator}
         </p>
       </div>
     </section>
-  )
-}
-
-function MemberList({ members, me }: { members: GroupMember[]; me: string | null }) {
-  return (
-    <ul className="m-0 grid list-none p-0">
-      {members.map((m) => (
-        <li key={m.userId} className="flex items-center gap-3 border-t border-line py-2 first:border-t-0">
-          <Avatar emoji={m.avatarEmoji} imageUrl={m.avatarUrl} name={m.name} size="sm" />
-          <span className="grid flex-1">
-            <b className="truncate font-extrabold">
-              {m.name ?? 'Pocky member'}
-              {m.userId === me && <span className="font-semibold text-mute"> (you)</span>}
-            </b>
-            <small className="text-[13px] text-mute">
-              Joined {new Date(m.joinedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
-            </small>
-          </span>
-          <GroupRoleBadge role={m.role} />
-        </li>
-      ))}
-    </ul>
   )
 }
 
@@ -301,6 +294,12 @@ const ACTIVITY_EMOJI: Record<string, string> = {
   member_joined: '👋',
   member_left: '🚪',
   admin_assigned: '⭐',
+  member_added: '🤝',
+  member_invited: '✉️',
+  invitation_cancelled: '✖️',
+  member_removed: '👋',
+  role_changed: '⭐',
+  permissions_changed: '🔐',
 }
 
 function ActivityList({ activity, me }: { activity: GroupActivity[]; me: string | null }) {
@@ -319,6 +318,59 @@ function ActivityList({ activity, me }: { activity: GroupActivity[]; me: string 
         </li>
       ))}
     </ol>
+  )
+}
+
+/** Admin setting: whether every member, or only admins, can add people. */
+function MembersCanAddSwitch({ group, onChanged }: { group: Group; onChanged: () => void }) {
+  const { client } = useAuth()
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const on = group.membersCanAdd
+
+  async function toggle() {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await updateGroup(client, group.id, { members_can_add: !on })
+      toast.show(on ? 'Only admins can add people now' : 'Every member can add people now')
+      onChanged()
+    } catch (err) {
+      setError(err instanceof GroupActionError ? err.message : "We couldn't change that. Please try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mb-3">
+      <div className="flex items-center justify-between gap-3">
+        <span className="grid">
+          <span id="members-can-add-label" className="text-sm font-extrabold">
+            Members can add people
+          </span>
+          <small className="text-[13px] text-mute">{on ? 'Anyone in the group can add or invite.' : 'Only admins can add or invite.'}</small>
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-labelledby="members-can-add-label"
+          aria-busy={busy || undefined}
+          disabled={busy}
+          onClick={toggle}
+          className={cx(
+            'relative h-7 w-12 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bar disabled:opacity-60',
+            on ? 'bg-bar' : 'bg-line',
+          )}
+        >
+          <span aria-hidden="true" className={cx('absolute top-1 size-5 rounded-full bg-panel shadow-soft transition-all', on ? 'left-6' : 'left-1')} />
+        </button>
+      </div>
+      {error && <Notice className="mt-2">{error}</Notice>}
+    </div>
   )
 }
 

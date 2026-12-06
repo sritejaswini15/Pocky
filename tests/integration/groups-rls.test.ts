@@ -12,8 +12,8 @@ import { adminClient, anonClient, dbClient, deleteUsers, signInWithPhone, type C
 
 let sink: SmsSink
 let db: pg.Client
-let asha: { client: Client; userId: string }
-let bilal: { client: Client; userId: string }
+let asha: { client: Client; userId: string; phone: string }
+let bilal: { client: Client; userId: string; phone: string }
 const createdGroups: string[] = []
 
 async function onboard(client: Client, userId: string, name: string) {
@@ -34,8 +34,8 @@ beforeAll(async () => {
   db = await dbClient()
   const a = await signInWithPhone(sink)
   const b = await signInWithPhone(sink)
-  asha = { client: a.client, userId: a.user.id }
-  bilal = { client: b.client, userId: b.user.id }
+  asha = { client: a.client, userId: a.user.id, phone: a.phone }
+  bilal = { client: b.client, userId: b.user.id, phone: b.phone }
   await onboard(asha.client, asha.userId, 'Asha')
   await onboard(bilal.client, bilal.userId, 'Bilal')
 })
@@ -126,12 +126,13 @@ describe('membership-based access', () => {
     expect(status.error?.code).toBe('42501')
   })
 
-  it("members see each other's name and avatar, never phone numbers", async () => {
+  it("members see each other's name and avatar, but only the last digits of each other's numbers", async () => {
     const id = await create(asha.client, 'Shared')
     await db.query("insert into public.group_members (group_id, user_id, role) values ($1, $2, 'member')", [id, bilal.userId])
     const { data } = await bilal.client.rpc('get_group_members', { p_group_id: id })
     expect(data!.map((m) => m.full_name)).toEqual(['Asha', 'Bilal'])
-    expect(JSON.stringify(data)).not.toMatch(/\+91|phone/)
+    expect(data![0]).toMatchObject({ phone: null, phone_last4: asha.phone.slice(-4) })
+    expect(JSON.stringify(data)).not.toContain(asha.phone.slice(0, -4))
     expect((await bilal.client.from('profiles').select('id')).data).toEqual([{ id: bilal.userId }])
   })
 })

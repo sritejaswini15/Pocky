@@ -47,11 +47,14 @@ export function RequireOnboarded({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
-/** Inside RequireAuth: onboarding is only for users who haven't completed it. */
+/**
+ * Inside RequireAuth: onboarding is only for users who haven't completed it. Finishing it sends
+ * them on (to an invitation they opened first, or the dashboard): see destinationFor.
+ */
 export function RequireNotOnboarded({ children }: { children: ReactNode }) {
   const { profile } = useAuth()
   if (profile.status === 'ready' && profile.profile.onboarding_completed) {
-    return <Navigate to="/app" replace />
+    return <Navigate to={destinationFor(profile.profile)} replace />
   }
   return <>{children}</>
 }

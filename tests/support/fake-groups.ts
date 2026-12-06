@@ -18,18 +18,29 @@ export type FakeGroupRow = {
   created_by: string | null
   created_at: string
   updated_at: string
+  members_can_add: boolean
   my_role: 'admin' | 'member'
   joined_at: string
   my_balance_paise: number
 }
 
+/** A row of get_group_members. */
 export type FakeMemberRow = {
-  user_id: string
+  member_id: string
+  user_id: string | null
   full_name: string | null
   avatar_emoji: string | null
   avatar_url: string | null
   role: 'admin' | 'member'
-  joined_at: string
+  status: 'active' | 'pending' | 'left' | 'removed'
+  joined_at: string | null
+  added_at: string
+  left_at: string | null
+  added_by: string | null
+  added_by_name: string | null
+  phone: string | null
+  phone_last4: string | null
+  invite_expires_at: string | null
 }
 
 export type FakeActivityRow = {
@@ -42,8 +53,29 @@ export type FakeActivityRow = {
   created_at: string
 }
 
+/** A registered Pocky user the fake knows about (found by phone; suggested if `known`). */
+export type FakePerson = { id: string; name: string; emoji: string | null; phone: string; known?: boolean }
+
+/** A row of get_group_invite. */
+export type FakeInviteRow = {
+  group_id: string
+  group_name: string
+  group_emoji: string
+  group_theme: string
+  invited_name: string | null
+  inviter_name: string | null
+  member_count: number
+  invite_status: 'pending' | 'joined' | 'used' | 'expired' | 'cancelled'
+  expires_at: string | null
+}
+
 let idSeq = 0
 export const fakeGroupId = () => `00000000-0000-4000-8000-${String(++idSeq).padStart(12, '0')}`
+const fakeMemberId = () => `00000000-0000-4000-9000-${String(++idSeq).padStart(12, '0')}`
+
+/** A valid-looking 43-character invitation token, different each time. */
+let tokenSeq = 0
+export const fakeInviteToken = () => `tok${String(++tokenSeq).padStart(4, '0')}`.padEnd(43, 'x')
 
 export function makeGroupRow(overrides: Partial<FakeGroupRow> = {}): FakeGroupRow {
   return {
@@ -57,6 +89,7 @@ export function makeGroupRow(overrides: Partial<FakeGroupRow> = {}): FakeGroupRo
     created_by: null,
     created_at: '2026-12-01T10:00:00.000Z',
     updated_at: '2026-12-01T10:00:00.000Z',
+    members_can_add: true,
     my_role: 'admin',
     joined_at: '2026-12-01T10:00:00.000Z',
     my_balance_paise: 0,
@@ -64,44 +97,105 @@ export function makeGroupRow(overrides: Partial<FakeGroupRow> = {}): FakeGroupRo
   }
 }
 
+export function makeMemberRow(overrides: Partial<FakeMemberRow> = {}): FakeMemberRow {
+  return {
+    member_id: fakeMemberId(),
+    user_id: null,
+    full_name: null,
+    avatar_emoji: null,
+    avatar_url: null,
+    role: 'member',
+    status: 'active',
+    joined_at: '2026-12-01T10:00:00.000Z',
+    added_at: '2026-12-01T10:00:00.000Z',
+    left_at: null,
+    added_by: null,
+    added_by_name: null,
+    phone: null,
+    phone_last4: null,
+    invite_expires_at: null,
+    ...overrides,
+  }
+}
+
+const WEEK_MS = 7 * 86_400_000
+
 export function createFakeGroups(me: { id: string; name: string; emoji: string | null }) {
   const groups: FakeGroupRow[] = []
   const members = new Map<string, FakeMemberRow[]>()
   const activity = new Map<string, FakeActivityRow[]>()
   const requestIds = new Map<string, string>()
   const failures = new Map<string, DbError>()
+  const people: FakePerson[] = []
+  const invites = new Map<string, FakeInviteRow>()
   const calls: { fn: string; args: Record<string, unknown> }[] = []
   let activitySeq = 0
 
   const now = () => new Date().toISOString()
   const find = (id: unknown) => groups.find((g) => g.id === id)
-  const notAllowed: Result = { data: null, error: { code: '42501', message: 'permission denied' } }
+  const fail = (code: string): Result => ({ data: null, error: { code, message: code } })
+  const notAllowed = fail('42501')
+  const listOf = (groupId: string) => members.get(groupId) ?? []
+  const memberById = (id: unknown) => {
+    for (const [groupId, list] of members) {
+      const row = list.find((m) => m.member_id === id)
+      if (row) return { group: find(groupId), row, list }
+    }
+    return null
+  }
+  const myRow = (groupId: string) => listOf(groupId).find((m) => m.user_id === me.id && m.status === 'active')
+  const canAdd = (g: FakeGroupRow) => g.status === 'active' && (g.my_role === 'admin' || g.members_can_add)
 
-  function log(groupId: string, kind: string, details: Record<string, unknown> = {}, actor: 'me' | null = 'me') {
+  function log(groupId: string, kind: string, details: Record<string, unknown> = {}, subjectName: string | null = null) {
     const list = activity.get(groupId) ?? []
-    list.unshift({
-      id: ++activitySeq,
-      kind,
-      actor_id: actor ? me.id : null,
-      actor_name: actor ? me.name : null,
-      subject_name: null,
-      details,
-      created_at: now(),
-    })
+    list.unshift({ id: ++activitySeq, kind, actor_id: me.id, actor_name: me.name, subject_name: subjectName, details, created_at: now() })
     activity.set(groupId, list)
   }
 
   function listRow(g: FakeGroupRow) {
+    const list = listOf(g.id)
     return {
       ...g,
-      member_count: members.get(g.id)?.length ?? 1,
+      member_count: list.filter((m) => m.status === 'active').length || 1,
+      pending_count: list.filter((m) => m.status === 'pending').length,
+      can_add_members: canAdd(g),
       last_activity: activity.get(g.id)?.[0] ?? null,
     }
   }
 
+  function newInvite() {
+    return { token: fakeInviteToken(), expiresAt: new Date(Date.now() + WEEK_MS).toISOString() }
+  }
+
+  function addPerson(g: FakeGroupRow, person: FakePerson, name: string | null): Result {
+    const list = listOf(g.id)
+    const existing = list.find((m) => m.user_id === person.id)
+    if (existing?.status === 'active') return fail('PKY06')
+    const row = existing ?? makeMemberRow({ user_id: person.id })
+    Object.assign(row, {
+      full_name: person.name ?? name,
+      avatar_emoji: person.emoji,
+      status: 'active',
+      role: 'member',
+      joined_at: now(),
+      added_at: now(),
+      left_at: null,
+      added_by: me.id,
+      added_by_name: me.name,
+      phone_last4: person.phone.slice(-4),
+    })
+    if (!existing) list.push(row)
+    members.set(g.id, list)
+    log(g.id, 'member_added', { user_id: person.id, member_id: row.member_id }, person.name)
+    return { data: row.member_id, error: null }
+  }
+
   const handlers: Record<string, (args: Record<string, unknown>) => Result> = {
     list_my_groups: () => ({ data: groups.map(listRow), error: null }),
-    get_group_members: (args) => ({ data: find(args.p_group_id) ? structuredClone(members.get(args.p_group_id as string) ?? []) : [], error: null }),
+    get_group_members: (args) => ({
+      data: find(args.p_group_id) ? structuredClone(listOf(args.p_group_id as string).filter((m) => !(m.status === 'removed' && m.user_id === null))) : [],
+      error: null,
+    }),
     get_group_activity: (args) => ({ data: find(args.p_group_id) ? structuredClone(activity.get(args.p_group_id as string) ?? []) : [], error: null }),
     create_group: (args) => {
       const existing = requestIds.get(args.p_request_id as string)
@@ -117,7 +211,9 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         joined_at: now(),
       })
       groups.unshift(row)
-      members.set(row.id, [{ user_id: me.id, full_name: me.name, avatar_emoji: me.emoji, avatar_url: null, role: 'admin', joined_at: row.joined_at }])
+      members.set(row.id, [
+        makeMemberRow({ user_id: me.id, full_name: me.name, avatar_emoji: me.emoji, role: 'admin', joined_at: row.joined_at, added_by: me.id, added_by_name: me.name }),
+      ])
       log(row.id, 'group_created')
       requestIds.set(args.p_request_id as string, row.id)
       return { data: row.id, error: null }
@@ -136,9 +232,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     leave_group: (args) => {
       const g = find(args.p_group_id)
       if (!g) return notAllowed
-      const list = members.get(g.id) ?? []
-      if (list.length <= 1) return { data: null, error: { code: 'PKY02', message: 'last member' } }
-      if (g.my_balance_paise !== 0) return { data: null, error: { code: 'PKY01', message: 'balance' } }
+      if (listOf(g.id).filter((m) => m.status === 'active').length <= 1) return fail('PKY02')
+      if (g.my_balance_paise !== 0) return fail('PKY01')
       groups.splice(groups.indexOf(g), 1)
       return { data: null, error: null }
     },
@@ -147,6 +242,103 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       if (!g || g.my_role !== 'admin') return notAllowed
       groups.splice(groups.indexOf(g), 1)
       return { data: null, error: null }
+    },
+    add_group_member_by_phone: (args) => {
+      const g = find(args.p_group_id)
+      if (!g || !canAdd(g)) return g?.status === 'archived' ? fail('PKY03') : notAllowed
+      const phone = args.p_phone as string
+      if (!/^\+[1-9]\d{6,14}$/.test(phone)) return fail('22023')
+      const name = (args.p_name as string | undefined) ?? null
+      const person = people.find((p) => p.phone === phone)
+      if (person) {
+        const added = addPerson(g, person, name)
+        if (added.error) return added
+        return { data: [{ member_id: added.data, member_status: 'active', invite_token: null, invite_expires_at: null }], error: null }
+      }
+      const list = listOf(g.id)
+      if (list.some((m) => m.status === 'pending' && m.phone === phone)) return fail('PKY06')
+      const invite = newInvite()
+      const row = makeMemberRow({
+        full_name: name,
+        status: 'pending',
+        joined_at: null,
+        added_at: now(),
+        added_by: me.id,
+        added_by_name: me.name,
+        phone,
+        phone_last4: phone.slice(-4),
+        invite_expires_at: invite.expiresAt,
+      })
+      list.push(row)
+      members.set(g.id, list)
+      log(g.id, 'member_invited', { member_id: row.member_id, name: name ?? `•••• ${phone.slice(-4)}` })
+      return { data: [{ member_id: row.member_id, member_status: 'pending', invite_token: invite.token, invite_expires_at: invite.expiresAt }], error: null }
+    },
+    add_group_member_by_user: (args) => {
+      const g = find(args.p_group_id)
+      const person = people.find((p) => p.id === args.p_user_id && p.known)
+      if (!g || !canAdd(g) || !person) return notAllowed
+      return addPerson(g, person, null)
+    },
+    suggest_group_members: (args) => {
+      if (!find(args.p_group_id)) return { data: [], error: null }
+      const inGroup = new Set(listOf(args.p_group_id as string).filter((m) => m.status === 'active').map((m) => m.user_id))
+      return {
+        data: people
+          .filter((p) => p.known && !inGroup.has(p.id))
+          .map((p) => ({ user_id: p.id, full_name: p.name, avatar_emoji: p.emoji, avatar_url: null, phone_last4: p.phone.slice(-4), shared_groups: 1 })),
+        error: null,
+      }
+    },
+    resend_group_invite: (args) => {
+      const found = memberById(args.p_member_id)
+      if (!found?.group || myRow(found.group.id) === undefined) return notAllowed
+      if (found.row.status !== 'pending') return fail('PKY09')
+      const invite = newInvite()
+      found.row.invite_expires_at = invite.expiresAt
+      return { data: [{ invite_token: invite.token, invite_expires_at: invite.expiresAt }], error: null }
+    },
+    remove_group_member: (args) => {
+      const found = memberById(args.p_member_id)
+      if (!found?.group) return notAllowed
+      const { group: g, row } = found
+      const isAdmin = g.my_role === 'admin'
+      if (!(isAdmin || (row.status === 'pending' && row.added_by === me.id))) return notAllowed
+      if (row.user_id === me.id) return fail('PKY07')
+      if (g.status === 'archived') return fail('PKY03')
+      const wasPending = row.status === 'pending'
+      Object.assign(row, { status: 'removed', role: 'member', left_at: now() })
+      if (wasPending) log(g.id, 'invitation_cancelled', { member_id: row.member_id, name: row.full_name ?? `•••• ${row.phone_last4}` })
+      else log(g.id, 'member_removed', { user_id: row.user_id, member_id: row.member_id }, row.full_name)
+      return { data: null, error: null }
+    },
+    set_group_member_role: (args) => {
+      const found = memberById(args.p_member_id)
+      if (!found?.group || found.group.my_role !== 'admin') return notAllowed
+      const { group: g, row, list } = found
+      const role = args.p_role as 'admin' | 'member'
+      if (role === 'member' && !list.some((m) => m.status === 'active' && m.role === 'admin' && m !== row)) return fail('PKY08')
+      row.role = role
+      if (row.user_id === me.id) g.my_role = role
+      log(g.id, 'role_changed', { user_id: row.user_id, role }, row.full_name)
+      return { data: null, error: null }
+    },
+    get_group_invite: (args) => {
+      const row = invites.get(args.p_token as string)
+      return { data: row ? [structuredClone(row)] : [], error: null }
+    },
+    accept_group_invite: (args) => {
+      const row = invites.get(args.p_token as string)
+      if (!row) return fail('PKY09')
+      if (row.invite_status === 'expired') return fail('PKY10')
+      if (row.invite_status === 'used') return fail('PKY11')
+      if (row.invite_status === 'cancelled') return fail('PKY09')
+      if (!find(row.group_id)) {
+        groups.push(makeGroupRow({ id: row.group_id, name: row.group_name, emoji: row.group_emoji, theme: row.group_theme, my_role: 'member' }))
+        members.set(row.group_id, [makeMemberRow({ user_id: me.id, full_name: me.name, avatar_emoji: me.emoji })])
+      }
+      row.invite_status = 'joined'
+      return { data: row.group_id, error: null }
     },
   }
 
@@ -214,6 +406,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         if (before.emoji !== g.emoji) log(g.id, 'emoji_changed', { from: before.emoji, to: g.emoji })
         if (before.theme !== g.theme) log(g.id, 'theme_changed', { from: before.theme, to: g.theme })
         if (before.description !== g.description) log(g.id, 'description_changed')
+        if (before.members_can_add !== g.members_can_add) log(g.id, 'permissions_changed', { members_can_add: g.members_can_add })
         return Promise.resolve({ data: [{ id: g.id }], error: null })
       },
     }
@@ -229,7 +422,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       groups.push(row)
       members.set(
         row.id,
-        extra.members ?? [{ user_id: me.id, full_name: me.name, avatar_emoji: me.emoji, avatar_url: null, role: row.my_role, joined_at: row.joined_at }],
+        extra.members ? structuredClone(extra.members) : [makeMemberRow({ user_id: me.id, full_name: me.name, avatar_emoji: me.emoji, role: row.my_role, joined_at: row.joined_at })],
       )
       activity.set(
         row.id,
@@ -239,9 +432,21 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       )
       return row
     },
+    /** A registered Pocky user: added directly by phone, and suggested when `known`. */
+    addPerson(person: FakePerson) {
+      people.push(person)
+      return person
+    },
+    /** What get_group_invite returns for this token. */
+    seedInvite(token: string, row: FakeInviteRow) {
+      invites.set(token, row)
+    },
     /** The next call to `fn` ('create_group', 'groups.update', …) fails with this error. */
     failNext(fn: string, error: DbError) {
       failures.set(fn, error)
+    },
+    members(groupId: string) {
+      return listOf(groupId)
     },
     get groups() {
       return groups

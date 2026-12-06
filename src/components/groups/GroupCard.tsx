@@ -1,6 +1,6 @@
 import { Link } from 'react-router'
 import { whenLabel } from '../../lib/greeting'
-import { activityText, memberCountLabel, themeTint, type Group } from '../../lib/groups'
+import { activityText, membersSummary, themeTint, type Group } from '../../lib/groups'
 import { NAV } from '../nav'
 import { BalancePill, Skeleton } from '../states'
 import { GroupBadge, GroupRoleBadge, GroupStatusBadge } from './GroupVisuals'
@@ -44,7 +44,7 @@ export function GroupCard({ group, myUserId }: { group: Group; myUserId: string 
           </small>
         </div>
         <p className="m-0 truncate text-sm text-mute">
-          {memberCountLabel(group.memberCount)}
+          {membersSummary(group)}
           <span aria-hidden="true"> · </span>
           <span className="sr-only">, </span>
           {group.lastActivity ? activityText(group.lastActivity, myUserId) : 'No activity yet'}

@@ -284,11 +284,12 @@ set local role postgres;
 insert into public.group_members (group_id, user_id, role)
 values (current_setting('pocky.goa')::uuid, 'c0000000-0000-4000-8000-00000000000b', 'member');
 
-create or replace function private.member_balance_paise(p_group_id uuid, p_user_id uuid)
+create or replace function private.member_balance_paise(p_member_id uuid)
 returns bigint language sql stable set search_path = '' as $$
-  select case p_user_id when 'c0000000-0000-4000-8000-00000000000b' then -2500::bigint
-                        when 'c0000000-0000-4000-8000-00000000000c' then 2500::bigint
-                        else 0::bigint end;
+  select case (select m.user_id from public.group_members m where m.id = p_member_id)
+           when 'c0000000-0000-4000-8000-00000000000b' then -2500::bigint
+           when 'c0000000-0000-4000-8000-00000000000c' then 2500::bigint
+           else 0::bigint end;
 $$;
 
 set local role authenticated;
@@ -312,7 +313,7 @@ select throws_ok(
   'PKY01', null, 'Even a direct delete is refused while balances are outstanding');
 
 -- Settled up: deleting works and removes memberships and history.
-create or replace function private.member_balance_paise(p_group_id uuid, p_user_id uuid)
+create or replace function private.member_balance_paise(p_member_id uuid)
 returns bigint language sql stable set search_path = '' as $$ select 0::bigint; $$;
 
 set local role authenticated;

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { useAuth } from '../auth/context'
 import { isAvatarEmoji, type AvatarEmoji } from '../lib/avatars'
 import { formatPhoneForDisplay } from '../lib/phone'
-import { onboardingSchema, updateOwnProfile } from '../lib/profile'
+import { destinationFor, onboardingSchema, updateOwnProfile } from '../lib/profile'
 import { EmojiPicker } from '../components/EmojiPicker'
 import { useToast } from '../components/Toast'
 import { AuthHeading, AuthIntro, Avatar, Button, Logo, Notice, cx } from '../components/ui'
@@ -59,7 +59,7 @@ export function OnboardingPage() {
       })
       auth.setProfile(updated)
       toast.show(`Welcome to Pocky, ${updated.full_name ?? 'friend'}! 🎉`)
-      navigate('/app', { replace: true })
+      navigate(destinationFor(updated), { replace: true })
     } catch (err) {
       setErrors({ form: err instanceof Error ? err.message : "We couldn't save your changes. Please try again." })
       setSaving(false)

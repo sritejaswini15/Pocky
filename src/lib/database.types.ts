@@ -33,21 +33,33 @@ isOneToOne: false
                   ]
                 },"group_members": {
                   Row: {
-                    "group_id": string,"joined_at": string,"left_at": string | null,"role": string,"user_id": string
+                    "added_at": string,"added_by": string | null,"group_id": string,"id": string,"invite_expires_at": string | null,"invite_token_hash": string | null,"invited_name": string | null,"joined_at": string | null,"left_at": string | null,"phone": string | null,"removed_by": string | null,"role": string,"status": string,"user_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "group_id": string,"joined_at"?: string,"left_at"?: string | null,"role"?: string,"user_id": string
+                    "added_at"?: string,"added_by"?: string | null,"group_id": string,"id"?: string,"invite_expires_at"?: string | null,"invite_token_hash"?: string | null,"invited_name"?: string | null,"joined_at"?: string | null,"left_at"?: string | null,"phone"?: string | null,"removed_by"?: string | null,"role"?: string,"status"?: string,"user_id"?: string | null
                   }
                   Update: {
-                    "group_id"?: string,"joined_at"?: string,"left_at"?: string | null,"role"?: string,"user_id"?: string
+                    "added_at"?: string,"added_by"?: string | null,"group_id"?: string,"id"?: string,"invite_expires_at"?: string | null,"invite_token_hash"?: string | null,"invited_name"?: string | null,"joined_at"?: string | null,"left_at"?: string | null,"phone"?: string | null,"removed_by"?: string | null,"role"?: string,"status"?: string,"user_id"?: string | null
                   }
                   Relationships: [
                     {
+      foreignKeyName: "group_members_added_by_fkey"
+      columns: ["added_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
       foreignKeyName: "group_members_group_id_fkey"
       columns: ["group_id"]
 isOneToOne: false
       referencedRelation: "groups"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "group_members_removed_by_fkey"
+      columns: ["removed_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
       referencedColumns: ["id"]
     },{
       foreignKeyName: "group_members_user_id_fkey"
@@ -59,14 +71,14 @@ isOneToOne: false
                   ]
                 },"groups": {
                   Row: {
-                    "archived_at": string | null,"created_at": string,"created_by": string | null,"creation_request_id": string | null,"description": string | null,"emoji": string,"id": string,"name": string,"status": string,"theme": string,"updated_at": string
+                    "archived_at": string | null,"created_at": string,"created_by": string | null,"creation_request_id": string | null,"description": string | null,"emoji": string,"id": string,"members_can_add": boolean,"name": string,"status": string,"theme": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "archived_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"emoji": string,"id"?: string,"name": string,"status"?: string,"theme"?: string,"updated_at"?: string
+                    "archived_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"emoji": string,"id"?: string,"members_can_add"?: boolean,"name": string,"status"?: string,"theme"?: string,"updated_at"?: string
                   }
                   Update: {
-                    "archived_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"emoji"?: string,"id"?: string,"name"?: string,"status"?: string,"theme"?: string,"updated_at"?: string
+                    "archived_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"emoji"?: string,"id"?: string,"members_can_add"?: boolean,"name"?: string,"status"?: string,"theme"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -97,7 +109,18 @@ isOneToOne: false
             [_ in never]: never
           }
           Functions: {
-            "create_group":
+            "accept_group_invite":
+{ Args: { "p_token": string }; Returns: string
+                           },
+"add_group_member_by_phone":
+{ Args: { "p_group_id": string,"p_name"?: string,"p_phone": string }; Returns: {
+              "invite_expires_at": string,"invite_token": string,"member_id": string,"member_status": string
+            }[]
+                           },
+"add_group_member_by_user":
+{ Args: { "p_group_id": string,"p_user_id": string }; Returns: string
+                           },
+"create_group":
 { Args: { "p_description"?: string,"p_emoji": string,"p_name": string,"p_request_id": string,"p_theme": string }; Returns: string
                            },
 "delete_group":
@@ -108,9 +131,14 @@ isOneToOne: false
               "actor_id": string,"actor_name": string,"created_at": string,"details": Json,"id": number,"kind": string,"subject_name": string
             }[]
                            },
+"get_group_invite":
+{ Args: { "p_token": string }; Returns: {
+              "expires_at": string,"group_emoji": string,"group_id": string,"group_name": string,"group_theme": string,"invite_status": string,"invited_name": string,"inviter_name": string,"member_count": number
+            }[]
+                           },
 "get_group_members":
 { Args: { "p_group_id": string }; Returns: {
-              "avatar_emoji": string,"avatar_url": string,"full_name": string,"joined_at": string,"role": string,"user_id": string
+              "added_at": string,"added_by": string,"added_by_name": string,"avatar_emoji": string,"avatar_url": string,"full_name": string,"invite_expires_at": string,"joined_at": string,"left_at": string,"member_id": string,"phone": string,"phone_last4": string,"role": string,"status": string,"user_id": string
             }[]
                            },
 "leave_group":
@@ -118,11 +146,27 @@ isOneToOne: false
                            },
 "list_my_groups":
 { Args: Record<PropertyKey, never>; Returns: {
-              "archived_at": string,"created_at": string,"created_by": string,"description": string,"emoji": string,"id": string,"joined_at": string,"last_activity": Json,"member_count": number,"my_balance_paise": number,"my_role": string,"name": string,"status": string,"theme": string,"updated_at": string
+              "archived_at": string,"can_add_members": boolean,"created_at": string,"created_by": string,"description": string,"emoji": string,"id": string,"joined_at": string,"last_activity": Json,"member_count": number,"members_can_add": boolean,"my_balance_paise": number,"my_role": string,"name": string,"pending_count": number,"status": string,"theme": string,"updated_at": string
+            }[]
+                           },
+"remove_group_member":
+{ Args: { "p_member_id": string }; Returns: undefined
+                           },
+"resend_group_invite":
+{ Args: { "p_member_id": string }; Returns: {
+              "invite_expires_at": string,"invite_token": string
             }[]
                            },
 "set_group_archived":
 { Args: { "p_archived": boolean,"p_group_id": string }; Returns: undefined
+                           },
+"set_group_member_role":
+{ Args: { "p_member_id": string,"p_role": string }; Returns: undefined
+                           },
+"suggest_group_members":
+{ Args: { "p_group_id": string }; Returns: {
+              "avatar_emoji": string,"avatar_url": string,"full_name": string,"phone_last4": string,"shared_groups": number,"user_id": string
+            }[]
                            }
           }
           Enums: {

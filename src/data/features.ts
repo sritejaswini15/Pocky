@@ -7,7 +7,6 @@ export const FEATURES = {
   savings: { name: 'Savings goals' },
   expenses: { name: 'Expense tracking' },
   groups: { name: 'Groups' },
-  'group-invites': { name: 'Group invites' },
   'group-balances': { name: 'Group balances' },
   ledgers: { name: 'Ledgers' },
   settlements: { name: 'Settlements' },

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { PockyClient } from './supabase'
 import { AVATAR_EMOJIS } from './avatars'
+import { JOIN_PATH, readPendingInvite } from './invites'
 
 export const profileSchema = z.object({
   id: z.uuid(),
@@ -80,8 +81,16 @@ export async function updateOwnProfile(client: PockyClient, userId: string, patc
 }
 
 /** Where a signed-in user belongs. */
-export function destinationFor(profile: Pick<Profile, 'onboarding_completed'>): '/app' | '/onboarding' {
-  return profile.onboarding_completed ? '/app' : '/onboarding'
+/**
+ * Where a signed-in user belongs: onboarding first; then an invitation link they opened before
+ * signing in (see lib/invites); otherwise the dashboard.
+ */
+export function destinationFor(
+  profile: Pick<Profile, 'onboarding_completed'>,
+  pendingInvite: string | null = readPendingInvite(),
+): '/app' | '/onboarding' | '/join' {
+  if (!profile.onboarding_completed) return '/onboarding'
+  return pendingInvite ? JOIN_PATH : '/app'
 }
 
 export function displayName(profile: Pick<Profile, 'full_name'> | null | undefined): string {

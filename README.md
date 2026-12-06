@@ -6,8 +6,10 @@ Intelligent group expense manager and personal finance tracker.
 1. Authentication, sign-in and user accounts.
 2. The main application shell and dashboard.
 3. Groups (Phase 3A): create, list, search, edit, archive, leave and delete reusable groups.
+4. Group members and invitations (Phase 3B): add people by phone, from people you know or from
+   your phone's contacts; invite people who aren't on Pocky yet with a link; roles; removal.
 
-Expense calculations, group invites, ledgers, settlements, bill scanning and insights are later
+Expense calculations, ledgers, settlements, bill scanning and insights are later
 phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty states
 for them, never sample data.
 
@@ -32,15 +34,16 @@ src/
   auth/                        AuthProvider (session + profile), route guards, provider availability
   pages/                       Auth pages, Dashboard, Groups + Group, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
-                               dashboard/ sections, groups/ (form, card, create dialog), states, OtpInput,
+                               dashboard/ sections, groups/ (form, card, create dialog, members, add
+                               people, invitation sharing), states, OtpInput,
                                PhoneNumberForm, AccountCard, icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups sources, feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, invites, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
   config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
-  migrations/                  Database migrations (profiles; groups, memberships, activity; RLS, triggers)
+  migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations)
   tests/                       pgTAP database tests
 tests/
   support/                     Test-only helpers: fake client (unit), SMS sink, local stack reader
@@ -58,14 +61,16 @@ tests/
 | `/onboarding`    | signed-in, onboarding not completed  | Name + emoji avatar. |
 | `/app`           | signed-in, onboarded                 | Dashboard |
 | `/app/groups`    | signed-in                            | Your groups: search, filter (active / archived / all), sort, create |
-| `/app/groups/:id`| signed-in member of that group       | Group info, members, balance, activity; edit, archive / restore, leave, delete |
+| `/app/groups/:id`| signed-in member of that group       | Group info, members, balance, activity; edit, archive / restore, leave, delete; add people, invitations, roles, removal |
+| `/join#<token>`  | anyone with an invitation link       | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
 | `/app/expenses`, `/app/ledgers`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
 | `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
 | `/legal/terms`, `/legal/privacy` | anyone               | Clearly labelled placeholders. |
 
-Unauthenticated → `/login`. New user → `/onboarding`. Existing / onboarded user → `/app`.
+Unauthenticated → `/login`. New user → `/onboarding`. Existing / onboarded user → `/app`, or
+back to `/join` if they opened an invitation link before signing in.
 
 ### App shell (Phase 2)
 
@@ -173,8 +178,8 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only)
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group RLS and guards (needs db:start)
-npm run test:integration  # real GoTrue + Postgres: OTP, expiry, rate limits, sessions, profile + group RLS (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards (needs db:start)
+npm run test:integration  # real GoTrue + Postgres: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack (needs db:start)
@@ -419,8 +424,8 @@ Office Colleagues. Migration: `supabase/migrations/20261206120000_create_groups.
   `lavender`, `sky`, `blush`, `butter`), optional `description` (≤ 300, line breaks allowed),
   `status` (`active` | `archived`, with `archived_at`), `created_by`, timestamps.
 - `public.group_members`: `(group_id, user_id)`, `role` (`admin` | `member`), `joined_at`,
-  `left_at`. Leaving keeps the row with `left_at` set, so history keeps its people. A membership
-  is active while `left_at` is null.
+  `left_at`. Leaving keeps the row with `left_at` set, so history keeps its people. Phase 3B adds
+  an `id`, a `status` (`active`, `pending`, `left`, `removed`) and pending, phone-only rows.
 - `public.group_activity`: append-only history (created, renamed, icon / colour / description
   changed, archived, restored, member left, admin assigned). It drives each card's "last
   activity" and the group page's Activity list. Only the database writes to it.
@@ -432,8 +437,8 @@ Office Colleagues. Migration: `supabase/migrations/20261206120000_create_groups.
 - **No direct inserts or deletes.** Everything except editing goes through `security definer`
   functions that check the caller and change things in one transaction: `create_group`,
   `set_group_archived`, `leave_group`, `delete_group`. Reads that need other members' names
-  (`list_my_groups`, `get_group_members`, `get_group_activity`) return only name and avatar,
-  never phone numbers or emails.
+  (`list_my_groups`, `get_group_members`, `get_group_activity`) return names and avatars, never
+  emails. Which phone digits members see is described in Phase 3B below.
 - **Editing** is a plain `UPDATE` of `name`, `emoji`, `theme` or `description` (column grants),
   allowed for admins only (RLS). Archived groups are read-only until an admin restores them.
 - **The creator becomes the group's admin.** If the last admin leaves, the longest-standing
@@ -454,3 +459,75 @@ outstanding balance, `PKY02` last member can't leave, `PKY03` group is archived.
 **Hosted project:** apply the migration with `npx supabase db push`, as described in
 [Hosted Supabase setup](#hosted-supabase-setup).
 
+## Group members and invitations (Phase 3B)
+
+Migration: `supabase/migrations/20261207120000_group_members_and_invitations.sql`.
+
+**Adding people.** From a group's Members card, "Add people" adds someone by mobile number (with
+country code), from **People you know on Pocky** (users you already share a group with), or, where
+the browser has a contact picker (Chrome on Android), from the phone's contacts. The picker is the
+browser's own: it asks first, and Pocky only sees the one contact chosen. Admins decide whether
+every member can add people or only admins (Manage group → "Members can add people").
+
+**Someone who isn't on Pocky yet** becomes a *pending* membership: a real `group_members` row
+holding their number (and the name the inviter typed), with no account attached. Two ways in:
+- **They sign up (or add a phone) and verify that number.** A trigger on `profiles.phone_number`
+  attaches their account to the pending row itself. That column only ever holds a number whose OTP
+  was verified, which is the proof of ownership.
+- **They open their invitation link** (shared by WhatsApp, SMS, the system share sheet or copy).
+  This works even if they sign up with a different number or with Google.
+
+**Invitation links** look like `/join#<token>`:
+- 32 random bytes from `pgcrypto`. Only a SHA-256 hash is stored, so the token is shown to the
+  inviter once.
+- Valid for **7 days** and **single use**: once accepted, nobody else can use it.
+- **Invite again** issues a new link and the previous one stops working. Cancelling an invitation
+  stops it too.
+- `get_group_invite` (also callable signed out) shows the group, the inviter, the invited name and
+  the member count, never phone numbers. Joining (`accept_group_invite`) needs an account with a
+  finished profile. A signed-out visitor's link waits in that browser tab (session storage) while
+  they sign in or sign up, then Pocky brings them back to it.
+- Anyone holding a valid link can join, so the app asks people to send it only to the invitee.
+
+**Member profiles.** Members are listed with their name, avatar, role (admin / member) and status:
+- **Current:** tap someone for their profile.
+- **Invited:** with the link's expiry and who sent it.
+- **Past members:** people who left or were removed.
+
+Phone numbers are shown where appropriate:
+- **Your own number:** in full.
+- **A pending invitee's number:** in full, to admins and to whoever invited them.
+- **Everyone else:** the last four digits only (`•••• 3210`).
+
+The table's `phone` and `invite_token_hash` columns can't be read directly. Clients may select
+only `id, group_id, user_id, role, status, joined_at, left_at`.
+
+**Managing members** (all through `security definer` functions; clients can't write
+`group_members`):
+
+| Action | Who |
+| --- | --- |
+| Add by phone or by user | admins, or every member if the group allows it |
+| Invite again | admins, members if the group allows adding, the original inviter |
+| Cancel an invitation | admins, the original inviter |
+| Make admin / remove as admin | admins. A group always keeps at least one admin |
+| Remove a member | admins (not themselves: they leave instead) |
+| Leave | any member (Phase 3A rules) |
+
+Limits: up to **100 members and invitations** per group, and **50 additions per person per hour**,
+which also limits using "add by phone" to probe which numbers are on Pocky.
+
+**History is never deleted.** Leaving or being removed sets the row's `status` (`left` or
+`removed`) and keeps it. Someone who comes back gets their original row again. Balances are now
+keyed by membership (`private.member_balance_paise(member_id)`), so a pending member can have a
+balance once expenses exist, and it follows them when they join. A member with an unsettled
+balance can't leave or be removed.
+
+New error codes: `PKY04` group full, `PKY05` too many additions in an hour, `PKY06` already a
+member or already invited, `PKY07` remove yourself (leave instead), `PKY08` last admin,
+`PKY09` invitation not valid or cancelled, `PKY10` invitation expired, `PKY11` invitation already
+used.
+
+**Hosted project:** apply with `npx supabase db push`. Invitation links use the site's own origin,
+so they work on whichever domain serves the app. Make sure `/join` is served by the SPA fallback
+like every other route.

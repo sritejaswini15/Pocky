@@ -6,6 +6,13 @@ describe('routing destination', () => {
     expect(destinationFor({ onboarding_completed: false })).toBe('/onboarding')
     expect(destinationFor({ onboarding_completed: true })).toBe('/app')
   })
+
+  it('returns to an invitation link opened before signing in, once the profile is set up', () => {
+    const token = 'QXRgGFEN6RxTtLPfokMGeRY8REJ8xJLqbB_rDDHMlKQ'
+    expect(destinationFor({ onboarding_completed: false }, token)).toBe('/onboarding')
+    expect(destinationFor({ onboarding_completed: true }, token)).toBe('/join')
+    expect(destinationFor({ onboarding_completed: true }, null)).toBe('/app')
+  })
 })
 
 describe('profile validation (mirrors the database constraints)', () => {
