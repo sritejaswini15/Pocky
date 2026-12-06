@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { AuthHeading, AuthIntro, AuthScreen, BrandMark, Notice } from '../components/ui'
+import { AuthHeading, AuthIntro, AuthScreen, Logo, Notice } from '../components/ui'
 
 const LEGAL = {
   terms: { title: 'Terms of Service', body: "Pocky's Terms of Service are being written and will be published here before launch." },
@@ -11,7 +11,7 @@ export function LegalPlaceholderPage({ kind }: { kind: keyof typeof LEGAL }) {
   const doc = LEGAL[kind]
   return (
     <AuthScreen labelledBy="legal-title">
-      <BrandMark />
+      <Logo />
       <AuthHeading id="legal-title">{doc.title}</AuthHeading>
       <Notice tone="info">Draft placeholder: the final document isn't available yet.</Notice>
       <AuthIntro>{doc.body}</AuthIntro>
@@ -25,7 +25,7 @@ export function LegalPlaceholderPage({ kind }: { kind: keyof typeof LEGAL }) {
 export function NotFoundPage() {
   return (
     <AuthScreen labelledBy="notfound-title">
-      <BrandMark />
+      <Logo />
       <AuthHeading id="notfound-title">This page wandered off 🙈</AuthHeading>
       <AuthIntro>We couldn't find what you were looking for.</AuthIntro>
       <Link to="/" className="font-extrabold underline underline-offset-2">
@@ -39,7 +39,7 @@ export function NotFoundPage() {
 export function SetupRequiredPage({ problems }: { problems: string[] }) {
   return (
     <AuthScreen labelledBy="setup-title">
-      <BrandMark />
+      <Logo />
       <AuthHeading id="setup-title">Pocky isn't connected yet</AuthHeading>
       <AuthIntro>This copy of Pocky doesn't know which Supabase project to use, so sign-in is unavailable.</AuthIntro>
       <Notice>

@@ -24,6 +24,15 @@
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 
+/* `dark:` follows the same rule as the tokens above: the system setting, unless Settings forces
+   light or dark with data-theme on <html> (src/lib/theme.ts). <Logo /> uses it to pick its artwork. */
+@custom-variant dark {
+  &:where([data-theme="dark"] *) { @slot; }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]) *) { @slot; }
+  }
+}
+
 @theme inline {
   --color-bg: var(--bg);
   --color-panel: var(--panel);

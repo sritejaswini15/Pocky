@@ -60,21 +60,41 @@ export function Spinner({ className }: { className?: string }) {
   )
 }
 
-/* ---------- Brand mark (prototype .brand + .logo) ---------- */
+/* ---------- Logo (brand/README.md) ---------- */
 
-export function BrandMark({ className }: { className?: string }) {
+/** Wordmark artwork in public/, both 1299 × 502 px with a transparent background. */
+const LOGO_SOURCES = {
+  plum: '/pocky-wordmark-plum.png',
+  white: '/pocky-wordmark-white.png',
+} as const
+const LOGO_ASPECT = 1299 / 502
+
+export type LogoVariant = keyof typeof LOGO_SOURCES
+
+/**
+ * The Pocky wordmark. Always this image: never retype the logo as text.
+ *   variant="plum"  : on cream or white backgrounds.
+ *   variant="white" : on dark backgrounds or the brand gradient.
+ *   no variant      : on the app's themed surfaces (cream in light mode, dark in dark mode); shows
+ *                     plum or white to match the current theme, including one forced in Settings.
+ * height is in CSS pixels; the width follows the artwork's proportions.
+ */
+export function Logo({ variant, height = 28, className }: { variant?: LogoVariant; height?: number; className?: string }) {
+  const width = Math.round(height * LOGO_ASPECT)
+  const image = (v: LogoVariant, display?: string) => (
+    <img src={LOGO_SOURCES[v]} alt="Pocky" width={width} height={height} className={display} />
+  )
   return (
-    <div className={cx('inline-flex items-center gap-2.5 text-[21px] font-black', className)}>
-      <span className="grid size-9 place-items-center rounded-[10px] bg-pink text-pinkink">
-        <svg className="size-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <rect x="3" y="5" width="18" height="15" rx="3" />
-          <path d="M3 10h18M9 14h6" />
-        </svg>
-      </span>
-      <span>
-        pocky <span aria-hidden="true">🪙</span>
-      </span>
-    </div>
+    <span className={cx('inline-flex shrink-0', className)}>
+      {variant ? (
+        image(variant)
+      ) : (
+        <>
+          {image('plum', 'dark:hidden')}
+          {image('white', 'hidden dark:block')}
+        </>
+      )}
+    </span>
   )
 }
 
@@ -150,7 +170,7 @@ export function FullScreenLoader({ label }: { label: string }) {
   return (
     <main className="grid min-h-full place-items-center p-4" aria-busy="true">
       <div role="status" className="flex flex-col items-center gap-3 text-mute">
-        <BrandMark className="text-ink" />
+        <Logo />
         <span className="flex items-center gap-2 font-bold">
           <Spinner />
           {label}

@@ -9,7 +9,7 @@ import { readPendingOtp, savePendingOtp, secondsLeft } from '../lib/otp'
 import { splitE164 } from '../lib/phone'
 import { usePageRestored } from '../lib/usePageRestored'
 import { PhoneNumberForm } from '../components/PhoneNumberForm'
-import { AuthHeading, AuthIntro, AuthScreen, BrandMark, Button, Notice } from '../components/ui'
+import { AuthHeading, AuthIntro, AuthScreen, Button, Logo, Notice } from '../components/ui'
 import { GoogleLogo, PhoneIcon } from '../components/icons'
 
 type LoginLocationState = { view?: 'phone'; phone?: string } | null
@@ -94,7 +94,7 @@ export function LoginPage() {
 
   return (
     <AuthScreen labelledBy="login-title">
-      <BrandMark />
+      <Logo />
       <AuthHeading id="login-title">Welcome to Pocky</AuthHeading>
       <AuthIntro>
         Less awkward. More together. Track your own spending and split the shared stuff, all in one happy place.

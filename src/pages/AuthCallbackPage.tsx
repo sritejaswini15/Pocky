@@ -6,7 +6,7 @@ import { peekOAuthIntent, takeOAuthIntent } from '../lib/browser'
 import { destinationFor } from '../lib/profile'
 import { useToast } from '../components/Toast'
 import { ProfileProblem } from '../components/ProfileProblem'
-import { AuthHeading, AuthIntro, AuthScreen, BrandMark, Button, FullScreenLoader, Notice } from '../components/ui'
+import { AuthHeading, AuthIntro, AuthScreen, Button, FullScreenLoader, Logo, Notice } from '../components/ui'
 
 /** If no session shows up within this time, stop waiting and say so. */
 const CALLBACK_TIMEOUT_MS = 15_000
@@ -49,7 +49,7 @@ export function AuthCallbackPage() {
     const backToApp = intent === 'link-google' && auth.status === 'signedIn'
     return (
       <AuthScreen labelledBy="callback-error-title">
-        <BrandMark />
+        <Logo />
         <AuthHeading id="callback-error-title">
           {oauthError.code === 'access_denied' ? 'No worries' : "That didn't work"}
         </AuthHeading>
@@ -86,7 +86,7 @@ export function AuthCallbackPage() {
   }
   return (
     <AuthScreen labelledBy="callback-failed-title">
-      <BrandMark />
+      <Logo />
       <AuthHeading id="callback-failed-title">Sign-in didn't finish</AuthHeading>
       <Notice>
         That sign-in link expired or was opened in a different browser from the one you started in. Please try again.

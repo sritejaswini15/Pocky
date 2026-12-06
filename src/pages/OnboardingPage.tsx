@@ -6,7 +6,7 @@ import { formatPhoneForDisplay } from '../lib/phone'
 import { onboardingSchema, updateOwnProfile } from '../lib/profile'
 import { EmojiPicker } from '../components/EmojiPicker'
 import { useToast } from '../components/Toast'
-import { AuthHeading, AuthIntro, Avatar, BrandMark, Button, Notice, cx } from '../components/ui'
+import { AuthHeading, AuthIntro, Avatar, Button, Logo, Notice, cx } from '../components/ui'
 import { CheckIcon } from '../components/icons'
 
 /** First-time profile completion. Rendered only for signed-in users who haven't finished it. */
@@ -70,7 +70,7 @@ export function OnboardingPage() {
     <main className="grid min-h-full place-items-center overflow-auto p-4" aria-labelledby={ids.title}>
       <div className="w-full max-w-[440px] animate-pop rounded-[18px] border border-line bg-panel px-6 pt-[26px] pb-[22px] shadow-soft">
         <div className="text-center">
-          <BrandMark />
+          <Logo />
           <AuthHeading id={ids.title}>Let's set up your Pocky</AuthHeading>
           <AuthIntro>Just two quick things so your friends recognise you.</AuthIntro>
         </div>

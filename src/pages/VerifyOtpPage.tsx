@@ -18,7 +18,7 @@ import { destinationFor } from '../lib/profile'
 import { useNow } from '../lib/useNow'
 import { OtpInput } from '../components/OtpInput'
 import { useToast } from '../components/Toast'
-import { AuthHeading, AuthIntro, AuthScreen, BrandMark, Button, Notice, Spinner } from '../components/ui'
+import { AuthHeading, AuthIntro, AuthScreen, Button, Logo, Notice, Spinner } from '../components/ui'
 import { CheckIcon } from '../components/icons'
 
 type Phase = 'enter' | 'verifying' | 'success'
@@ -163,7 +163,7 @@ export function VerifyOtpPage() {
   if (phase === 'success') {
     return (
       <AuthScreen labelledBy="verify-success-title">
-        <BrandMark />
+        <Logo />
         <div className="mx-auto mt-5 grid size-16 place-items-center rounded-full bg-good text-goodi">
           <CheckIcon className="size-8" />
         </div>
@@ -181,7 +181,7 @@ export function VerifyOtpPage() {
   // --- Screen 2: enter the code -------------------------------------------------------------------
   return (
     <AuthScreen labelledBy="verify-title">
-      <BrandMark />
+      <Logo />
       <AuthHeading id="verify-title">Enter your code</AuthHeading>
       <AuthIntro>
         We sent a {OTP_LENGTH}-digit code to <b className="whitespace-nowrap text-ink">{prettyPhone}</b>.
