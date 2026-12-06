@@ -44,13 +44,19 @@ test('members see messages, money events and changes live, and they persist', as
   await expect(bilal.getByRole('heading', { level: 1, name: 'Goa Trip' })).toBeVisible()
   await expect(liveBadge(page)).toContainText('Live')
   await expect(liveBadge(bilal)).toContainText('Live')
+  await expect(bilal.getByText('No messages yet')).toBeVisible()
 
-  // Messages go both ways without reloading.
+  // Messages go both ways without reloading, with who sent them and when.
   await send(page, 'Goa Trip', 'Villa booked for the 12th')
-  await expect(feed(bilal).getByText('Villa booked for the 12th')).toBeVisible()
-  await expect(feed(bilal).getByText('Asha Rao', { exact: true })).toBeVisible()
+  const received = feed(bilal).getByRole('listitem').filter({ hasText: 'Villa booked for the 12th' })
+  await expect(received).toBeVisible()
+  await expect(received).toContainText('Asha Rao')
+  await expect(received.locator('time')).toBeVisible()
+  await expect(bilal.getByText('No messages yet')).toHaveCount(0)
+  await expect(feed(page).getByText('Sending…')).toHaveCount(0)
   await send(bilal, 'Goa Trip', "Great, I'll sort the scooters")
   await expect(feed(page).getByText("Great, I'll sort the scooters")).toBeVisible()
+  await expect(feed(page).getByRole('listitem').filter({ hasText: "Great, I'll sort the scooters" })).toContainText('Bilal Khan')
 
   // A money event, written the way the expense phase will write it, arrives as a card.
   const groupId = new URL(groupUrl).pathname.split('/').pop()

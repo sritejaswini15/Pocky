@@ -11,6 +11,9 @@ Intelligent group expense manager and personal finance tracker.
 5. Group workspace and activity feed (Phase 3C): each group's page with its members, your money
    in it and a live feed of messages, expenses, payments and changes; a separate group info panel;
    a shareable group invite link; live updates between members (Supabase Realtime).
+6. Group chat (Phase 3D): members message each other in real time inside each group, alongside
+   the group's events and money cards; messages show while they're sending, and failed ones can
+   be retried.
 
 Expense calculations, ledgers, settlements, bill scanning and insights are later
 phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty states
@@ -49,7 +52,7 @@ scripts/
 supabase/
   config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
   migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
-                               group workspace: messages, group links, live updates)
+                               group workspace: messages, group links, live updates; group chat)
   tests/                       pgTAP database tests
 tests/
   support/                     Test-only helpers: fake client and fake Realtime (unit), SMS sink, local stack reader
@@ -185,8 +188,8 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only)
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
@@ -626,3 +629,49 @@ link.
 
 **Hosted project:** apply the migration with `npx supabase db push`, and switch off Realtime's
 public access ([Hosted Supabase setup](#hosted-supabase-setup), step 7).
+
+## Group chat (Phase 3D)
+
+Members message each other inside each group, in real time. Migration:
+`supabase/migrations/20261209120000_group_chat.sql`.
+
+**Where messages live.** A message is a `group_activity` row with `kind = 'message'` and its text
+in `body` (added in Phase 3C). The chat and the group's events (joins, expenses, approvals,
+settlements…) share one ordered timeline, so a conversation reads in the order things happened.
+There's no separate messages table to keep in step.
+
+**Who can read and send** (`supabase/tests/group_chat.test.sql`):
+- Only **active members** of the group, at both doors: the table's RLS policy ("Members can read
+  their groups' activity") and the functions the app calls (`get_group_activity`,
+  `post_group_message`).
+- Outsiders, members who left, removed members and signed-out visitors read nothing and can't
+  post (`42501`). A removed member can't read even their own messages, which stay in the
+  conversation with their name.
+- Someone who rejoins reads the whole conversation again, like any member.
+- Clients can't insert, edit or delete rows; messages go through `post_group_message`.
+- This phase narrows what clients can read from the table to the columns the app shows. The
+  sender's retry key (`request_id`) isn't readable.
+
+**In the app** (the Activity card on the group page):
+- **Sending:** your message appears at once, marked "Sending…", and the box is free for the next
+  one. Messages go out one at a time, in the order you wrote them.
+- **If one fails:** it stays in the chat as "Not sent", with the reason (rate limit, no longer a
+  member, group archived…), **Retry** and **Remove**. A retry reuses the message's request id, so
+  even if the first attempt reached the server after all, the message is stored only once.
+- **Senders:** other people's messages show their name and avatar. Several messages from one
+  person within 5 minutes form a run, with the name shown once at the top and the avatar once at
+  the bottom (screen readers still hear the name on each). Yours are on the right. Every message
+  shows its time, with the full date on hover, and days are separated.
+- **History:** oldest at the top, 30 at a time, with "Show earlier activity". There's a loading
+  state, and a Try again if loading fails.
+- **Empty conversation:** "No messages yet. Say hello to everyone in …" until someone writes.
+- **Live:** other members' messages arrive without reloading (Phase 3C's private Realtime
+  channel). Expense, payment and settlement events show as cards, separate from messages, and
+  joins and other changes as small notes.
+
+**Not included yet:** attachments, voice messages, reactions, replies, editing or deleting
+messages, typing indicators, read receipts and unread counts. A message that hasn't been sent is
+lost if you leave the page before retrying.
+
+**Hosted project:** apply the migration with `npx supabase db push`.
+

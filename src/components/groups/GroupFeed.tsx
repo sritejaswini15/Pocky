@@ -2,16 +2,15 @@ import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type Com
 import { useAuth } from '../../auth/context'
 import { useGroupFeed } from '../../data/groupFeed'
 import type { LiveStatus } from '../../data/groupLive'
+import { unsettled, useMessageOutbox, type OutgoingMessage } from '../../data/messageOutbox'
 import {
   activityAmount,
   activityText,
   activityTitle,
-  GroupActionError,
   isMoneyActivity,
   MESSAGE_MAX,
   messageLength,
   normalizeMessage,
-  postGroupMessage,
   type Group,
   type GroupActivity,
   type MoneyActivityKind,
@@ -22,9 +21,9 @@ import { EmptyState, SectionError, Skeleton, TINTS } from '../states'
 import { Avatar, Button, cx } from '../ui'
 
 /**
- * The group's activity feed, oldest at the top and newest at the bottom, like a chat: messages,
- * money events (cards) and changes to the group. New items arrive live (see GroupLayout); members
- * post messages at the bottom.
+ * The group's chat and activity feed, oldest at the top and newest at the bottom: messages, money
+ * events (cards) and changes to the group. New items arrive live (see GroupLayout). Members write
+ * at the bottom; their messages show straight away while they're being sent (see messageOutbox).
  */
 export function GroupFeed({ group, version, live }: { group: Group; version: number; live: LiveStatus }) {
   const { user } = useAuth()
@@ -36,6 +35,16 @@ export function GroupFeed({ group, version, live }: { group: Group; version: num
   const prepending = useRef<{ height: number; top: number } | null>(null)
   const edges = useRef<{ first: number | null; last: number | null }>({ first: null, last: null })
   const [unseen, setUnseen] = useState(0)
+  const outbox = useMessageOutbox(group.id, () => void syncLatest())
+  const { settle } = outbox
+  const newestId = feed.items.at(-1)?.id ?? 0
+  const pending = unsettled(outbox.items, newestId)
+  const noMessages = feed.status === 'ready' && !feed.hasOlder && pending.length === 0 && !feed.items.some((a) => a.kind === 'message')
+
+  // A sent message is shown from the feed once the feed has it.
+  useEffect(() => {
+    settle(newestId)
+  }, [newestId, settle])
 
   // A live signal (or joining the channel) says there may be something new. The version the feed
   // mounted with is already covered by its first page.
@@ -74,6 +83,19 @@ export function GroupFeed({ group, version, live }: { group: Group; version: num
       }
     }
   }, [feed.items, feed.status, me])
+
+  // Writing a message takes you to the bottom, where it appears.
+  const lastWritten = outbox.items.at(-1)?.key ?? null
+  const seenWritten = useRef(lastWritten)
+  useLayoutEffect(() => {
+    if (lastWritten === seenWritten.current) return
+    seenWritten.current = lastWritten
+    const el = scroller.current
+    if (!el || !lastWritten) return
+    el.scrollTop = el.scrollHeight
+    atBottom.current = true
+    setUnseen(0)
+  }, [lastWritten])
 
   function onScroll() {
     const el = scroller.current
@@ -120,14 +142,19 @@ export function GroupFeed({ group, version, live }: { group: Group; version: num
                   </Button>
                 </div>
               )}
-              {feed.items.length ? (
-                <div role="log" aria-label="Group activity">
-                  <FeedList items={feed.items} me={me} />
+              <div role="log" aria-label="Group activity">
+                {(feed.items.length > 0 || pending.length > 0) && (
+                  <FeedList items={feed.items} pending={pending} me={me} onRetry={outbox.retry} onRemove={outbox.remove} />
+                )}
+              </div>
+              {noMessages && (
+                <div className={feed.items.length ? 'mt-4' : undefined}>
+                  <EmptyState emoji="💬" title="No messages yet" compact>
+                    {group.status === 'archived'
+                      ? 'Nobody wrote in this group before it was archived.'
+                      : `Say hello to everyone in ${group.name}. Only members can read this chat.`}
+                  </EmptyState>
                 </div>
-              ) : (
-                <EmptyState emoji="🌱" title="Nothing here yet" compact>
-                  Say hello to get things started.
-                </EmptyState>
               )}
             </>
           )}
@@ -155,7 +182,7 @@ export function GroupFeed({ group, version, live }: { group: Group; version: num
       {group.status === 'archived' ? (
         <p className="m-0 border-t border-line px-4 py-3 text-sm text-mute">This group is archived, so new messages are off.</p>
       ) : (
-        <MessageComposer group={group} onPosted={() => void syncLatest()} />
+        <MessageComposer group={group} onSend={outbox.send} />
       )}
     </section>
   )
@@ -198,24 +225,64 @@ function timeLabel(iso: string): string {
   return new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
 }
 
-function FeedList({ items, me }: { items: GroupActivity[]; me: string | null }) {
+type Entry =
+  | { type: 'item'; key: string; at: string; item: GroupActivity }
+  | { type: 'pending'; key: string; at: string; message: OutgoingMessage }
+
+/** Messages from one person within this long of each other read as one run: name and avatar once. */
+const RUN_GAP_MS = 5 * 60_000
+
+function messageAuthor(entry: Entry | undefined, me: string | null): string | null {
+  if (!entry) return null
+  if (entry.type === 'pending') return me
+  return entry.item.kind === 'message' && entry.item.body ? entry.item.actorId : null
+}
+
+function sameRun(a: Entry | undefined, b: Entry | undefined, me: string | null): boolean {
+  const author = messageAuthor(a, me)
+  if (!a || !b || !author || author !== messageAuthor(b, me)) return false
+  return new Date(a.at).toDateString() === new Date(b.at).toDateString() && Math.abs(Date.parse(b.at) - Date.parse(a.at)) < RUN_GAP_MS
+}
+
+function FeedList({
+  items,
+  pending,
+  me,
+  onRetry,
+  onRemove,
+}: {
+  items: GroupActivity[]
+  pending: OutgoingMessage[]
+  me: string | null
+  onRetry: (key: string) => void
+  onRemove: (key: string) => void
+}) {
+  const entries: Entry[] = [
+    ...items.map((item): Entry => ({ type: 'item', key: `a${item.id}`, at: item.at, item })),
+    ...pending.map((message): Entry => ({ type: 'pending', key: `p${message.key}`, at: message.at, message })),
+  ]
   let lastDay = ''
   return (
     <ol className="m-0 grid list-none gap-2.5 p-0">
-      {items.map((item) => {
-        const day = new Date(item.at).toDateString()
+      {entries.map((entry, i) => {
+        const day = new Date(entry.at).toDateString()
         const separator = day !== lastDay
         lastDay = day
+        const run = { continued: sameRun(entries[i - 1], entry, me), continues: sameRun(entry, entries[i + 1], me) }
         return (
-          <Fragment key={item.id}>
+          <Fragment key={entry.key}>
             {separator && (
               <li className="my-1 flex items-center gap-3 text-[12px] font-extrabold text-mute">
                 <span aria-hidden="true" className="h-px flex-1 bg-line" />
-                {dayLabel(item.at)}
+                {dayLabel(entry.at)}
                 <span aria-hidden="true" className="h-px flex-1 bg-line" />
               </li>
             )}
-            <FeedItem item={item} me={me} />
+            {entry.type === 'pending' ? (
+              <PendingMessage message={entry.message} continued={run.continued} onRetry={onRetry} onRemove={onRemove} />
+            ) : (
+              <FeedItem item={entry.item} me={me} {...run} />
+            )}
           </Fragment>
         )
       })}
@@ -223,34 +290,85 @@ function FeedList({ items, me }: { items: GroupActivity[]; me: string | null }) 
   )
 }
 
-function FeedItem({ item, me }: { item: GroupActivity; me: string | null }) {
-  if (item.kind === 'message' && item.body) return <MessageItem item={item} me={me} />
+type RunPosition = { continued: boolean; continues: boolean }
+
+function FeedItem({ item, me, ...run }: { item: GroupActivity; me: string | null } & RunPosition) {
+  if (item.kind === 'message' && item.body) return <MessageItem item={item} me={me} {...run} />
   if (isMoneyActivity(item)) return <MoneyItem item={item} me={me} />
   return <EventItem item={item} me={me} />
 }
 
-function MessageItem({ item, me }: { item: GroupActivity; me: string | null }) {
+const BUBBLE = 'm-0 rounded-2xl px-3.5 py-2 text-[15px] whitespace-pre-wrap [overflow-wrap:anywhere]'
+
+function MessageItem({ item, me, continued, continues }: { item: GroupActivity; me: string | null } & RunPosition) {
   const mine = !!me && item.actorId === me
+  const name = item.actorName ?? 'Former member'
   return (
-    <li className={cx('flex items-end gap-2', mine ? 'justify-end' : 'justify-start')}>
-      {!mine && (
-        <span aria-hidden="true">
-          <Avatar emoji={item.actorAvatarEmoji} imageUrl={item.actorAvatarUrl} name={item.actorName} size="sm" />
-        </span>
-      )}
+    <li className={cx('flex items-end gap-2', mine ? 'justify-end' : 'justify-start', continued && '-mt-1.5')}>
+      {!mine &&
+        (continues ? (
+          <span aria-hidden="true" className="w-[34px] shrink-0" />
+        ) : (
+          <span aria-hidden="true">
+            <Avatar emoji={item.actorAvatarEmoji} imageUrl={item.actorAvatarUrl} name={item.actorName} size="sm" />
+          </span>
+        ))}
       <div className={cx('flex max-w-[82%] min-w-0 flex-col sm:max-w-[70%]', mine ? 'items-end' : 'items-start')}>
-        {mine ? <span className="sr-only">You:</span> : <span className="mb-0.5 ml-1 text-[12px] font-extrabold text-mute">{item.actorName ?? 'Former member'}</span>}
-        <p
-          className={cx(
-            'm-0 rounded-2xl px-3.5 py-2 text-[15px] whitespace-pre-wrap [overflow-wrap:anywhere]',
-            mine ? 'rounded-br-md bg-pink text-pinkink' : 'rounded-bl-md bg-chip',
-          )}
-        >
-          {item.body}
-        </p>
+        {mine ? (
+          <span className="sr-only">You:</span>
+        ) : continued ? (
+          <span className="sr-only">{name}:</span>
+        ) : (
+          <span className="mb-0.5 ml-1 text-[12px] font-extrabold text-mute">{name}</span>
+        )}
+        <p className={cx(BUBBLE, mine ? 'rounded-br-md bg-pink text-pinkink' : 'rounded-bl-md bg-chip')}>{item.body}</p>
         <time dateTime={item.at} title={new Date(item.at).toLocaleString('en-IN')} className="mx-1 mt-0.5 text-[11px] text-mute">
           {timeLabel(item.at)}
         </time>
+      </div>
+    </li>
+  )
+}
+
+/** Your message before the feed has it: being sent, or not sent (retry or remove). */
+function PendingMessage({
+  message,
+  continued,
+  onRetry,
+  onRemove,
+}: {
+  message: OutgoingMessage
+  continued: boolean
+  onRetry: (key: string) => void
+  onRemove: (key: string) => void
+}) {
+  const failed = message.status === 'failed'
+  return (
+    <li className={cx('flex justify-end', continued && '-mt-1.5')}>
+      <div className="flex max-w-[82%] min-w-0 flex-col items-end sm:max-w-[70%]">
+        <span className="sr-only">You:</span>
+        <p className={cx(BUBBLE, 'rounded-br-md', failed ? 'bg-bad text-badi' : 'bg-pink text-pinkink', !failed && message.status !== 'sent' && 'opacity-70')}>
+          {message.body}
+        </p>
+        {failed ? (
+          <div className="mx-1 mt-0.5 flex flex-wrap items-center justify-end gap-x-3 text-[12px]">
+            <span role="alert" className="font-bold text-badi">
+              Not sent. {message.error}
+            </span>
+            <button type="button" onClick={() => onRetry(message.key)} className="inline-flex min-h-8 items-center gap-1 font-extrabold underline underline-offset-2">
+              <RetryIcon className="size-3.5" /> Retry
+            </button>
+            <button type="button" onClick={() => onRemove(message.key)} className="min-h-8 font-extrabold text-mute underline underline-offset-2">
+              Remove
+            </button>
+          </div>
+        ) : message.status === 'sent' ? (
+          <time dateTime={message.at} className="mx-1 mt-0.5 text-[11px] text-mute">
+            {timeLabel(message.at)}
+          </time>
+        ) : (
+          <span className="mx-1 mt-0.5 text-[11px] text-mute">Sending…</span>
+        )}
       </div>
     </li>
   )
@@ -343,52 +461,36 @@ function FeedSkeleton() {
 
 /* ---------- Writing a message ---------- */
 
-const newRequestId = () => crypto.randomUUID()
 const characters = (n: number) => `${n} ${n === 1 ? 'character' : 'characters'}`
 
-function MessageComposer({ group, onPosted }: { group: Group; onPosted: () => void }) {
-  const { client } = useAuth()
+/** Writing a message. Sending doesn't wait: the message joins the chat at once (see the outbox). */
+function MessageComposer({ group, onSend }: { group: Group; onSend: (body: string) => void }) {
   const ids = { input: useId(), count: useId(), error: useId() }
   const [text, setText] = useState('')
-  const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // The same id for retries of the same text, so a send whose reply was lost never posts twice.
-  const requestId = useRef(newRequestId())
-  const inFlight = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const body = normalizeMessage(text)
   const length = messageLength(body)
   const tooLong = length > MESSAGE_MAX
   const showCount = length > MESSAGE_MAX - 100
 
-  async function send() {
-    if (inFlight.current || !body) return
+  function send() {
+    if (!body) return
     if (tooLong) {
-      setError(`Keep it under ${MESSAGE_MAX} characters.`)
+      setError(`Keep it to ${MESSAGE_MAX} characters.`)
       return
     }
-    inFlight.current = true
-    setSending(true)
+    onSend(body)
+    setText('')
     setError(null)
-    try {
-      await postGroupMessage(client, group.id, body, requestId.current)
-      requestId.current = newRequestId()
-      setText('')
-      onPosted()
-    } catch (err) {
-      setError(err instanceof GroupActionError ? err.message : "We couldn't send your message. Please try again.")
-    } finally {
-      inFlight.current = false
-      setSending(false)
-      input.current?.focus()
-    }
+    input.current?.focus()
   }
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        void send()
+        send()
       }}
       className="border-t border-line p-3"
     >
@@ -403,13 +505,12 @@ function MessageComposer({ group, onPosted }: { group: Group; onPosted: () => vo
           value={text}
           onChange={(e) => {
             setText(e.target.value)
-            requestId.current = newRequestId()
             if (error) setError(null)
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
-              void send()
+              send()
             }
           }}
           enterKeyHint="send"
@@ -418,8 +519,8 @@ function MessageComposer({ group, onPosted }: { group: Group; onPosted: () => vo
           aria-describedby={cx(showCount && ids.count, error && ids.error) || undefined}
           className="field-sizing-content max-h-40 min-h-11 w-full resize-none rounded-xl border border-line bg-bg px-3 py-2.5 text-[15px] outline-none focus:border-bar focus:ring-2 focus:ring-bar/40"
         />
-        <Button type="submit" variant="pink" loading={sending} disabled={!body || tooLong} aria-label="Send message" className="size-11 shrink-0 px-0">
-          {!sending && <SendIcon className="size-[18px]" />}
+        <Button type="submit" variant="pink" disabled={!body || tooLong} aria-label="Send message" className="size-11 shrink-0 px-0">
+          <SendIcon className="size-[18px]" />
         </Button>
       </div>
       {showCount && (

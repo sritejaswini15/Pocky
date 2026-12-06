@@ -1,9 +1,10 @@
 /**
  * Live group updates through the real Realtime server of the local stack, with real phone
  * sign-ups (OTP through the SMS sink). Checks that members of a group receive the database's
- * signals on the group's private channel, that outsiders can't join it, and that nobody can send
- * on it from a client. The access rules themselves are covered in
- * supabase/tests/group_workspace.test.sql.
+ * signals on the group's private channel, that two members can chat in real time, that outsiders
+ * can't join the channel or read the messages, and that nobody can send on it from a client. The
+ * access rules themselves are covered in supabase/tests/group_workspace.test.sql and
+ * group_chat.test.sql.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
@@ -114,6 +115,47 @@ describe('live group updates', () => {
     expect(Object.keys(group.payload)).toEqual(['id'])
     await asha.client.rpc('add_group_member_by_phone', { p_group_id: groupId, p_phone: farid.phone })
     await waitFor(() => live.received.find((s) => s.event === 'members'))
+  })
+
+  it('two members exchange messages in real time; only members can read them', async () => {
+    const { data: groupId, error } = await asha.client.rpc('create_group', { p_name: 'Dinner Club', p_emoji: '🍝', p_theme: 'butter', p_request_id: randomUUID() })
+    if (error) throw error
+    createdGroups.push(groupId)
+    expect((await asha.client.rpc('add_group_member_by_phone', { p_group_id: groupId, p_phone: bilal.phone })).error).toBeNull()
+    const ashaLive = await listen(asha, groupId)
+    const bilalLive = await listen(bilal, groupId)
+    expect([ashaLive.status, bilalLive.status]).toEqual(['SUBSCRIBED', 'SUBSCRIBED'])
+
+    // Asha writes; Bilal is told at once and reads it, with who sent it and when.
+    const first = await asha.client.rpc('post_group_message', { p_group_id: groupId, p_body: 'Dinner at 8?', p_request_id: randomUUID() })
+    expect(first.error).toBeNull()
+    await waitFor(() => bilalLive.received.find((s) => s.event === 'activity' && s.payload.latest_id === first.data))
+    const { data: seenByBilal } = await bilal.client.rpc('get_group_activity', { p_group_id: groupId, p_limit: 1 })
+    expect(seenByBilal).toMatchObject([{ kind: 'message', body: 'Dinner at 8?', actor_name: 'Asha', actor_avatar_emoji: '🦊' }])
+    expect(Date.parse(seenByBilal![0]!.created_at)).toBeGreaterThan(Date.now() - 60_000)
+
+    // Bilal replies; Asha is told and sees the conversation in order.
+    const reply = await bilal.client.rpc('post_group_message', { p_group_id: groupId, p_body: 'Yes! Booking a table', p_request_id: randomUUID() })
+    expect(reply.error).toBeNull()
+    await waitFor(() => ashaLive.received.find((s) => s.event === 'activity' && s.payload.latest_id === reply.data))
+    const { data: seenByAsha } = await asha.client.rpc('get_group_activity', { p_group_id: groupId })
+    expect(
+      seenByAsha!
+        .filter((a) => a.kind === 'message')
+        .reverse()
+        .map((a) => [a.actor_name, a.body]),
+    ).toEqual([
+      ['Asha', 'Dinner at 8?'],
+      ['Bilal', 'Yes! Booking a table'],
+    ])
+
+    // Straight from the table: members read the messages, but not the senders' retry keys;
+    // an outsider reads nothing and can't post.
+    const direct = await bilal.client.from('group_activity').select('body').eq('group_id', groupId).eq('kind', 'message').order('id')
+    expect(direct.data).toEqual([{ body: 'Dinner at 8?' }, { body: 'Yes! Booking a table' }])
+    expect((await bilal.client.from('group_activity').select('request_id').eq('group_id', groupId)).error?.code).toBe('42501')
+    expect((await farid.client.from('group_activity').select('body').eq('group_id', groupId)).data).toEqual([])
+    expect((await farid.client.rpc('post_group_message', { p_group_id: groupId, p_body: 'Hi?' })).error?.code).toBe('42501')
   })
 
   it("outsiders can't join a group's channel, and members can't send on it", async () => {

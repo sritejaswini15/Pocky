@@ -80,25 +80,6 @@ describe('GroupPage (workspace)', () => {
     expect(box).toHaveFocus()
   })
 
-  it('a message that fails keeps its text and is retried as the same request', async () => {
-    const user = userEvent.setup()
-    const fake = signedIn()
-    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
-    renderApp(`/app/groups/${g.id}`, fake)
-
-    const box = await screen.findByRole('textbox', { name: 'Message Goa Trip' })
-    await user.type(box, 'Hello')
-    fake.groups.failNext('post_group_message', { code: 'PKY12', message: 'slow down' })
-    await user.click(screen.getByRole('button', { name: 'Send message' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent("You're sending messages quickly. Wait a moment and try again.")
-    expect(box).toHaveValue('Hello')
-
-    await user.click(screen.getByRole('button', { name: 'Send message' }))
-    expect(await within(feed()).findByText('Hello')).toBeInTheDocument()
-    const [first, second] = fake.groups.calls.filter((c) => c.fn === 'post_group_message')
-    expect(second!.args.p_request_id).toBe(first!.args.p_request_id)
-  })
-
   it('counts down near the limit and refuses messages that are too long', async () => {
     const user = userEvent.setup()
     const fake = signedIn()

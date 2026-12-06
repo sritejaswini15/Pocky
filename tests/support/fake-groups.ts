@@ -139,6 +139,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const invites = new Map<string, FakeInviteRow>()
   const links = new Map<string, FakeGroupLink>()
   const messageRequests = new Map<string, number>()
+  const holds = new Map<string, Promise<void>>()
   const calls: { fn: string; args: Record<string, unknown> }[] = []
   let activitySeq = 0
 
@@ -416,6 +417,9 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   function rpc(fn: string, args: Record<string, unknown> = {}) {
     calls.push({ fn, args })
     const filters: [string, unknown][] = []
+    const hold = holds.get(fn)
+    if (hold) holds.delete(fn)
+    const later = <T,>(f: () => T) => (hold ?? Promise.resolve()).then(f)
     const run = (single: boolean): Result => {
       const failure = failures.get(fn)
       if (failure) {
@@ -439,9 +443,9 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       abortSignal() {
         return builder
       },
-      maybeSingle: () => Promise.resolve(run(true)),
+      maybeSingle: () => later(() => run(true)),
       then<A, B>(resolve: (r: Result) => A, reject?: (e: unknown) => B) {
-        return Promise.resolve(run(false)).then(resolve, reject)
+        return later(() => run(false)).then(resolve, reject)
       },
     }
     return builder
@@ -544,6 +548,12 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     /** The next call to `fn` ('create_group', 'groups.update', …) fails with this error. */
     failNext(fn: string, error: DbError) {
       failures.set(fn, error)
+    },
+    /** The next call to `fn` waits until the returned function is called, to see the states in between. */
+    holdNext(fn: string) {
+      let release!: () => void
+      holds.set(fn, new Promise<void>((r) => (release = r)))
+      return () => release()
     },
     members(groupId: string) {
       return listOf(groupId)
