@@ -7,6 +7,7 @@ import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js'
 import type { PockyClient } from '../../src/lib/supabase'
 import type { PublicConfig } from '../../src/lib/env'
 import type { Profile } from '../../src/lib/profile'
+import { createFakeGroups } from './fake-groups'
 
 export const TEST_CONFIG: PublicConfig = {
   supabaseUrl: 'http://supabase.test',
@@ -99,7 +100,19 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
     }),
   }
 
-  const from = vi.fn((_table: string) => {
+  const groups = createFakeGroups({
+    id: TEST_USER_ID,
+    get name() {
+      return profile?.full_name ?? 'Test User'
+    },
+    get emoji() {
+      return profile?.avatar_emoji ?? null
+    },
+  })
+  const rpc = vi.fn(groups.rpc)
+
+  const from = vi.fn((table: string) => {
+    if (table === 'groups') return groups.table()
     let patch: Partial<Profile> | null = null
     const builder = {
       select: () => builder,
@@ -119,9 +132,12 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
   })
 
   return {
-    client: { auth, from } as unknown as PockyClient,
+    client: { auth, from, rpc } as unknown as PockyClient,
     auth,
     from,
+    rpc,
+    /** In-memory groups backend (see fake-groups.ts). */
+    groups,
     emit,
     setProfile(next: Profile | null) {
       profile = next

@@ -5,10 +5,11 @@ Intelligent group expense manager and personal finance tracker.
 **Built so far:**
 1. Authentication, sign-in and user accounts.
 2. The main application shell and dashboard.
+3. Groups (Phase 3A): create, list, search, edit, archive, leave and delete reusable groups.
 
-Expense calculations, groups, ledgers, settlements, bill scanning and insights are later phases.
-They are intentionally not built yet: the app shows labelled "coming soon" or empty states for them,
-never sample data.
+Expense calculations, group invites, ledgers, settlements, bill scanning and insights are later
+phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty states
+for them, never sample data.
 
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS v4, React Router, Zod
 - Backend: Supabase (Auth, Postgres with Row Level Security)
@@ -29,16 +30,17 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Profile, Settings, section pages, static pages
-  components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, dashboard/ sections,
-                               states (skeleton, empty, error), OtpInput, PhoneNumberForm, AccountCard, icons
-  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard contracts, feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, money (paise), theme, auth errors
+  pages/                       Auth pages, Dashboard, Groups + Group, Profile, Settings, section pages, static pages
+  components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
+                               dashboard/ sections, groups/ (form, card, create dialog), states, OtpInput,
+                               PhoneNumberForm, AccountCard, icons
+  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups sources, feature list
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
   config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
-  migrations/                  Database migrations (profiles, RLS, triggers)
+  migrations/                  Database migrations (profiles; groups, memberships, activity; RLS, triggers)
   tests/                       pgTAP database tests
 tests/
   support/                     Test-only helpers: fake client (unit), SMS sink, local stack reader
@@ -55,7 +57,9 @@ tests/
 | `/auth/verify`   | after a code is sent                 | 6-digit OTP, resend cooldown, expiry, change number. |
 | `/onboarding`    | signed-in, onboarding not completed  | Name + emoji avatar. |
 | `/app`           | signed-in, onboarded                 | Dashboard |
-| `/app/groups`, `/app/expenses`, `/app/ledgers`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
+| `/app/groups`    | signed-in                            | Your groups: search, filter (active / archived / all), sort, create |
+| `/app/groups/:id`| signed-in member of that group       | Group info, members, balance, activity; edit, archive / restore, leave, delete |
+| `/app/expenses`, `/app/ledgers`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
 | `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
@@ -78,21 +82,22 @@ Unauthenticated → `/login`. New user → `/onboarding`. Existing / onboarded u
 Every dashboard figure, list and chart reads from a **source** (`src/data/dashboard.ts`):
 
 ```ts
-availableBalance: notYet<number>('personal-finance'),   // today: labelled empty state, no request
-groups:           notYet<GroupSummary[]>('groups'),
+availableBalance: notYet<number>('personal-finance'),   // labelled empty state, no request
+groups:           dashboardGroupsSource,                // remote('groups:dashboard', …) since Phase 3A
 ```
 
 `notYet(feature)` renders an honest "— · Arrives with …" state. When a module lands, its source
-becomes a real query:
+becomes a real query, as groups did (`src/data/groups.ts`):
 
 ```ts
-groups: remote('groups', async ({ client, userId, signal }) => { /* Supabase query */ }),
+remote('groups:dashboard', async ({ client, userId, signal }) => /* list_my_groups() → cards */)
 ```
 
 The components already handle the loading (skeleton), error (retry) and data states. Those states are
 covered by unit tests using test-only fixtures. Amounts are integer paise, formatted by
-`formatPaise`. The only real data today is the user's profile: the name, avatar and verified
-contact details.
+`formatPaise`. The real data today is the user's profile (name, avatar, verified contact details)
+and their groups. Group balances read "All settled" because no expenses can be recorded yet (see
+[Groups](#groups-phase-3a)). Every other money figure is still a labelled empty state.
 
 ---
 
@@ -168,8 +173,8 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only)
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges (needs db:start)
-npm run test:integration  # real GoTrue + Postgres: OTP, expiry, rate limits, sessions, RLS (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group RLS and guards (needs db:start)
+npm run test:integration  # real GoTrue + Postgres: OTP, expiry, rate limits, sessions, profile + group RLS (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack (needs db:start)
@@ -183,7 +188,12 @@ sign in to a real Google account, so the last step is manual (see below).
 
 Integration and e2e tests receive real OTPs from GoTrue through a local send-SMS hook that
 points at an in-memory sink (`tests/support/sms-sink.ts`, signature-verified, never printed or
-stored). Test users are deleted afterwards.
+stored). Test users, and the groups they created, are deleted afterwards.
+
+> **Windows: `listen EACCES: permission denied 127.0.0.1:54330`.** Windows sometimes reserves a
+> range of ports that includes 54330 (check with `netsh interface ipv4 show excludedportrange
+> protocol=tcp`), often after Docker/WSL starts. Free it from an administrator terminal with
+> `net stop winnat` then `net start winnat` (or reboot), then run the tests again.
 
 ---
 
@@ -396,3 +406,51 @@ Auth. The local SMS inbox only shows them on a local page, from memory.
   OAuth). Restored sessions are re-validated with the Auth server; revoked/expired sessions end
   with a "Your session has ended" message. Sign-out clears the device first, then revokes the
   session's refresh token on the server.
+
+---
+
+## Groups (Phase 3A)
+
+Reusable groups for each crew you share costs with: College Friends, Roommates, Goa Trip, Family,
+Office Colleagues. Migration: `supabase/migrations/20261206120000_create_groups.sql`.
+
+**Tables**
+- `public.groups`: `name` (1–50 chars, trimmed), `emoji`, `theme` (cover colour: `peach`, `mint`,
+  `lavender`, `sky`, `blush`, `butter`), optional `description` (≤ 300, line breaks allowed),
+  `status` (`active` | `archived`, with `archived_at`), `created_by`, timestamps.
+- `public.group_members`: `(group_id, user_id)`, `role` (`admin` | `member`), `joined_at`,
+  `left_at`. Leaving keeps the row with `left_at` set, so history keeps its people. A membership
+  is active while `left_at` is null.
+- `public.group_activity`: append-only history (created, renamed, icon / colour / description
+  changed, archived, restored, member left, admin assigned). It drives each card's "last
+  activity" and the group page's Activity list. Only the database writes to it.
+
+**Security**
+- **Membership-based RLS.** Users read a group, its memberships and its activity only while they
+  are an active member. Non-members get no rows and can't tell whether a group exists.
+  `anon` has no access.
+- **No direct inserts or deletes.** Everything except editing goes through `security definer`
+  functions that check the caller and change things in one transaction: `create_group`,
+  `set_group_archived`, `leave_group`, `delete_group`. Reads that need other members' names
+  (`list_my_groups`, `get_group_members`, `get_group_activity`) return only name and avatar,
+  never phone numbers or emails.
+- **Editing** is a plain `UPDATE` of `name`, `emoji`, `theme` or `description` (column grants),
+  allowed for admins only (RLS). Archived groups are read-only until an admin restores them.
+- **The creator becomes the group's admin.** If the last admin leaves, the longest-standing
+  member becomes admin. The only member can't leave: they archive or delete the group instead.
+- **No duplicate groups from repeated submissions.** The create form sends a request id
+  (`creation_request_id`, unique per creator). A double click, or a retry after a lost
+  response, returns the group that already exists. The submit button is also locked while saving.
+- **Money guard.** A group with outstanding balances can never be deleted: `delete_group`
+  refuses it, and a `before delete` trigger refuses it on every path, Studio included. A member
+  with an outstanding balance can't leave.
+  Balances come from `private.member_balance_paise()`. There is no ledger yet, so it returns 0,
+  which is accurate because no expenses can exist yet. The ledger phase replaces that one
+  function and every guard and card uses the new values.
+
+Errors the app maps to messages: `42501` not allowed, `23514` invalid value, `PKY01`
+outstanding balance, `PKY02` last member can't leave, `PKY03` group is archived.
+
+**Hosted project:** apply the migration with `npx supabase db push`, as described in
+[Hosted Supabase setup](#hosted-supabase-setup).
+

@@ -8,10 +8,11 @@ import { OnboardingPage } from './pages/OnboardingPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { SettingsPage } from './pages/SettingsPage'
+import { GroupPage } from './pages/GroupPage'
+import { GroupsPage } from './pages/GroupsPage'
 import {
   AppNotFoundPage,
   ExpensesPage,
-  GroupsPage,
   InboxPage,
   InsightsPage,
   LedgersPage,
@@ -57,6 +58,7 @@ export function AppRoutes() {
       >
         <Route index element={<DashboardPage />} />
         <Route path="groups" element={<GroupsPage />} />
+        <Route path="groups/:groupId" element={<GroupPage />} />
         <Route path="expenses" element={<ExpensesPage />} />
         <Route path="ledgers" element={<LedgersPage />} />
         <Route path="settlements" element={<SettlementsPage />} />

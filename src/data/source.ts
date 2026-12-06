@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/context'
 import type { PockyClient } from '../lib/supabase'
 import type { FeatureKey } from './features'
@@ -37,38 +37,53 @@ export class SourceError extends Error {}
 
 const DEFAULT_ERROR = "We couldn't load this right now."
 
-/** Loads a source for the signed-in user. Requests are aborted when the component unmounts. */
-export function useSource<T>(source: Source<T>): Resource<T> & { retry: () => void } {
+/**
+ * Loads a source for the signed-in user. Requests are aborted when the component unmounts.
+ *   retry():   loads again from scratch (shows the loading state), e.g. after an error.
+ *   refresh(): loads again but keeps showing the current data until the new data arrives, e.g.
+ *              after the user changed something. Falls back to a normal load for a different source.
+ */
+export function useSource<T>(source: Source<T>): Resource<T> & { retry: () => void; refresh: () => void } {
   const { client, user } = useAuth()
   const userId = user?.id ?? null
-  const [attempt, setAttempt] = useState(0)
+  const [attempt, setAttempt] = useState({ n: 0, silent: false })
   const [state, setState] = useState<Resource<T>>(() =>
     source.kind === 'unavailable' ? { status: 'unavailable', feature: source.feature } : { status: 'loading' },
   )
+  // Which source the data currently on screen belongs to (null while none is shown).
+  const shownKey = useRef<string | null>(null)
 
   const sourceKey = source.kind === 'unavailable' ? `unavailable:${source.feature}` : `remote:${source.key}`
 
   useEffect(() => {
     if (source.kind === 'unavailable') {
+      shownKey.current = null
       setState({ status: 'unavailable', feature: source.feature })
       return
     }
     if (!userId) return
     const controller = new AbortController()
-    setState({ status: 'loading' })
+    if (!(attempt.silent && shownKey.current === sourceKey)) {
+      shownKey.current = null
+      setState({ status: 'loading' })
+    }
     source
       .load({ client, userId, signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted) setState({ status: 'ready', data })
+        if (controller.signal.aborted) return
+        shownKey.current = sourceKey
+        setState({ status: 'ready', data })
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return
+        shownKey.current = null
         setState({ status: 'error', message: err instanceof SourceError ? err.message : DEFAULT_ERROR })
       })
     return () => controller.abort()
-    // `source` is identified by sourceKey; sources are module-level constants.
+    // `source` is identified by sourceKey: equal keys must load the same data.
   }, [client, userId, sourceKey, attempt]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const retry = useCallback(() => setAttempt((a) => a + 1), [])
-  return { ...state, retry }
+  const retry = useCallback(() => setAttempt((a) => ({ n: a.n + 1, silent: false })), [])
+  const refresh = useCallback(() => setAttempt((a) => ({ n: a.n + 1, silent: true })), [])
+  return { ...state, retry, refresh }
 }

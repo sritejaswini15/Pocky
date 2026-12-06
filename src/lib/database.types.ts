@@ -5,7 +5,79 @@ export type Database = {
   
   "public": {
           Tables: {
-            "profiles": {
+            "group_activity": {
+                  Row: {
+                    "actor_id": string | null,"created_at": string,"details": NonNullable<Json>,"group_id": string,"id": number,"kind": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "actor_id"?: string | null,"created_at"?: string,"details"?: NonNullable<Json>,"group_id": string,"id"?: never,"kind": string
+                  }
+                  Update: {
+                    "actor_id"?: string | null,"created_at"?: string,"details"?: NonNullable<Json>,"group_id"?: string,"id"?: never,"kind"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "group_activity_actor_id_fkey"
+      columns: ["actor_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "group_activity_group_id_fkey"
+      columns: ["group_id"]
+isOneToOne: false
+      referencedRelation: "groups"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"group_members": {
+                  Row: {
+                    "group_id": string,"joined_at": string,"left_at": string | null,"role": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "group_id": string,"joined_at"?: string,"left_at"?: string | null,"role"?: string,"user_id": string
+                  }
+                  Update: {
+                    "group_id"?: string,"joined_at"?: string,"left_at"?: string | null,"role"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "group_members_group_id_fkey"
+      columns: ["group_id"]
+isOneToOne: false
+      referencedRelation: "groups"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "group_members_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"groups": {
+                  Row: {
+                    "archived_at": string | null,"created_at": string,"created_by": string | null,"creation_request_id": string | null,"description": string | null,"emoji": string,"id": string,"name": string,"status": string,"theme": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "archived_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"emoji": string,"id"?: string,"name": string,"status"?: string,"theme"?: string,"updated_at"?: string
+                  }
+                  Update: {
+                    "archived_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"emoji"?: string,"id"?: string,"name"?: string,"status"?: string,"theme"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "groups_created_by_fkey"
+      columns: ["created_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"profiles": {
                   Row: {
                     "auth_provider": string,"avatar_emoji": string | null,"avatar_url": string | null,"created_at": string,"email": string | null,"full_name": string | null,"id": string,"onboarding_completed": boolean,"phone_number": string | null,"updated_at": string
                   }
@@ -25,7 +97,33 @@ export type Database = {
             [_ in never]: never
           }
           Functions: {
-            [_ in never]: never
+            "create_group":
+{ Args: { "p_description"?: string,"p_emoji": string,"p_name": string,"p_request_id": string,"p_theme": string }; Returns: string
+                           },
+"delete_group":
+{ Args: { "p_group_id": string }; Returns: undefined
+                           },
+"get_group_activity":
+{ Args: { "p_group_id": string,"p_limit"?: number }; Returns: {
+              "actor_id": string,"actor_name": string,"created_at": string,"details": Json,"id": number,"kind": string,"subject_name": string
+            }[]
+                           },
+"get_group_members":
+{ Args: { "p_group_id": string }; Returns: {
+              "avatar_emoji": string,"avatar_url": string,"full_name": string,"joined_at": string,"role": string,"user_id": string
+            }[]
+                           },
+"leave_group":
+{ Args: { "p_group_id": string }; Returns: undefined
+                           },
+"list_my_groups":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "archived_at": string,"created_at": string,"created_by": string,"description": string,"emoji": string,"id": string,"joined_at": string,"last_activity": Json,"member_count": number,"my_balance_paise": number,"my_role": string,"name": string,"status": string,"theme": string,"updated_at": string
+            }[]
+                           },
+"set_group_archived":
+{ Args: { "p_archived": boolean,"p_group_id": string }; Returns: undefined
+                           }
           }
           Enums: {
             [_ in never]: never

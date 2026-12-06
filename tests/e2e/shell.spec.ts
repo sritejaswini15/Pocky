@@ -30,7 +30,7 @@ test('dashboard shows real profile data and no invented figures', async ({ page,
     await expect(main.getByText(label, { exact: true })).toBeVisible()
   }
   await expect(main).not.toContainText('₹')
-  await expect(main.getByText('No groups yet')).toBeVisible()
+  await expect(main.getByText("You're not in any groups yet")).toBeVisible()
   await expect(main.getByText('Nothing here yet')).toBeVisible()
   await expect(main.getByText('Not tracking yet')).toHaveCount(4)
 })
@@ -61,10 +61,10 @@ test('every section is reachable, navigation is client-side, and the session sur
       await expect(drawer).toBeHidden()
       await expectPage(page, path, heading)
     }
-    // Central + opens the add sheet; nothing there pretends to work.
+    // Central + opens the add sheet; unbuilt actions say so (Create group works, see groups.spec.ts).
     await bottom.getByRole('button', { name: 'Add' }).click()
     const sheet = page.getByRole('dialog', { name: 'Add to Pocky' })
-    await expect(sheet.getByText('Coming soon')).toHaveCount(3)
+    await expect(sheet.getByText('Coming soon')).toHaveCount(2)
     await page.keyboard.press('Escape')
     await expect(sheet).toBeHidden()
   } else {

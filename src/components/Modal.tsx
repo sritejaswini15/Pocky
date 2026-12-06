@@ -53,7 +53,8 @@ export function Modal({
           'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
         ) ?? [],
       )
-    ;(focusables()[0] ?? box)?.focus()
+    // An element marked data-autofocus (e.g. a form's first field) gets focus first.
+    ;(box?.querySelector<HTMLElement>('[data-autofocus]') ?? focusables()[0] ?? box)?.focus()
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {

@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { CREATE_ACTIONS, ComingSoonAction } from '../actions'
+import { CREATE_ACTIONS, CreateActionButton } from '../actions'
 import { NAV } from '../nav'
 import { SectionCard, TINTS } from '../states'
 
@@ -9,7 +9,7 @@ export function QuickActions() {
       <ul className="m-0 grid list-none grid-cols-2 gap-3 p-0 lg:grid-cols-4">
         {CREATE_ACTIONS.map((action) => (
           <li key={action.key}>
-            <ComingSoonAction action={action} layout="tile" />
+            <CreateActionButton action={action} layout="tile" />
           </li>
         ))}
         <li>

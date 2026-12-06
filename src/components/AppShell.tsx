@@ -6,11 +6,12 @@ import { useSource } from '../data/source'
 import { formatPhoneForDisplay } from '../lib/phone'
 import type { Profile } from '../lib/profile'
 import { QuickAddSheet } from './actions'
+import { CreateGroupProvider } from './groups/CreateGroup'
 import { BellIcon, MenuIcon, PlusIcon } from './icons'
 import { Modal } from './Modal'
 import { BOTTOM_NAV_LEFT, BOTTOM_NAV_RIGHT, NAV, SIDEBAR_NAV, type NavItem } from './nav'
 import { Skeleton } from './states'
-import { Avatar, BrandMark, Button, cx } from './ui'
+import { Avatar, Button, cx, Logo } from './ui'
 
 /* ------------------------------------------------------------------------------------------------
  * Authenticated layout.
@@ -43,63 +44,65 @@ export function AppShell() {
   const me = profile.profile
 
   return (
-    <div className="min-h-full lg:grid lg:grid-cols-[272px_minmax(0,1fr)]">
-      <a
-        href="#main-content"
-        className="sr-only z-[70] rounded-xl bg-ink px-4 py-2 font-bold text-bg focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
-      >
-        Skip to content
-      </a>
-
-      {/* Desktop sidebar */}
-      <aside className="sticky top-0 hidden h-dvh border-r border-line bg-side lg:block" aria-label="Sidebar">
-        <SidebarContent profile={me} onQuickAdd={() => setQuickAddOpen(true)} />
-      </aside>
-
-      <div className="min-w-0">
-        {/* Phone top bar */}
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-line bg-side/95 px-3 py-2 backdrop-blur lg:hidden">
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            aria-label="Open menu"
-            aria-haspopup="dialog"
-            className="grid size-11 place-items-center rounded-xl border border-line bg-chip"
-          >
-            <MenuIcon />
-          </button>
-          <Link to={NAV.dashboard.to} aria-label="Pocky dashboard">
-            <BrandMark className="text-[19px]" />
-          </Link>
-          <InboxButton />
-        </header>
-
-        <main
-          id="main-content"
-          ref={mainRef}
-          tabIndex={-1}
-          className="mx-auto w-full max-w-[1120px] px-4 pt-5 pb-32 outline-none sm:px-6 lg:px-8 lg:pt-7 lg:pb-12"
+    <CreateGroupProvider>
+      <div className="min-h-full lg:grid lg:grid-cols-[272px_minmax(0,1fr)]">
+        <a
+          href="#main-content"
+          className="sr-only z-[70] rounded-xl bg-ink px-4 py-2 font-bold text-bg focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
         >
-          <Outlet />
-        </main>
+          Skip to content
+        </a>
+
+        {/* Desktop sidebar */}
+        <aside className="sticky top-0 hidden h-dvh border-r border-line bg-side lg:block" aria-label="Sidebar">
+          <SidebarContent profile={me} onQuickAdd={() => setQuickAddOpen(true)} />
+        </aside>
+
+        <div className="min-w-0">
+          {/* Phone top bar */}
+          <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-line bg-side/95 px-3 py-2 backdrop-blur lg:hidden">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Open menu"
+              aria-haspopup="dialog"
+              className="grid size-11 place-items-center rounded-xl border border-line bg-chip"
+            >
+              <MenuIcon />
+            </button>
+            <Link to={NAV.dashboard.to} aria-label="Pocky dashboard">
+              <Logo height={26} />
+            </Link>
+            <InboxButton />
+          </header>
+
+          <main
+            id="main-content"
+            ref={mainRef}
+            tabIndex={-1}
+            className="mx-auto w-full max-w-[1120px] px-4 pt-5 pb-32 outline-none sm:px-6 lg:px-8 lg:pt-7 lg:pb-12"
+          >
+            <Outlet />
+          </main>
+        </div>
+
+        <BottomNav onQuickAdd={() => setQuickAddOpen(true)} />
+
+        <Modal open={drawerOpen} onClose={() => setDrawerOpen(false)} variant="drawer" title="Menu">
+          <SidebarContent
+            profile={me}
+            inDrawer
+            onNavigate={() => setDrawerOpen(false)}
+            onQuickAdd={() => {
+              setDrawerOpen(false)
+              setQuickAddOpen(true)
+            }}
+          />
+        </Modal>
+
+        <QuickAddSheet open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
       </div>
-
-      <BottomNav onQuickAdd={() => setQuickAddOpen(true)} />
-
-      <Modal open={drawerOpen} onClose={() => setDrawerOpen(false)} variant="drawer" title="Menu">
-        <SidebarContent
-          profile={me}
-          inDrawer
-          onNavigate={() => setDrawerOpen(false)}
-          onQuickAdd={() => {
-            setDrawerOpen(false)
-            setQuickAddOpen(true)
-          }}
-        />
-      </Modal>
-
-      <QuickAddSheet open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
-    </div>
+    </CreateGroupProvider>
   )
 }
 
@@ -121,7 +124,7 @@ function SidebarContent({
     <div className="flex h-full flex-col">
       <div className={cx('flex items-center justify-between gap-2 border-b border-line p-3', inDrawer && 'pr-14')}>
         <Link to={NAV.dashboard.to} aria-label="Pocky dashboard" className="rounded-xl" onClick={onNavigate}>
-          <BrandMark />
+          <Logo />
         </Link>
         {!inDrawer && <InboxButton />}
       </div>
@@ -281,7 +284,7 @@ export function AppShellSkeleton() {
         Loading Pocky…
       </span>
       <div className="sticky top-0 hidden h-dvh border-r border-line bg-side p-3 lg:block">
-        <BrandMark />
+        <Logo />
         <Skeleton className="mt-6 h-11 rounded-xl" />
         <div className="mt-4 grid gap-2">
           {Array.from({ length: 7 }, (_, i) => (
@@ -292,7 +295,7 @@ export function AppShellSkeleton() {
       <div className="min-w-0">
         <div className="flex items-center justify-between border-b border-line bg-side px-3 py-2 lg:hidden">
           <Skeleton className="size-11 rounded-xl" />
-          <BrandMark className="text-[19px]" />
+          <Logo height={26} />
           <Skeleton className="size-11 rounded-xl" />
         </div>
         <div className="mx-auto w-full max-w-[1120px] px-4 pt-5 sm:px-6 lg:px-8 lg:pt-7">

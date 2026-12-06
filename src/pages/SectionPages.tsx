@@ -50,20 +50,6 @@ function ComingSoonSection({
   )
 }
 
-export function GroupsPage() {
-  return (
-    <ComingSoonSection
-      title="Groups"
-      kicker="Spend together"
-      emoji="👯"
-      tint={TINTS.lavender}
-      feature="groups"
-      heading="Groups are on their way"
-      description="Create groups for trips, flats and dinner clubs, invite friends, and see each group's members, activity and your balance."
-    />
-  )
-}
-
 export function ExpensesPage() {
   return (
     <ComingSoonSection

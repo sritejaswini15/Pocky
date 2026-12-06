@@ -1,21 +1,27 @@
-import { AVATAR_EMOJIS, type AvatarEmoji } from '../lib/avatars'
+import { AVATAR_EMOJIS } from '../lib/avatars'
 import { cx } from './ui'
 
 /* Prototype .emo: a wrap of 44px emoji tiles; the chosen one turns candy pink. */
-export function EmojiPicker({
+export function EmojiPicker<E extends string>({
   value,
   onChange,
   disabled,
   labelledBy,
+  options = AVATAR_EMOJIS as unknown as readonly E[],
+  itemLabel = 'Avatar',
 }: {
-  value: AvatarEmoji | null
-  onChange: (emoji: AvatarEmoji) => void
+  value: E | null
+  onChange: (emoji: E) => void
   disabled?: boolean
   labelledBy?: string
+  /** The emoji to choose from (default: avatar emoji). */
+  options?: readonly E[]
+  /** Accessible name prefix for each option: "Avatar 🦊", "Icon 🏖️". */
+  itemLabel?: string
 }) {
   return (
     <div role="radiogroup" aria-labelledby={labelledBy} className="flex flex-wrap gap-1.5">
-      {AVATAR_EMOJIS.map((emoji) => {
+      {options.map((emoji) => {
         const selected = emoji === value
         return (
           <button
@@ -23,7 +29,7 @@ export function EmojiPicker({
             type="button"
             role="radio"
             aria-checked={selected}
-            aria-label={`Avatar ${emoji}`}
+            aria-label={`${itemLabel} ${emoji}`}
             disabled={disabled}
             onClick={() => onChange(emoji)}
             className={cx(

@@ -1,3 +1,4 @@
+import { dashboardGroupsSource } from './groups'
 import { notYet, type Source } from './source'
 
 /* ------------------------------------------------------------------------------------------------
@@ -35,8 +36,8 @@ export type PeriodSpend = { label: string; paise: number }
 export type BudgetProgress = { spentPaise: number; limitPaise: number }
 
 /* ------------------------------------------------------------------------------------------------
- * Sources. Every one is `notYet(...)` because the backing tables arrive in later phases.
- * When a module lands, replace its `notYet` with a `remote(...)` query.
+ * Sources. `notYet(...)` until the backing tables exist; when a module lands, its `notYet` becomes a
+ * `remote(...)` query. Groups are real (Phase 3A); everything financial is still to come.
  * ---------------------------------------------------------------------------------------------- */
 
 export const dashboardSources = {
@@ -46,7 +47,7 @@ export const dashboardSources = {
   youOwe: notYet<number>('group-balances'),
   youAreOwed: notYet<number>('group-balances'),
   pendingApprovals: notYet<number>('approvals'),
-  groups: notYet<GroupSummary[]>('groups'),
+  groups: dashboardGroupsSource,
   recentActivity: notYet<ActivityItem[]>('expenses'),
   spendingByCategory: notYet<CategorySpend[]>('insights'),
   weeklySpending: notYet<PeriodSpend[]>('insights'),

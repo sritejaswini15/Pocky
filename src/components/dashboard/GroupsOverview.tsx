@@ -2,12 +2,15 @@ import { Link } from 'react-router'
 import { dashboardSources, type GroupSummary } from '../../data/dashboard'
 import { useSource, type Source } from '../../data/source'
 import { whenLabel } from '../../lib/greeting'
-import { ChevronRightIcon } from '../icons'
+import { useCreateGroup } from '../groups/CreateGroup'
+import { ChevronRightIcon, PlusIcon } from '../icons'
 import { NAV } from '../nav'
 import { BalancePill, EmptyState, SectionCard, SectionError, Skeleton, UnavailableState } from '../states'
+import { Button } from '../ui'
 
 export function GroupsOverview({ source = dashboardSources.groups, limit = 4 }: { source?: Source<GroupSummary[]>; limit?: number }) {
   const groups = useSource(source)
+  const { openCreateGroup } = useCreateGroup()
   return (
     <SectionCard
       id="groups-overview"
@@ -31,8 +34,17 @@ export function GroupsOverview({ source = dashboardSources.groups, limit = 4 }: 
       {groups.status === 'error' && <SectionError message={groups.message} onRetry={groups.retry} />}
       {groups.status === 'ready' &&
         (groups.data.length === 0 ? (
-          <EmptyState emoji="👯" title="You're not in any groups yet" compact>
-            Create a group or accept an invite to start splitting.
+          <EmptyState
+            emoji="👯"
+            title="You're not in any groups yet"
+            compact
+            action={
+              <Button variant="pink" className="min-h-[38px] px-3 text-sm" onClick={openCreateGroup} aria-haspopup="dialog">
+                <PlusIcon className="size-4" /> Create a group
+              </Button>
+            }
+          >
+            Make one for a trip, your flat or the family to start sharing costs.
           </EmptyState>
         ) : (
           <ul className="m-0 grid list-none p-0">
@@ -45,26 +57,28 @@ export function GroupsOverview({ source = dashboardSources.groups, limit = 4 }: 
   )
 }
 
-/* Prototype .gi group row: tinted emoji, name + time, last activity, balance pill. */
+/* Prototype .gi group row: tinted emoji, name + time, last activity, balance pill. Opens the group. */
 function GroupRow({ group }: { group: GroupSummary }) {
   return (
-    <li className="flex items-start gap-3 border-t border-line py-2.5 first:border-t-0">
-      <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full text-[22px]" style={{ background: group.tint }}>
-        {group.emoji}
-      </span>
-      <span className="grid flex-1 gap-0.5">
-        <span className="flex justify-between gap-1.5">
-          <b className="truncate font-extrabold">{group.name}</b>
-          {group.lastActivity && <small className="text-[13px] whitespace-nowrap text-mute">{whenLabel(group.lastActivity.at)}</small>}
+    <li className="border-t border-line first:border-t-0">
+      <Link to={`${NAV.groups.to}/${group.id}`} className="-mx-2 flex items-start gap-3 rounded-xl px-2 py-2.5 hover:bg-chip/60">
+        <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full text-[22px]" style={{ background: group.tint }}>
+          {group.emoji}
         </span>
-        <span className="truncate text-sm text-mute">
-          {group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}
-          {group.lastActivity ? ` · ${group.lastActivity.text}` : ' · No activity yet'}
+        <span className="grid flex-1 gap-0.5">
+          <span className="flex justify-between gap-1.5">
+            <b className="truncate font-extrabold">{group.name}</b>
+            {group.lastActivity && <small className="text-[13px] whitespace-nowrap text-mute">{whenLabel(group.lastActivity.at)}</small>}
+          </span>
+          <span className="truncate text-sm text-mute">
+            {group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}
+            {group.lastActivity ? ` · ${group.lastActivity.text}` : ' · No activity yet'}
+          </span>
+          <span className="mt-0.5">
+            <BalancePill paise={group.myBalancePaise} />
+          </span>
         </span>
-        <span className="mt-0.5">
-          <BalancePill paise={group.myBalancePaise} />
-        </span>
-      </span>
+      </Link>
     </li>
   )
 }

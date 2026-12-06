@@ -21,6 +21,7 @@ function Probe({ source }: { source: Source<number> }) {
       {r.status === 'error' && <span data-testid="error">{r.message}</span>}
       {r.status === 'unavailable' && <span data-testid="feature">{r.feature}</span>}
       <button onClick={r.retry}>retry</button>
+      <button onClick={r.refresh}>refresh</button>
     </div>
   )
 }
@@ -67,5 +68,32 @@ describe('useSource', () => {
 
     render(withAuth(<Probe source={remote('test.boom', async () => Promise.reject(new Error('internal details')))} />))
     expect(await screen.findByTestId('error')).toHaveTextContent("We couldn't load this right now.")
+  })
+
+  it('refresh() reloads in the background, keeping the current data on screen', async () => {
+    const user = userEvent.setup()
+    let value = 1
+    let release: () => void = () => {}
+    const source = remote('test.refresh', () => new Promise<number>((resolve) => {
+      const v = value
+      release = () => resolve(v)
+      if (v === 1) release()
+    }))
+    render(withAuth(<Probe source={source} />))
+    await waitFor(() => expect(screen.getByTestId('data')).toHaveTextContent('1'))
+
+    value = 2
+    await user.click(screen.getByRole('button', { name: 'refresh' }))
+    expect(screen.getByTestId('status')).toHaveTextContent('ready')
+    expect(screen.getByTestId('data')).toHaveTextContent('1')
+    release()
+    await waitFor(() => expect(screen.getByTestId('data')).toHaveTextContent('2'))
+
+    // retry() still shows the loading state.
+    value = 3
+    await user.click(screen.getByRole('button', { name: 'retry' }))
+    expect(screen.getByTestId('status')).toHaveTextContent('loading')
+    release()
+    await waitFor(() => expect(screen.getByTestId('data')).toHaveTextContent('3'))
   })
 })

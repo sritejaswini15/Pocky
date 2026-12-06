@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { makeGroupRow } from '../../tests/support/fake-groups'
 import { createFakeSupabase, makeProfile, makeSession } from '../../tests/support/fake-supabase'
 import { renderApp, stubAuthSettings } from '../../tests/support/render-app'
 import { formatLongDate } from '../lib/greeting'
@@ -14,7 +15,7 @@ function renderDashboard() {
   return fake
 }
 
-describe('DashboardPage (no financial modules yet)', () => {
+describe('DashboardPage (no financial modules yet; groups are real)', () => {
   beforeEach(() => {
     stubAuthSettings()
   })
@@ -50,8 +51,8 @@ describe('DashboardPage (no financial modules yet)', () => {
   it('groups, activity and spending sections explain what will appear and when', async () => {
     renderDashboard()
     const groups = await screen.findByRole('region', { name: 'Your groups' })
-    expect(within(groups).getByText('No groups yet')).toBeInTheDocument()
-    expect(within(groups).getByText(/arrives with groups/i)).toBeInTheDocument()
+    expect(await within(groups).findByText("You're not in any groups yet")).toBeInTheDocument()
+    expect(within(groups).getByRole('button', { name: /create a group/i })).toBeInTheDocument()
 
     const activity = screen.getByRole('region', { name: 'Recent activity' })
     expect(within(activity).getByText('Nothing here yet')).toBeInTheDocument()
@@ -71,6 +72,28 @@ describe('DashboardPage (no financial modules yet)', () => {
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/app/groups'))
   })
 
+  it('lists the user’s active groups, newest activity first, linking to each group', async () => {
+    const user = userEvent.setup()
+    const fake = createFakeSupabase({
+      session: makeSession(),
+      profile: makeProfile({ full_name: 'Ananya Rao', avatar_emoji: '🦋', onboarding_completed: true }),
+    })
+    const goa = fake.groups.seed(makeGroupRow({ name: 'Goa Trip', created_at: '2026-12-03T10:00:00Z' }))
+    fake.groups.seed(makeGroupRow({ name: 'Roommates', emoji: '🏠', theme: 'mint', created_at: '2026-12-01T10:00:00Z' }))
+    fake.groups.seed(makeGroupRow({ name: 'Old Trip', status: 'archived', archived_at: '2026-12-02T10:00:00Z' }))
+    renderApp('/app', fake)
+    const groups = await screen.findByRole('region', { name: 'Your groups' })
+    const rows = await within(groups).findAllByRole('listitem')
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining('Goa Trip'),
+      expect.stringContaining('Roommates'),
+    ])
+    expect(rows[0]).toHaveTextContent('1 member · You created the group')
+    expect(rows[0]).toHaveTextContent('All settled')
+    await user.click(within(rows[0]!).getByRole('link'))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/app/groups/${goa.id}`))
+  })
+
   it('quick actions: unbuilt ones say so, View settlements navigates', async () => {
     const user = userEvent.setup()
     renderDashboard()
@@ -79,8 +102,15 @@ describe('DashboardPage (no financial modules yet)', () => {
     expect(add).toHaveAttribute('aria-disabled', 'true')
     await user.click(add)
     expect(await screen.findByText('Add expense arrives with expense tracking in an upcoming update.')).toBeInTheDocument()
-    expect(within(actions).getByRole('button', { name: /create group/i })).toHaveAttribute('aria-disabled', 'true')
     expect(within(actions).getByRole('button', { name: /scan bill/i })).toHaveAttribute('aria-disabled', 'true')
+
+    // Groups exist now: "Create group" opens the real form.
+    const create = within(actions).getByRole('button', { name: /create group/i })
+    expect(create).not.toHaveAttribute('aria-disabled')
+    await user.click(create)
+    const dialog = await screen.findByRole('dialog', { name: 'Create a group' })
+    expect(within(dialog).getByLabelText('Group name')).toHaveFocus()
+    await user.keyboard('{Escape}')
 
     await user.click(within(actions).getByRole('link', { name: /view settlements/i }))
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/app/settlements'))
