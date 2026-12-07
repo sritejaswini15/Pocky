@@ -111,6 +111,7 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
     },
   })
   const rpc = vi.fn(groups.rpc)
+  const functions = { invoke: vi.fn(groups.invoke) }
   const realtime = createFakeRealtime()
 
   const from = vi.fn((table: string) => {
@@ -134,10 +135,11 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
   })
 
   return {
-    client: { auth, from, rpc, channel: realtime.channel, removeChannel: realtime.removeChannel } as unknown as PockyClient,
+    client: { auth, from, rpc, functions, channel: realtime.channel, removeChannel: realtime.removeChannel } as unknown as PockyClient,
     auth,
     from,
     rpc,
+    functions,
     /** In-memory groups backend (see fake-groups.ts). */
     groups,
     /** Live channels (see fake-realtime.ts). */

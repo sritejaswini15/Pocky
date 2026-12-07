@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { handleCreateExpense, type SaveExpenseArgs } from '../../supabase/functions/_shared/create-expense.ts'
 import {
-  allocateDutch,
-  allocateSplit,
   createGroupExpense,
   describeExpenseError,
   draftForMembers,
@@ -13,7 +12,9 @@ import {
   newItemDraft,
   setItemQuantity,
   setItemSplit,
-  toCreateExpenseInput,
+  formatShare,
+  toCreateExpenseRequest,
+  type DraftEvaluation,
   type ExpenseDraft,
   type ExpenseMember,
   type ItemDraft,
@@ -54,13 +55,14 @@ function item(overrides: Partial<ItemDraft>): ItemDraft {
 }
 
 const evaluate = (d: ExpenseDraft, members = MEMBERS) => evaluateDraft(d, members, { today: TODAY })
-const shareOf = (shares: { memberId: string; sharePaise: number }[]) => Object.fromEntries(shares.map((s) => [s.memberId, s.sharePaise]))
+/** Each person's amount in the preview (null: no amounts shown). */
+const shareOf = (result: DraftEvaluation) => (result.people ? Object.fromEntries(result.people.map((p) => [p.memberId, p.amountPaise])) : null)
 
 /** The spec's example: Pasta 1 (A, B), Pasta 2 (A, C), Coke (A). */
 const DINNER = (): ExpenseDraft =>
   draft({
     title: 'Dinner at Thalassa',
-    amount: '',
+    amount: '900',
     splitType: 'DUTCH',
     items: [
       item({ key: 'p1', name: 'Pasta 1', price: '400', consumers: ['a', 'b'] }),
@@ -85,80 +87,13 @@ describe('who can be in an expense', () => {
   })
 })
 
-describe('SPLIT: equal shares (same rule as create_group_expense)', () => {
-  it('divides exactly when it can', () => {
-    expect(allocateSplit(300_000, ['a', 'b', 'c'])).toEqual([
-      { memberId: 'a', sharePaise: 100_000 },
-      { memberId: 'b', sharePaise: 100_000 },
-      { memberId: 'c', sharePaise: 100_000 },
-    ])
-  })
-
-  it('gives leftover paise one each to the first people in the split, so the shares always add up', () => {
-    expect(shareOf(allocateSplit(10_000, ['b', 'c', 'a']))).toEqual({ b: 3334, c: 3333, a: 3333 })
-    expect(allocateSplit(10_001, ['a', 'b', 'c']).map((s) => s.sharePaise)).toEqual([3334, 3334, 3333])
-    expect(allocateSplit(1, ['a']).map((s) => s.sharePaise)).toEqual([1])
-    for (const total of [1, 7, 99, 100, 101, 999_999, 10_000_000_000]) {
-      for (const n of [1, 2, 3, 7, 13]) {
-        if (total < n) continue
-        const shares = allocateSplit(total, Array.from({ length: n }, (_, i) => `m${i}`)).map((s) => s.sharePaise)
-        expect(shares.reduce((x, y) => x + y, 0)).toBe(total)
-        expect(Math.max(...shares) - Math.min(...shares)).toBeLessThanOrEqual(1)
-      }
-    }
-  })
-})
-
-describe('DUTCH: item by item (same rule as create_group_expense)', () => {
-  it('shares each item between only the people who had it', () => {
-    const { shares, items } = allocateDutch(
-      [
-        { unitPricePaise: 40_000, quantity: 1, split: 'equal', consumers: [{ memberId: 'a', units: null }, { memberId: 'b', units: null }] },
-        { unitPricePaise: 40_000, quantity: 1, split: 'equal', consumers: [{ memberId: 'a', units: null }, { memberId: 'c', units: null }] },
-        { unitPricePaise: 10_000, quantity: 1, split: 'equal', consumers: [{ memberId: 'a', units: null }] },
-      ],
-      ['a', 'b', 'c'],
-    )
-    expect(shareOf(shares)).toEqual({ a: 50_000, b: 20_000, c: 20_000 })
-    expect(Object.fromEntries(items[0]!)).toEqual({ a: 20_000, b: 20_000 })
-  })
-
-  it('by quantity, each person pays for the units they had; a quantity shared equally splits its whole amount', () => {
-    const { shares } = allocateDutch(
-      [
-        { unitPricePaise: 15_000, quantity: 3, split: 'units', consumers: [{ memberId: 'a', units: 2 }, { memberId: 'b', units: 1 }] },
-        { unitPricePaise: 30_000, quantity: 2, split: 'equal', consumers: ['a', 'b', 'c', 'd'].map((memberId) => ({ memberId, units: null })) },
-      ],
-      ['a', 'b', 'c', 'd'],
-    )
-    expect(shareOf(shares)).toEqual({ a: 45_000, b: 30_000, c: 15_000, d: 15_000 })
-  })
-
-  it('spreads leftover paise across items: whoever has had the fewest extra paise so far gets the next', () => {
-    const chai = { unitPricePaise: 100, quantity: 1, split: 'equal' as const, consumers: ['a', 'b', 'c'].map((memberId) => ({ memberId, units: null })) }
-    const { shares, items } = allocateDutch([chai, chai, chai], ['a', 'b', 'c'])
-    expect(shareOf(shares)).toEqual({ a: 100, b: 100, c: 100 })
-    expect(items.map((m) => Object.fromEntries(m))).toEqual([
-      { a: 34, b: 33, c: 33 },
-      { b: 34, a: 33, c: 33 },
-      { c: 34, a: 33, b: 33 },
-    ])
-  })
-
-  it('ignores anyone on an item who is not in the split', () => {
-    const { shares } = allocateDutch([{ unitPricePaise: 900, quantity: 1, split: 'equal', consumers: [{ memberId: 'a', units: null }, { memberId: 'x', units: null }] }], ['a'])
-    expect(shares).toEqual([{ memberId: 'a', sharePaise: 900 }])
-  })
-})
-
 describe('evaluateDraft: the form', () => {
   it('accepts a complete equal split and shows every share', () => {
     const result = evaluate(draft())
     expect(result.ok).toBe(true)
     expect(result.issues).toEqual([])
-    expect(result.totalPaise).toBe(10_000)
-    expect(result.allocatedPaise).toBe(10_000)
-    expect(shareOf(result.shares)).toEqual({ a: 3334, b: 3333, c: 3333 })
+    expect(result.summary).toEqual({ totalPaise: 10_000, itemsTotalPaise: null, allocatedPaise: 10_000, remainingPaise: 0 })
+    expect(shareOf(result)).toEqual({ a: 3334, b: 3333, c: 3333 })
   })
 
   it('keeps the split in the group order, however people were picked', () => {
@@ -168,7 +103,7 @@ describe('evaluateDraft: the form', () => {
   it('lets the payer stay out of the split and an invited person pay or take part', () => {
     const result = evaluate(draft({ paidBy: 'e', participants: ['b', 'e'] }))
     expect(result.ok).toBe(true)
-    expect(shareOf(result.shares)).toEqual({ b: 5000, e: 5000 })
+    expect(shareOf(result)).toEqual({ b: 5000, e: 5000 })
   })
 
   it('requires a title, a positive amount in paise, a date that is not in the future, a payer and someone to split with', () => {
@@ -195,17 +130,43 @@ describe('evaluateDraft: the form', () => {
     const result = evaluate(draft({ title: '', amount: '', paidBy: null, participants: [] }))
     expect(result.ok).toBe(false)
     expect(result.issues).toEqual(['Give the expense a title.', 'Enter the total amount.', 'Choose who paid.', 'Pick at least one person to split with.'])
-    expect(result.shares).toEqual([])
+    expect(result.people).toBeNull()
   })
 
-  it('works out a Dutch expense item by item, with its total from the items', () => {
+  it('works out a Dutch expense item by item, with what each person had', () => {
     const result = evaluate(DINNER())
     expect(result.ok).toBe(true)
-    expect(result.totalPaise).toBe(90_000)
-    expect(result.allocatedPaise).toBe(90_000)
-    expect(shareOf(result.shares)).toEqual({ a: 50_000, b: 20_000, c: 20_000 })
+    expect(result.summary).toEqual({ totalPaise: 90_000, itemsTotalPaise: 90_000, allocatedPaise: 90_000, remainingPaise: 0 })
+    expect(shareOf(result)).toEqual({ a: 50_000, b: 20_000, c: 20_000 })
+    expect(result.people![0]!.items).toEqual([
+      { key: 'p1', name: 'Pasta 1', units: null, amountPaise: 20_000 },
+      { key: 'p2', name: 'Pasta 2', units: null, amountPaise: 20_000 },
+      { key: 'coke', name: 'Coke', units: null, amountPaise: 10_000 },
+    ])
     expect(result.items.p1).toMatchObject({ amountPaise: 40_000, quantity: 1 })
     expect(Object.fromEntries(result.items.p2!.shares)).toEqual({ a: 20_000, c: 20_000 })
+  })
+
+  it("needs the Dutch total too, and shows how far the items are from it, without adjusting anything", () => {
+    expect(evaluate({ ...DINNER(), amount: '' }).errors.amount).toBe('Enter the total amount.')
+    const short = evaluate({ ...DINNER(), amount: '1000' })
+    expect(short.ok).toBe(false)
+    expect(short.errors.items).toBe('The items come to ₹900: ₹100 less than the ₹1,000 total.')
+    expect(short.summary).toEqual({ totalPaise: 100_000, itemsTotalPaise: 90_000, allocatedPaise: 90_000, remainingPaise: 10_000 })
+    expect(short.people).toBeNull()
+    expect(short.items.p1!.shares.size).toBe(0)
+    const over = evaluate({ ...DINNER(), amount: '850.50' })
+    expect(over.errors.items).toBe('The items come to ₹900: ₹49.50 more than the ₹850.50 total.')
+    expect(over.summary.remainingPaise).toBe(-4950)
+  })
+
+  it('shows no amounts at all while anything about the money is invalid', () => {
+    const d = DINNER()
+    const result = evaluate({ ...d, items: [...d.items, item({ key: 'tip', name: 'Tip', price: '', consumers: ['a'] })] })
+    expect(result.people).toBeNull()
+    expect(Object.values(result.items).every((i) => i.shares.size === 0)).toBe(true)
+    // What can be totalled still is.
+    expect(result.summary.itemsTotalPaise).toBe(90_000)
   })
 
   it('checks every item: a name, a price, a quantity and who had it', () => {
@@ -228,18 +189,19 @@ describe('evaluateDraft: the form', () => {
     expect(result.issues).toContain('Item 1: Name this item.')
     expect(result.issues).toContain('“Fries”: Quantity is 1 to 999.')
     // Only items with a valid price and quantity count towards the total so far.
-    expect(result.totalPaise).toBe(2002)
+    expect(result.summary.itemsTotalPaise).toBe(2002)
   })
 
   it('by quantity, the units given out must match the quantity', () => {
     const beer = (units: Record<string, number>) =>
-      evaluate(draft({ splitType: 'DUTCH', participants: ['a', 'b'], items: [item({ key: 'beer', name: 'Beer', price: '150', quantity: '3', split: 'units', units })] }))
+      evaluate(draft({ amount: '450', splitType: 'DUTCH', participants: ['a', 'b'], items: [item({ key: 'beer', name: 'Beer', price: '150', quantity: '3', split: 'units', units })] }))
     expect(beer({ a: 1 }).errors.item.beer?.consumers).toBe('2 of 3 still to assign.')
     expect(beer({ a: 3, b: 1 }).errors.item.beer?.consumers).toBe("That's 4 of 3. Take 1 away.")
     expect(beer({}).errors.item.beer?.consumers).toBe('Say who had how many.')
     const done = beer({ a: 2, b: 1 })
     expect(done.ok).toBe(true)
-    expect(shareOf(done.shares)).toEqual({ a: 30_000, b: 15_000 })
+    expect(shareOf(done)).toEqual({ a: 30_000, b: 15_000 })
+    expect(done.people![0]!.items).toEqual([{ key: 'beer', name: 'Beer', units: 2, amountPaise: 30_000 }])
     expect(done.items.beer?.unitsAssigned).toBe(3)
     // Units of people no longer in the split don't count.
     expect(evaluate(draft({ splitType: 'DUTCH', participants: ['a'], items: [item({ key: 'beer', name: 'Beer', price: '150', quantity: '3', split: 'units', units: { a: 2, b: 1 } })] })).errors.item.beer?.consumers).toBe(
@@ -249,32 +211,40 @@ describe('evaluateDraft: the form', () => {
 
   it('needs at least one item, and everyone in a Dutch split to have had something', () => {
     expect(evaluate(draft({ splitType: 'DUTCH', items: [] })).errors.items).toBe('Add at least one item.')
-    const result = evaluate(draft({ splitType: 'DUTCH', participants: ['a', 'b', 'c'], items: [item({ name: 'Dosa', price: '90', consumers: ['a'] })] }))
+    const result = evaluate(draft({ amount: '90', splitType: 'DUTCH', participants: ['a', 'b', 'c'], items: [item({ name: 'Dosa', price: '90', consumers: ['a'] })] }))
     expect(result.errors.participants).toBe("Bilal and Chitra aren't on any item. Add them to one, or take them out of the split.")
-    expect(evaluate(draft({ splitType: 'DUTCH', participants: ['a', 'b'], items: [item({ name: 'Dosa', price: '90', consumers: ['a'] })] })).errors.participants).toBe(
+    expect(evaluate(draft({ amount: '90', splitType: 'DUTCH', participants: ['a', 'b'], items: [item({ name: 'Dosa', price: '90', consumers: ['a'] })] })).errors.participants).toBe(
       "Bilal isn't on any item. Add them to one, or take them out of the split.",
     )
   })
 
-  it('refuses items that add up to more than ₹10 crore', () => {
-    const result = evaluate(draft({ splitType: 'DUTCH', participants: ['a'], items: [item({ name: 'Yacht', price: '20000000', quantity: '6', consumers: ['a'] })] }))
-    expect(result.errors.items).toBe('The items come to more than ₹10,00,00,000.')
+  it('refuses an item that comes to more than ₹10 crore', () => {
+    const result = evaluate(draft({ splitType: 'DUTCH', participants: ['a'], items: [item({ key: 'yacht', name: 'Yacht', price: '20000000', quantity: '6', consumers: ['a'] })] }))
+    expect(result.errors.item.yacht?.price).toBe('This item comes to more than ₹10,00,00,000.')
+  })
+
+  it('shows percentages for display only, to a tenth of a percent', () => {
+    expect(formatShare(3334, 10_000)).toBe('33.3%')
+    expect(formatShare(10_000, 10_000)).toBe('100.0%')
+    expect(formatShare(1, 3)).toBe('33.3%')
+    expect(formatShare(5, 1000)).toBe('0.5%')
   })
 })
 
-describe('what is sent to create_group_expense', () => {
-  it('a Split: tidied title, total in paise, participants in group order, no items, no empty note', () => {
+describe('what is sent to the create-group-expense function', () => {
+  it('a Split: tidied title, the amount in paise, participants in group order, no items, no empty note, no shares', () => {
     const d = draft({ title: '  Cab   to the airport ', participants: ['c', 'a', 'b'], note: '  \n ' })
-    expect(toCreateExpenseInput('g1', d, evaluate(d))).toEqual({
+    expect(toCreateExpenseRequest('g1', 'req-1', d, evaluate(d))).toEqual({
       groupId: 'g1',
+      requestId: 'req-1',
       title: 'Cab to the airport',
-      totalPaise: 10_000,
+      note: null,
       category: 'food',
       date: TODAY,
       paidBy: 'a',
-      splitType: 'SPLIT',
+      method: 'SPLIT',
+      totalPaise: 10_000,
       participants: ['a', 'b', 'c'],
-      note: null,
       items: null,
     })
   })
@@ -282,56 +252,103 @@ describe('what is sent to create_group_expense', () => {
   it('a Dutch expense: each item with its price in paise and who had it, in split order', () => {
     const d: ExpenseDraft = {
       ...DINNER(),
+      amount: '850',
       note: 'Paid by card ',
+      participants: ['a', 'b'],
       items: [
-        item({ name: ' Pasta ', price: '400', consumers: ['b', 'a'] }),
-        item({ name: 'Beer', price: '150', quantity: '3', split: 'units', units: { b: 1, a: 2, c: 0 } }),
+        item({ key: 'k1', name: ' Pasta ', price: '400', consumers: ['b', 'a'] }),
+        item({ key: 'k2', name: 'Beer', price: '150', quantity: '3', split: 'units', units: { b: 1, a: 2, c: 0 } }),
       ],
     }
-    const input = toCreateExpenseInput('g1', d, evaluate({ ...d, participants: ['a', 'b'] }))
-    expect(input.totalPaise).toBe(85_000)
-    expect(input.note).toBe('Paid by card')
-    expect(input.items).toEqual([
-      { name: 'Pasta', unit_price_paise: 40_000, quantity: 1, split: 'equal', consumers: [{ member_id: 'a', units: null }, { member_id: 'b', units: null }] },
-      { name: 'Beer', unit_price_paise: 15_000, quantity: 3, split: 'units', consumers: [{ member_id: 'a', units: 2 }, { member_id: 'b', units: 1 }] },
+    const request = toCreateExpenseRequest('g1', 'req-1', d, evaluate(d))
+    expect(request.totalPaise).toBe(85_000)
+    expect(request.note).toBe('Paid by card')
+    expect(request.items).toEqual([
+      { id: 'k1', name: 'Pasta', unitPricePaise: 40_000, quantity: 1, sharing: 'equal', consumers: [{ participantId: 'a', units: null }, { participantId: 'b', units: null }] },
+      { id: 'k2', name: 'Beer', unitPricePaise: 15_000, quantity: 3, sharing: 'units', consumers: [{ participantId: 'a', units: 2 }, { participantId: 'b', units: 1 }] },
     ])
+    expect(JSON.stringify(request)).not.toMatch(/share/i)
   })
 
   it('refuses a draft that is not ready', () => {
     const d = draft({ title: '' })
-    expect(() => toCreateExpenseInput('g1', d, evaluate(d))).toThrow()
+    expect(() => toCreateExpenseRequest('g1', 'r', d, evaluate(d))).toThrow()
   })
 
-  it('calls the RPC with a request id, leaving out what a Split does not have', async () => {
-    const rpc = vi.fn().mockResolvedValue({ data: 'expense-1', error: null })
-    const client = { rpc } as unknown as PockyClient
-    const d = draft()
-    await expect(createGroupExpense(client, toCreateExpenseInput('g1', d, evaluate(d)), 'req-1')).resolves.toBe('expense-1')
-    expect(rpc).toHaveBeenCalledWith('create_group_expense', {
-      p_group_id: 'g1',
-      p_request_id: 'req-1',
-      p_title: 'Cab to the airport',
-      p_total_paise: 10_000,
-      p_category: 'food',
-      p_expense_date: TODAY,
-      p_paid_by: 'a',
-      p_split_type: 'SPLIT',
-      p_participants: ['a', 'b', 'c'],
-    })
+  it('the server saves exactly what the preview shows', async () => {
+    const GROUP = '10000000-0000-4000-8000-000000000001'
+    const uuid = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const members = [person(uuid(3), 'Chitra'), person(uuid(1), 'Asha'), person(uuid(2), 'Bilal')]
+    const [c, a, b] = members.map((m) => m.memberId) as [string, string, string]
+    const drafts: ExpenseDraft[] = [
+      draft({ amount: '1000.01', paidBy: a, participants: [a, b, c] }),
+      draft({
+        amount: '1230.10',
+        paidBy: b,
+        participants: [c, a, b],
+        splitType: 'DUTCH',
+        items: [
+          item({ name: 'Chai', price: '10.01', quantity: '3', consumers: [a, b, c] }),
+          item({ name: 'Samosa', price: '0.07', quantity: '1', consumers: [b, c] }),
+          item({ name: 'Beer', price: '150', quantity: '8', split: 'units', units: { [a]: 3, [b]: 4, [c]: 1 } }),
+        ],
+      }),
+    ]
+    for (const d of drafts) {
+      const preview = evaluate(d, members)
+      expect(preview.ok).toBe(true)
+      const saved: SaveExpenseArgs[] = []
+      const result = await handleCreateExpense(toCreateExpenseRequest(GROUP, uuid(99), d, preview), {
+        authenticate: async () => 'user-1',
+        loadGroup: async () => ({ status: 'active', members: members.map((m, i) => ({ id: m.memberId, userId: i === 1 ? 'user-1' : null, status: 'active' })) }),
+        save: async (args) => (saved.push(args), { ok: true, id: 'e1' }),
+      })
+      expect(result.status).toBe(200)
+      expect(saved[0]!.p_participants).toEqual(preview.people!.map((p) => ({ member_id: p.memberId, share_paise: p.amountPaise })))
+      if (d.splitType === 'DUTCH') {
+        expect(saved[0]!.p_items!.map((i) => i.consumers.map((x) => x.share_paise))).toEqual(
+          d.items.map((i) => [...preview.items[i.key]!.shares.values()]),
+        )
+      }
+    }
   })
 
-  it('turns database errors into messages people understand', async () => {
-    const rpc = vi.fn().mockResolvedValue({ data: null, error: { code: 'PKY14', message: 'not in group' } })
+  it('calls the function with the request', async () => {
+    const invoke = vi.fn().mockResolvedValue({ data: { id: 'expense-1' }, error: null })
+    const client = { functions: { invoke } } as unknown as PockyClient
     const d = draft()
-    await expect(createGroupExpense({ rpc } as unknown as PockyClient, toCreateExpenseInput('g1', d, evaluate(d)), 'r')).rejects.toMatchObject({
+    const request = toCreateExpenseRequest('g1', 'req-1', d, evaluate(d))
+    await expect(createGroupExpense(client, request)).resolves.toBe('expense-1')
+    expect(invoke).toHaveBeenCalledWith('create-group-expense', { body: request })
+  })
+
+  it("turns the function's errors into messages people understand", async () => {
+    const d = draft()
+    const request = toCreateExpenseRequest('g1', 'r', d, evaluate(d))
+    const httpError = (status: number, error: object) =>
+      Object.assign(new Error('Edge Function returned a non-2xx status code'), {
+        name: 'FunctionsHttpError',
+        context: new Response(JSON.stringify({ error }), { status }),
+      })
+    const failing = (error: unknown) => ({ functions: { invoke: vi.fn().mockResolvedValue({ data: null, error }) } }) as unknown as PockyClient
+    await expect(createGroupExpense(failing(httpError(422, { code: 'PKY14', message: 'not in group' })), request)).rejects.toMatchObject({
       code: 'PKY14',
       message: expect.stringMatching(/isn't in the group any more/),
+    })
+    await expect(createGroupExpense(failing(httpError(401, { code: 'unauthenticated', message: 'Sign in' })), request)).rejects.toMatchObject({
+      message: 'Your session has ended. Please sign in again.',
+    })
+    await expect(createGroupExpense(failing(Object.assign(new Error('Failed to send'), { name: 'FunctionsFetchError' })), request)).rejects.toMatchObject({
+      code: 'network',
+      message: expect.stringMatching(/couldn't reach Pocky/),
+    })
+    await expect(createGroupExpense(failing(httpError(500, { code: 'internal', message: 'boom' })), request)).rejects.toMatchObject({
+      message: "We couldn't save the expense. Please try again.",
     })
     expect(describeExpenseError({ code: 'PKY03' }).message).toMatch(/archived/)
     expect(describeExpenseError({ code: 'PKY15' }).message).toMatch(/don't add up/)
     expect(describeExpenseError({ code: '42501' }).message).toMatch(/no longer be a member/)
     expect(describeExpenseError({ code: '22023' }).message).toMatch(/weren't accepted/)
-    expect(describeExpenseError({ code: 'PGRST301', message: 'JWT expired' }).message).toBe('Your session has ended. Please sign in again.')
     expect(describeExpenseError(null).message).toBe("We couldn't save the expense. Please try again.")
   })
 })

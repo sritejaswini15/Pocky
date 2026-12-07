@@ -259,9 +259,6 @@ isOneToOne: false
 "create_group":
 { Args: { "p_description"?: string,"p_emoji": string,"p_name": string,"p_request_id": string,"p_theme": string }; Returns: string
                            },
-"create_group_expense":
-{ Args: { "p_category": string,"p_description"?: string,"p_expense_date": string,"p_group_id": string,"p_items"?: Json,"p_paid_by": string,"p_participants": (string)[],"p_request_id": string,"p_split_type": string,"p_title": string,"p_total_paise": number }; Returns: string
-                           },
 "create_group_invite_link":
 { Args: { "p_group_id": string,"p_reset"?: boolean }; Returns: {
               "expires_at": string,"token": string
@@ -311,6 +308,9 @@ isOneToOne: false
 { Args: { "p_member_id": string }; Returns: {
               "invite_expires_at": string,"invite_token": string
             }[]
+                           },
+"save_group_expense":
+{ Args: { "p_category": string,"p_description": string,"p_expense_date": string,"p_group_id": string,"p_items"?: Json,"p_paid_by": string,"p_participants": Json,"p_request_id": string,"p_split_type": string,"p_title": string,"p_total_paise": number,"p_user_id": string }; Returns: string
                            },
 "set_group_archived":
 { Args: { "p_archived": boolean,"p_group_id": string }; Returns: undefined

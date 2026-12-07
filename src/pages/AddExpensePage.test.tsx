@@ -27,7 +27,9 @@ function spoken(el: Element): string {
   return copy.textContent ?? ''
 }
 const breakdown = () => screen.getByRole('region', { name: 'Breakdown' })
-const shares = () => within(within(breakdown()).getByRole('list', { name: "Each person's share" })).getAllByRole('listitem')
+/** Each person's row in the breakdown: name, percentage and amount (their items are listed below it). */
+const shares = () =>
+  Array.from(within(breakdown()).getByRole('list', { name: "Each person's share" }).children).map((li) => li.firstElementChild!)
 const splitBetween = () => screen.getByRole('group', { name: /Split between/ })
 
 function seedGoa(fake: ReturnType<typeof signedIn>, members = [ME, RAHUL, PRIYA, DEV]) {
@@ -63,25 +65,35 @@ describe('AddExpensePage', () => {
     await user.type(screen.getByLabelText('Total amount'), '100')
     await user.click(screen.getByRole('radio', { name: 'Travel' }))
 
-    // The live breakdown: ₹100 between three, the leftover paisa to the first.
+    // The live breakdown: ₹100 between three, the leftover paisa to the lowest member id (yours here).
     expect(within(breakdown()).getByTestId('expense-total')).toHaveTextContent('₹100')
-    expect(shares().map(spoken)).toEqual(['You · paid₹33.34', 'Rahul₹33.33', 'Priya₹33.33'])
+    expect(within(breakdown()).getByTestId('allocated')).toHaveTextContent('₹100')
+    expect(shares().map(spoken)).toEqual(['You · paid33.3%₹33.34', 'Rahul33.3%₹33.33', 'Priya33.3%₹33.33'])
     expect(within(breakdown()).getByText('Shares add up to ₹100')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Save expense' }))
     await waitFor(() => expect(location()).toBe(`/app/groups/${g.id}`))
     expect(await screen.findByText('🛺 Cab to the airport added to Goa Trip')).toBeInTheDocument()
     expect(fake.groups.expenses).toHaveLength(1)
+    // Saved through the create-group-expense function, which worked the shares out itself.
+    expect(fake.functions.invoke).toHaveBeenCalledWith('create-group-expense', { body: expect.not.objectContaining({ shares: expect.anything() }) })
     expect(fake.groups.expenses[0]!.args).toEqual({
+      p_user_id: TEST_USER_ID,
       p_group_id: g.id,
       p_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
       p_title: 'Cab to the airport',
+      p_description: null,
       p_total_paise: 10_000,
       p_category: 'travel',
       p_expense_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       p_paid_by: ME.member_id,
       p_split_type: 'SPLIT',
-      p_participants: [ME.member_id, RAHUL.member_id, PRIYA.member_id],
+      p_participants: [
+        { member_id: ME.member_id, share_paise: 3334 },
+        { member_id: RAHUL.member_id, share_paise: 3333 },
+        { member_id: PRIYA.member_id, share_paise: 3333 },
+      ],
+      p_items: null,
     })
 
     // The group shows the new spending and the expense card.
@@ -110,7 +122,7 @@ describe('AddExpensePage', () => {
     expect(within(splitBetween()).getByRole('button', { name: 'Rahul' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('group', { name: /Split between \(2 of 3\)/ })).toBeInTheDocument()
     await user.type(screen.getByLabelText(/^Note/), 'Weekly shop')
-    expect(shares().map(spoken)).toEqual(['You₹625.25', 'Priya₹625.25'])
+    expect(shares().map(spoken)).toEqual(['You50.0%₹625.25', 'Priya50.0%₹625.25'])
     expect(within(breakdown()).getByText(/Paid by/)).toHaveTextContent('Paid by Rahul')
 
     await user.click(screen.getByRole('button', { name: 'Save expense' }))
@@ -118,7 +130,10 @@ describe('AddExpensePage', () => {
     expect(fake.groups.expenses[0]!.args).toMatchObject({
       p_total_paise: 125_050,
       p_paid_by: RAHUL.member_id,
-      p_participants: [ME.member_id, PRIYA.member_id],
+      p_participants: [
+        { member_id: ME.member_id, share_paise: 62_525 },
+        { member_id: PRIYA.member_id, share_paise: 62_525 },
+      ],
       p_description: 'Weekly shop',
     })
     const money = await screen.findByRole('region', { name: 'Your money here' })
@@ -145,6 +160,7 @@ describe('AddExpensePage', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Paid by')).toHaveValue(ME.member_id))
     await user.type(screen.getByLabelText('What was it for?'), 'Dinner at Thalassa')
+    await user.type(screen.getByLabelText('Total amount'), '850')
     await user.click(screen.getByRole('tab', { name: /Dutch/ }))
     expect(screen.getByRole('tab', { name: /Dutch/ })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tabpanel')).toHaveAccessibleName(/Dutch/)
@@ -156,7 +172,11 @@ describe('AddExpensePage', () => {
     const pastaWho = () => within(pasta()).getByRole('group', { name: 'Who had it?' })
     await user.click(within(pastaWho()).getByRole('button', { name: 'You' }))
     await user.click(within(pastaWho()).getByRole('button', { name: 'Rahul' }))
-    expect(within(pastaWho()).getByRole('button', { name: /^You/ })).toHaveTextContent('₹200')
+    // ₹400 of ₹850 so far: no amounts until the items add up.
+    expect(within(breakdown()).getByTestId('remaining')).toHaveTextContent('₹450')
+    expect(within(breakdown()).getByTestId('split-status')).toHaveTextContent('Items are ₹450 short of the total')
+    expect(shares().map(spoken)).toEqual(['You · paid—', 'Rahul—', 'Priya—'])
+    expect(within(pastaWho()).getByRole('button', { name: /^You/ })).not.toHaveTextContent('₹')
 
     // Item 2: three beers; you had two, Priya one.
     await user.click(screen.getByRole('button', { name: 'Add item' }))
@@ -175,11 +195,16 @@ describe('AddExpensePage', () => {
     await user.click(within(beerWho).getByRole('button', { name: 'One more Beer for Priya' }))
     expect(within(beerWho).getByText('All 3 assigned')).toBeInTheDocument()
 
-    // The total comes from the items; everyone's share is live.
-    expect(screen.getByLabelText('Total amount')).toHaveTextContent('₹850')
+    // The items add up to the total: everyone's share, with what they had.
+    expect(screen.getByText('The items come to ₹850. They must add up to the total.')).toBeInTheDocument()
     expect(within(breakdown()).getByTestId('expense-total')).toHaveTextContent('₹850')
-    expect(shares().map(spoken)).toEqual(['You · paid₹500', 'Rahul₹200', 'Priya₹150'])
+    expect(within(breakdown()).getByTestId('items-total')).toHaveTextContent('₹850')
+    expect(within(breakdown()).getByTestId('remaining')).toHaveTextContent('₹0')
+    expect(shares().map(spoken)).toEqual(['You · paid58.8%₹500', 'Rahul23.5%₹200', 'Priya17.6%₹150'])
+    expect(within(breakdown()).getByRole('list', { name: 'What you had' })).toHaveTextContent('Pasta₹200Beer ×2₹300')
+    expect(within(breakdown()).getByRole('list', { name: 'What Priya had' })).toHaveTextContent('Beer ×1₹150')
     expect(within(breakdown()).getByText('Shares add up to ₹850')).toBeInTheDocument()
+    expect(within(pastaWho()).getByRole('button', { name: /^You/ })).toHaveTextContent('₹200')
 
     await user.click(screen.getByRole('button', { name: 'Save expense' }))
     await waitFor(() => expect(location()).toBe(`/app/groups/${g.id}`))
@@ -187,7 +212,11 @@ describe('AddExpensePage', () => {
       p_title: 'Dinner at Thalassa',
       p_total_paise: 85_000,
       p_split_type: 'DUTCH',
-      p_participants: [ME.member_id, RAHUL.member_id, PRIYA.member_id],
+      p_participants: [
+        { member_id: ME.member_id, share_paise: 50_000 },
+        { member_id: RAHUL.member_id, share_paise: 20_000 },
+        { member_id: PRIYA.member_id, share_paise: 15_000 },
+      ],
       p_items: [
         {
           name: 'Pasta',
@@ -195,8 +224,8 @@ describe('AddExpensePage', () => {
           quantity: 1,
           split: 'equal',
           consumers: [
-            { member_id: ME.member_id, units: null },
-            { member_id: RAHUL.member_id, units: null },
+            { member_id: ME.member_id, units: null, share_paise: 20_000 },
+            { member_id: RAHUL.member_id, units: null, share_paise: 20_000 },
           ],
         },
         {
@@ -205,8 +234,8 @@ describe('AddExpensePage', () => {
           quantity: 3,
           split: 'units',
           consumers: [
-            { member_id: ME.member_id, units: 2 },
-            { member_id: PRIYA.member_id, units: 1 },
+            { member_id: ME.member_id, units: 2, share_paise: 30_000 },
+            { member_id: PRIYA.member_id, units: 1, share_paise: 15_000 },
           ],
         },
       ],
@@ -235,9 +264,12 @@ describe('AddExpensePage', () => {
     await user.click(screen.getByRole('button', { name: 'Save expense' }))
     expect(screen.getByLabelText('Total amount')).toHaveFocus()
     expect(screen.getByLabelText('Total amount')).toHaveAccessibleDescription("That's too small to split between 3 people.")
+    expect(within(breakdown()).getByTestId('split-status')).toHaveTextContent("That's too small to split between 3 people.")
+    expect(shares().map(spoken)).toEqual(['You · paid—', 'Rahul—', 'Priya—'])
 
     // Dutch: everyone in the split must have had something.
     await user.clear(screen.getByLabelText('Total amount'))
+    await user.type(screen.getByLabelText('Total amount'), '90')
     await user.click(screen.getByRole('tab', { name: /Dutch/ }))
     await user.type(screen.getByLabelText('What was it?'), 'Dosa')
     await user.type(screen.getByLabelText('Price'), '90')
@@ -245,6 +277,16 @@ describe('AddExpensePage', () => {
     await user.click(screen.getByRole('button', { name: 'Save expense' }))
     expect(splitBetween()).toHaveFocus()
     expect(splitBetween()).toHaveAccessibleDescription("Rahul and Priya aren't on any item. Add them to one, or take them out of the split.")
+
+    // The items must add up to the total: the difference is shown, nothing is adjusted.
+    await user.click(within(splitBetween()).getByRole('button', { name: 'Rahul' }))
+    await user.click(within(splitBetween()).getByRole('button', { name: /^Priya/ }))
+    await user.clear(screen.getByLabelText('Total amount'))
+    await user.type(screen.getByLabelText('Total amount'), '100')
+    await user.click(screen.getByRole('button', { name: 'Save expense' }))
+    expect(within(breakdown()).getByRole('alert')).toHaveTextContent('The items come to ₹90: ₹10 less than the ₹100 total.')
+    expect(within(breakdown()).getByTestId('remaining')).toHaveTextContent('₹10')
+    expect(shares().map(spoken)).toEqual(['You · paid—'])
 
     expect(fake.groups.expenses).toHaveLength(0)
     expect(location()).toBe('/app/expenses/new')
@@ -265,10 +307,10 @@ describe('AddExpensePage', () => {
 
     expect(await screen.findByText(/Someone in this expense isn't in the group any more/)).toBeInTheDocument()
     await waitFor(() => expect(within(splitBetween()).queryByRole('button', { name: 'Rahul' })).not.toBeInTheDocument())
-    expect(shares().map(spoken)).toEqual(['You · paid₹300'])
+    expect(shares().map(spoken)).toEqual(['You · paid100.0%₹300'])
     await user.click(screen.getByRole('button', { name: 'Save expense' }))
     await waitFor(() => expect(location()).toBe(`/app/groups/${g.id}`))
-    expect(fake.groups.expenses.map((e) => e.args.p_participants)).toEqual([[ME.member_id]])
+    expect(fake.groups.expenses.map((e) => e.args.p_participants)).toEqual([[{ member_id: ME.member_id, share_paise: 30_000 }]])
   })
 
   it('chooses the group: one is picked for you; with several you pick; an archived one is explained', async () => {

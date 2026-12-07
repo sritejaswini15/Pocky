@@ -526,6 +526,15 @@
     // },
   },
 
+  // Edge Functions (supabase/functions). create-group-expense verifies the caller's session itself,
+  // with the Auth server (auth.getUser), so the gateway's JWT check is off: it works the same with
+  // legacy and new API keys.
+  "functions": {
+    "create-group-expense": {
+      "verify_jwt": false
+    }
+  },
+
   "analytics": {
     "enabled": true,
     "port": 54327,

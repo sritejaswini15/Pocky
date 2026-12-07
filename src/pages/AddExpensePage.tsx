@@ -12,7 +12,7 @@ import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/s
 import { useToast } from '../components/Toast'
 import { Button, Notice, cx } from '../components/ui'
 import { groupDetailSource, myGroupsSource, type GroupDetail } from '../data/groups'
-import { remote, useSource } from '../data/source'
+import { remote, useSource, type Source } from '../data/source'
 import {
   createGroupExpense,
   draftForMembers,
@@ -27,7 +27,7 @@ import {
   localDateInput,
   newExpenseDraft,
   newItemDraft,
-  toCreateExpenseInput,
+  toCreateExpenseRequest,
   type ExpenseDraft,
   type ExpenseMember,
   type ItemDraft,
@@ -37,8 +37,17 @@ import { GroupActionError, type Group } from '../lib/groups'
 import { formatPaise } from '../lib/money'
 import { usePageTitle } from '../lib/usePageTitle'
 
+/** A group's members, tagged with the group they belong to. */
+type MembersFor = { groupId: string | null; detail: GroupDetail }
+
+function membersSource(groupId: string): Source<MembersFor> {
+  const detail = groupDetailSource(groupId)
+  if (detail.kind !== 'remote') throw new Error('Group details are always loaded from Supabase.')
+  return remote(`expenses:members:${groupId}`, async (ctx) => ({ groupId, detail: await detail.load(ctx) }))
+}
+
 /** Nothing to load until a group is chosen. */
-const NO_GROUP = remote<GroupDetail>('groups:none', async () => ({ found: false }))
+const NO_GROUP = remote<MembersFor>('expenses:members:none', async () => ({ groupId: null, detail: { found: false } }))
 const NO_PEOPLE: ExpenseMember[] = []
 
 const backLink = 'mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-lg text-sm font-extrabold text-mute hover:text-ink'
@@ -46,7 +55,8 @@ const backLink = 'mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-lg text-
 /**
  * Add an expense to a group (/app/expenses/new?group=<id>): what it was, how much, who paid, and
  * how it's split, either equally (Split) or item by item (Dutch), with a live breakdown of every
- * share. The database checks it all again and stores it in one go (create_group_expense).
+ * share. The preview comes from the expense splitting engine; the create-group-expense Edge Function
+ * runs the same engine again on the server and stores the expense in one go.
  */
 export function AddExpensePage() {
   usePageTitle('Add expense')
@@ -79,11 +89,11 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
   const group = requestedGroup?.status === 'active' ? requestedGroup : !requested && active.length === 1 ? active[0]! : null
   const groupId = group?.id ?? null
 
-  const source = useMemo(() => (groupId ? groupDetailSource(groupId) : NO_GROUP), [groupId])
+  const source = useMemo(() => (groupId ? membersSource(groupId) : NO_GROUP), [groupId])
   const detail = useSource(source)
-  const detailData = detail.status === 'ready' ? detail.data : null
-  // Only the chosen group's members (just after switching, the previous group's are still loaded).
-  const loaded = detailData?.found && detailData.group.id === groupId ? detailData : null
+  // Only the chosen group's (just after switching, the previous group's are still loaded).
+  const current = detail.status === 'ready' && groupId && detail.data.groupId === groupId ? detail.data.detail : null
+  const loaded = current?.found ? current : null
   const members = useMemo(() => (loaded ? expenseMembers(loaded.members) : null), [loaded])
   const people = members ?? NO_PEOPLE
   const meId = people.find((p) => p.userId && p.userId === user?.id)?.memberId ?? null
@@ -118,6 +128,7 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
     titleError: useId(),
     amount: useId(),
     amountError: useId(),
+    amountHint: useId(),
     date: useId(),
     dateError: useId(),
     paidBy: useId(),
@@ -133,7 +144,7 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
 
   const errors = attempted ? evaluation.errors : { item: {} as typeof evaluation.errors.item }
   const groupError = attempted && !group ? 'Choose a group.' : null
-  const membersMissing = !!groupId && detail.status === 'ready' && !loaded
+  const membersMissing = current !== null && !current.found
   const today = localDateInput()
 
   const update = (patch: Partial<ExpenseDraft>) => setDraft((d) => ({ ...d, ...patch }))
@@ -170,15 +181,16 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
       setFocusInvalid((n) => n + 1)
       return
     }
-    const input = toCreateExpenseInput(group.id, draft, evaluation)
-    const key = JSON.stringify(input)
+    const expense = toCreateExpenseRequest(group.id, '', draft, evaluation)
+    const key = JSON.stringify(expense)
     if (lastAttempt.current?.key !== key) lastAttempt.current = { key, requestId: crypto.randomUUID() }
+    const request = { ...expense, requestId: lastAttempt.current.requestId }
     inFlight.current = true
     setSaving(true)
     setFormError(null)
     try {
-      await createGroupExpense(client, input, lastAttempt.current.requestId)
-      toast.show(`${EXPENSE_CATEGORIES[input.category].emoji} ${input.title} added to ${group.name}`)
+      await createGroupExpense(client, request)
+      toast.show(`${EXPENSE_CATEGORIES[request.category].emoji} ${request.title} added to ${group.name}`)
       navigate(`/app/groups/${group.id}`)
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "We couldn't save the expense. Please try again.")
@@ -278,27 +290,25 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
                   <label htmlFor={ids.amount} className={labelClass}>
                     Total amount
                   </label>
-                  {dutch ? (
-                    <>
-                      <output id={ids.amount} className={cx(inputClass, 'flex items-center bg-chip tabular-nums')}>
-                        {evaluation.totalPaise !== null ? formatPaise(evaluation.totalPaise) : '₹0'}
-                      </output>
-                      <p className="m-0 text-[13px] text-mute">Adds up from the items below.</p>
-                    </>
-                  ) : (
-                    <MoneyInput
-                      id={ids.amount}
-                      value={draft.amount}
-                      onChange={(e) => update({ amount: e.target.value })}
-                      placeholder="0.00"
-                      enterKeyHint="next"
-                      disabled={saving}
-                      aria-invalid={!!errors.amount || undefined}
-                      aria-describedby={errors.amount ? ids.amountError : undefined}
-                      data-invalid={errors.amount ? '' : undefined}
-                    />
+                  <MoneyInput
+                    id={ids.amount}
+                    value={draft.amount}
+                    onChange={(e) => update({ amount: e.target.value })}
+                    placeholder="0.00"
+                    enterKeyHint="next"
+                    disabled={saving}
+                    aria-invalid={!!errors.amount || undefined}
+                    aria-describedby={[dutch ? ids.amountHint : '', errors.amount ? ids.amountError : ''].filter(Boolean).join(' ') || undefined}
+                    data-invalid={errors.amount ? '' : undefined}
+                  />
+                  {dutch && (
+                    <p id={ids.amountHint} className="m-0 text-[13px] text-mute">
+                      {evaluation.summary.itemsTotalPaise !== null
+                        ? `The items come to ${formatPaise(evaluation.summary.itemsTotalPaise)}. They must add up to the total.`
+                        : 'The items below must add up to this.'}
+                    </p>
                   )}
-                  <FieldError id={ids.amountError}>{dutch ? null : errors.amount}</FieldError>
+                  <FieldError id={ids.amountError}>{errors.amount}</FieldError>
                 </div>
                 <div className="grid content-start gap-1.5">
                   <label htmlFor={ids.date} className={labelClass}>

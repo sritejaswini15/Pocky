@@ -1,10 +1,12 @@
 /**
- * Group expenses through the real Data API of the local stack, with real phone sign-ups (OTP
- * through the SMS sink). Expenses are built and saved with the app's own code (evaluateDraft,
- * toCreateExpenseInput, createGroupExpense), so this checks end to end that what the form shows is
- * exactly what the database stores, paisa for paisa, including for a batch of generated bills.
- * Also: who can read and add expenses, the group totals and feed card, and the live signal. The
- * full rule set is covered in supabase/tests/group_expenses.test.sql.
+ * Group expenses through the local stack: the create-group-expense Edge Function and the real Data
+ * API, with real phone sign-ups (OTP through the SMS sink). Expenses are built and saved with the
+ * app's own code (evaluateDraft, toCreateExpenseRequest, createGroupExpense), so this checks end to
+ * end that what the form shows (the expense splitting engine in the browser) is exactly what the
+ * server calculates and the database stores, paisa for paisa, including for a batch of generated
+ * bills. Also: the server never trusts shares from the client, only it can save expenses, who can
+ * read and add expenses, the group totals and feed card, and the live signal. The full database
+ * rule set is covered in supabase/tests/group_expenses.test.sql.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
@@ -16,7 +18,8 @@ import {
   expenseMembers,
   newExpenseDraft,
   newItemDraft,
-  toCreateExpenseInput,
+  toCreateExpenseRequest,
+  type CreateExpenseRequest,
   type ExpenseDraft,
   type ExpenseMember,
   type ItemDraft,
@@ -68,10 +71,31 @@ const item = (overrides: Partial<ItemDraft>): ItemDraft => ({ ...newItemDraft(),
 async function save(d: ExpenseDraft, by: Person = asha, groupId = goa, members = people) {
   const evaluation = evaluateDraft(d, members)
   expect(evaluation.issues).toEqual([])
-  const id = await createGroupExpense(by.client, toCreateExpenseInput(groupId, d, evaluation), randomUUID())
-  if (groupId === goa) saved.push({ total: evaluation.totalPaise!, paidBy: d.paidBy! })
+  const id = await createGroupExpense(by.client, toCreateExpenseRequest(groupId, randomUUID(), d, evaluation))
+  if (groupId === goa) saved.push({ total: evaluation.summary.totalPaise!, paidBy: d.paidBy! })
   return { id, evaluation }
 }
+
+/** A request for the function as the app would send it, from a valid draft. */
+function request(d: ExpenseDraft, groupId = goa, members = people): CreateExpenseRequest {
+  return toCreateExpenseRequest(groupId, randomUUID(), d, evaluateDraft(d, members))
+}
+
+/** Calls the function directly with any body; returns its status and JSON. */
+async function callFunction(body: unknown, token: string | null) {
+  const { apiUrl, publishableKey } = readLocalStack()
+  const response = await fetch(`${apiUrl}/functions/v1/create-group-expense`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: publishableKey, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+  return { status: response.status, json: (await response.json()) as { id?: string; error?: { code: string; message: string; issues?: { code: string }[] } } }
+}
+
+const tokenOf = async (person: Person) => (await person.client.auth.getSession()).data.session!.access_token
+
+/** Each person's share of a stored expense, by membership. */
+const sharesOf = (rows: { member_id: string; share_paise: number }[]) => Object.fromEntries(rows.map((r) => [r.member_id, r.share_paise]))
 
 /** What the database stored, read by Bilal (a member) through the Data API. */
 async function stored(expenseId: string) {
@@ -118,15 +142,18 @@ describe('adding expenses with the app’s code', () => {
     const { expense, participants, items } = await stored(id)
     expect(expense).toMatchObject({ title: 'Cab', total_amount_paise: 10_000, split_type: 'SPLIT', paid_by: ma, created_by: asha.userId, category: 'travel', description: 'Airport run' })
     expect(items).toEqual([])
-    // Group order (Asha, Bilal, Esha): the leftover paisa goes to Asha, as the form showed.
-    expect(participants.map((p) => [p.member_id, p.share_paise])).toEqual(evaluation.shares.map((s) => [s.memberId, s.sharePaise]))
-    expect(participants.map((p) => p.share_paise)).toEqual([3334, 3333, 3333])
+    // Stored in group order (Asha, Bilal, Esha); the leftover paisa went to the lowest membership id,
+    // exactly as the form showed.
+    expect(participants.map((p) => p.member_id)).toEqual([ma, mb, me])
+    expect(participants.map((p) => [p.member_id, p.share_paise])).toEqual(evaluation.people!.map((p) => [p.memberId, p.amountPaise]))
+    expect(sharesOf(participants)).toEqual(Object.fromEntries([ma, mb, me].map((id) => [id, id === [ma, mb, me].sort()[0] ? 3334 : 3333])))
   })
 
   it('Dutch: the spec’s dinner (A ₹500, B ₹200, C ₹200), with its items and who had them', async () => {
     const { id } = await save(
       draft({
         title: 'Dinner',
+        amount: '900',
         splitType: 'DUTCH',
         paidBy: mb,
         items: [
@@ -147,7 +174,7 @@ describe('adding expenses with the app’s code', () => {
     expect(consumers).toHaveLength(5)
   })
 
-  it('the database works out the same shares as the form, paisa for paisa, for generated bills', async () => {
+  it('the server works out the same shares as the form, paisa for paisa, for generated bills', async () => {
     let seed = 20261207
     const random = () => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31
     const pick = <T,>(list: T[]) => list.filter(() => random() < 0.6)
@@ -175,15 +202,16 @@ describe('adding expenses with the app’s code', () => {
           }
           return item({ name: `Item ${k + 1}`, price, quantity: String(quantity), consumers })
         })
-        // Everyone in the split had something.
+        // Everyone in the split had something, and the amount is what the items come to.
         const onItems = new Set(items.flatMap((i) => (i.split === 'units' ? Object.keys(i.units) : i.consumers)))
         d = draft({ title: `Dutch ${n}`, splitType: 'DUTCH', participants: ids.filter((id) => onItems.has(id)), items })
+        d.amount = toRupees(evaluateDraft(d, people).summary.itemsTotalPaise!)
       }
 
       const { id, evaluation } = await save(d)
       const db = await stored(id)
-      expect(db.expense.total_amount_paise).toBe(evaluation.totalPaise)
-      expect(db.participants.map((p) => [p.member_id, p.share_paise])).toEqual(evaluation.shares.map((s) => [s.memberId, s.sharePaise]))
+      expect(db.expense.total_amount_paise).toBe(evaluation.summary.totalPaise)
+      expect(db.participants.map((p) => [p.member_id, p.share_paise])).toEqual(evaluation.people!.map((p) => [p.memberId, p.amountPaise]))
       d.items.forEach((it, k) => {
         if (d.splitType !== 'DUTCH') return
         const dbItem = db.items[k]!
@@ -194,11 +222,9 @@ describe('adding expenses with the app’s code', () => {
   })
 
   it('a retried save returns the expense already created instead of adding it twice', async () => {
-    const d = draft({ title: 'Water', amount: '60', participants: [mb] })
-    const input = toCreateExpenseInput(goa, d, evaluateDraft(d, people))
-    const requestId = randomUUID()
-    const first = await createGroupExpense(asha.client, input, requestId)
-    const again = await createGroupExpense(asha.client, input, requestId)
+    const input = request(draft({ title: 'Water', amount: '60', participants: [mb] }))
+    const first = await createGroupExpense(asha.client, input)
+    const again = await createGroupExpense(asha.client, input)
     saved.push({ total: 6000, paidBy: ma })
     expect(again).toBe(first)
     const { count } = await bilal.client.from('expenses').select('id', { count: 'exact', head: true }).eq('group_id', goa).eq('title', 'Water')
@@ -231,13 +257,57 @@ describe('who can add and read expenses', () => {
     expect(data).toEqual([])
     const { data: shares } = await farid.client.from('expense_participants').select('member_id').eq('group_id', goa)
     expect(shares).toEqual([])
-    const d = draft({ amount: '10' })
-    await expect(createGroupExpense(farid.client, toCreateExpenseInput(goa, d, evaluateDraft(d, people)), randomUUID())).rejects.toMatchObject({
+    await expect(createGroupExpense(farid.client, request(draft({ amount: '10' })))).rejects.toMatchObject({
       code: '42501',
       message: "You can't add expenses to this group. You may no longer be a member.",
     })
     const anon = await anonClient().from('expenses').select('id')
     expect(anon.error?.code).toBe('42501')
+    await expect(createGroupExpense(anonClient(), request(draft({ amount: '10' })))).rejects.toMatchObject({
+      message: 'Your session has ended. Please sign in again.',
+    })
+    expect(await callFunction(request(draft({ amount: '10' })), 'not-a-real-token')).toMatchObject({ status: 401, json: { error: { code: 'unauthenticated' } } })
+  })
+
+  it('only the server saves expenses: members can’t call the database function, and the old one is gone', async () => {
+    const direct = await asha.client.rpc('save_group_expense' as never, {
+      p_user_id: asha.userId,
+      p_group_id: goa,
+      p_request_id: randomUUID(),
+      p_title: 'Sneaky',
+      p_description: null,
+      p_category: 'food',
+      p_expense_date: '2026-12-01',
+      p_paid_by: ma,
+      p_split_type: 'SPLIT',
+      p_total_paise: 1000,
+      p_participants: [{ member_id: ma, share_paise: 1 }, { member_id: mb, share_paise: 999 }],
+      p_items: null,
+    } as never)
+    expect(direct.error?.code).toBe('42501')
+    const old = await asha.client.rpc('create_group_expense' as never, { p_group_id: goa } as never)
+    expect(old.error?.code).toBe('PGRST202')
+  })
+
+  it('the server ignores shares sent by the client and calculates its own', async () => {
+    const body = {
+      ...request(draft({ title: 'Tampered', amount: '300', participants: [ma, mb, me] })),
+      shares: [{ memberId: ma, sharePaise: 1 }],
+      p_participants: [{ member_id: ma, share_paise: 1 }, { member_id: mb, share_paise: 1 }, { member_id: me, share_paise: 29_998 }],
+    }
+    const { status, json } = await callFunction(body, await tokenOf(asha))
+    expect(status).toBe(200)
+    saved.push({ total: 30_000, paidBy: ma })
+    const { participants } = await stored(json.id!)
+    expect(participants.map((p) => p.share_paise)).toEqual([10_000, 10_000, 10_000])
+  })
+
+  it('refuses malformed requests', async () => {
+    const token = await tokenOf(asha)
+    expect(await callFunction('{not json', token)).toMatchObject({ status: 400, json: { error: { code: '22023' } } })
+    expect(await callFunction({ ...request(draft({ amount: '10' })), method: 'PERCENT' }, token)).toMatchObject({ status: 400, json: { error: { code: '22023' } } })
+    const tooSmall = await callFunction({ ...request(draft({ amount: '10' })), totalPaise: 2 }, token)
+    expect(tooSmall).toMatchObject({ status: 422, json: { error: { code: '22023', issues: [{ code: 'total_too_small' }] } } })
   })
 
   it('members read expenses but never write them directly, nor see the retry keys', async () => {
@@ -249,22 +319,23 @@ describe('who can add and read expenses', () => {
     expect(keys.error?.code).toBe('42501')
   })
 
-  it('refuses amounts that don’t add up, people from outside the group, and archived groups', async () => {
-    const base = toCreateExpenseInput(goa, draft({ amount: '10' }), evaluateDraft(draft({ amount: '10' }), people))
-    await expect(
-      createGroupExpense(asha.client, { ...base, splitType: 'DUTCH', totalPaise: 1500, items: [{ name: 'Dosa', unit_price_paise: 1000, quantity: 1, split: 'equal', consumers: [{ member_id: ma, units: null }] }], participants: [ma] }, randomUUID()),
-    ).rejects.toMatchObject({ code: 'PKY15' })
+  it('refuses items that don’t add up (with the difference), people from outside the group, and archived groups', async () => {
+    const base = request(draft({ amount: '10' }))
+    const dosa = { id: 'dosa', name: 'Dosa', unitPricePaise: 1000, quantity: 1, sharing: 'equal' as const, consumers: [{ participantId: ma, units: null }] }
+    await expect(createGroupExpense(asha.client, { ...base, method: 'DUTCH', totalPaise: 1500, items: [dosa], participants: [ma] })).rejects.toMatchObject({ code: 'PKY15' })
+    const mismatch = await callFunction({ ...base, method: 'DUTCH', totalPaise: 1500, items: [dosa], participants: [ma] }, await tokenOf(asha))
+    expect(mismatch).toMatchObject({ status: 422, json: { error: { code: 'PKY15', issues: [{ code: 'items_total_mismatch', differencePaise: -500 }] } } })
 
     const flat = await createGroup(farid, "Farid's flat")
     const outsider = expenseMembers(await fetchGroupMembers(farid.client, flat))[0]!.memberId
-    await expect(createGroupExpense(asha.client, { ...base, paidBy: outsider }, randomUUID())).rejects.toMatchObject({ code: 'PKY14' })
-    await expect(createGroupExpense(asha.client, { ...base, participants: [ma, outsider] }, randomUUID())).rejects.toMatchObject({ code: 'PKY14' })
+    await expect(createGroupExpense(asha.client, { ...base, requestId: randomUUID(), paidBy: outsider })).rejects.toMatchObject({ code: 'PKY14' })
+    await expect(createGroupExpense(asha.client, { ...base, requestId: randomUUID(), participants: [ma, outsider] })).rejects.toMatchObject({ code: 'PKY14' })
 
     const old = await createGroup(asha, 'Old trip')
     const mine = expenseMembers(await fetchGroupMembers(asha.client, old))[0]!.memberId
     const { error } = await asha.client.rpc('set_group_archived', { p_group_id: old, p_archived: true })
     expect(error).toBeNull()
-    await expect(createGroupExpense(asha.client, { ...base, groupId: old, paidBy: mine, participants: [mine] }, randomUUID())).rejects.toMatchObject({
+    await expect(createGroupExpense(asha.client, { ...base, requestId: randomUUID(), groupId: old, paidBy: mine, participants: [mine] })).rejects.toMatchObject({
       code: 'PKY03',
       message: 'This group is archived. Restore it before adding expenses.',
     })

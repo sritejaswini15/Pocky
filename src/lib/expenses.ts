@@ -1,26 +1,42 @@
+import {
+  EXPENSE_CATEGORY_KEYS as CATEGORY_KEYS,
+  type ApiError,
+  type CreateExpenseRequest,
+  type ExpenseCategory,
+} from '../../supabase/functions/_shared/create-expense.ts'
+import {
+  calculateExpense,
+  percentTenths,
+  MAX_EXPENSE_PAISE,
+  MAX_ITEM_NAME_LENGTH,
+  MAX_ITEM_QUANTITY,
+  MAX_ITEMS,
+  type Allocation,
+  type CalculationSummary,
+  type ExpenseInput,
+  type Issue,
+  type ItemSharing,
+  type SplitMethod,
+} from '../../supabase/functions/_shared/expense-engine.ts'
 import { describeGroupError, GroupActionError, normalizeMessage, type GroupActivity, type GroupMember } from './groups'
 import { formatPaise, parseRupees } from './money'
 import type { PockyClient } from './supabase'
 
 /* ------------------------------------------------------------------------------------------------
- * Group expenses: categories, the two split methods, validation of the Add Expense form, and the
- * Supabase call that saves an expense.
+ * Group expenses in the app: categories, the Add Expense form (what's typed → the expense
+ * splitting engine → messages and the live preview) and saving.
  *
- * The database is the authority (supabase/migrations/…_group_expenses.sql): it validates
- * everything again and computes the shares itself. The allocation here follows exactly the same
- * rules, so the live preview shows what will be saved, paisa for paisa:
- *
- *   SPLIT  total ÷ participants. Leftover paise go one each to the first people in the split.
- *   DUTCH  each item is shared by the people who had it: equally, or by the units each person had
- *          (unit price × units). For items shared equally, an item's leftover paise go to whoever
- *          has received the fewest leftover paise so far in this expense, then in split order.
- *
- * All amounts are integer paise. Nothing is computed in floating point.
+ * Every money calculation and money check is the expense splitting engine's
+ * (supabase/functions/_shared/expense-engine.ts). The create-group-expense Edge Function runs the
+ * same engine on the server before saving, so the preview is exactly what will be stored. This
+ * file only turns text into numbers (parseRupees, never floating point) and the engine's results
+ * into the form's messages.
  * ---------------------------------------------------------------------------------------------- */
 
-export type SplitType = 'SPLIT' | 'DUTCH'
+export type SplitType = SplitMethod
 /** How a Dutch item is shared: equally between the people who had it, or by their units. */
-export type ItemSplit = 'equal' | 'units'
+export type ItemSplit = ItemSharing
+export type { CreateExpenseRequest, ExpenseCategory }
 
 export const EXPENSE_CATEGORIES = {
   food: { label: 'Food', emoji: '🍜' },
@@ -31,18 +47,17 @@ export const EXPENSE_CATEGORIES = {
   shopping: { label: 'Shopping', emoji: '🛍️' },
   bills: { label: 'Bills', emoji: '💡' },
   other: { label: 'Other', emoji: '🪙' },
-} as const
+} as const satisfies Record<ExpenseCategory, { label: string; emoji: string }>
 
-export type ExpenseCategory = keyof typeof EXPENSE_CATEGORIES
-export const EXPENSE_CATEGORY_KEYS = Object.keys(EXPENSE_CATEGORIES) as ExpenseCategory[]
+export const EXPENSE_CATEGORY_KEYS: readonly ExpenseCategory[] = CATEGORY_KEYS
 
 export const EXPENSE_TITLE_MAX = 60
 export const EXPENSE_NOTE_MAX = 500
-export const ITEM_NAME_MAX = 60
-export const ITEM_QUANTITY_MAX = 999
-export const EXPENSE_ITEMS_MAX = 100
+export const ITEM_NAME_MAX = MAX_ITEM_NAME_LENGTH
+export const ITEM_QUANTITY_MAX = MAX_ITEM_QUANTITY
+export const EXPENSE_ITEMS_MAX = MAX_ITEMS
 /** ₹10 crore. */
-export const EXPENSE_MAX_PAISE = 10_000_000_000
+export const EXPENSE_MAX_PAISE = MAX_EXPENSE_PAISE
 export const EARLIEST_EXPENSE_DATE = '2000-01-01'
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
@@ -54,6 +69,8 @@ export function normalizeLine(raw: string): string {
 
 /** Characters as the database counts them (code points, not UTF-16 units). */
 const length = (text: string) => [...text].length
+
+const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
 
 /* ---------- Who can be in an expense ---------- */
 
@@ -81,81 +98,10 @@ export function expenseMembers(members: GroupMember[]): ExpenseMember[] {
     }))
 }
 
-/* ---------- Allocation ---------- */
-
-export type ItemConsumerInput = { memberId: string; units: number | null }
-export type ItemInput = { unitPricePaise: number; quantity: number; split: ItemSplit; consumers: ItemConsumerInput[] }
-
-/**
- * Shares one expense out between its participants (given in split order). Each item (or, for
- * SPLIT, the whole amount) goes through `share`, which returns each person's part of it.
- */
-function createAllocator(participants: string[]) {
-  const index = new Map(participants.map((id, i) => [id, i]))
-  const extras = participants.map(() => 0)
-  const totals = participants.map(() => 0)
-
-  /** Equal shares of `amount` between `people`; leftover paise to the fewest-extras-so-far, then by order. */
-  function equally(amount: number, people: string[]): Map<string, number> {
-    const order = people
-      .map((id) => index.get(id))
-      .filter((i): i is number => i !== undefined)
-      .sort((a, b) => extras[a]! - extras[b]! || a - b)
-    const base = Math.floor(amount / order.length)
-    const rest = amount - base * order.length
-    const shares = new Map<string, number>()
-    order.forEach((i, k) => {
-      const extra = k < rest ? 1 : 0
-      extras[i]! += extra
-      totals[i]! += base + extra
-      shares.set(participants[i]!, base + extra)
-    })
-    return shares
-  }
-
-  function byUnits(unitPricePaise: number, consumers: ItemConsumerInput[]): Map<string, number> {
-    const shares = new Map<string, number>()
-    for (const c of consumers) {
-      const i = index.get(c.memberId)
-      if (i === undefined) continue
-      const share = unitPricePaise * (c.units ?? 0)
-      totals[i]! += share
-      shares.set(c.memberId, share)
-    }
-    return shares
-  }
-
-  return {
-    item(item: ItemInput): Map<string, number> {
-      return item.split === 'units'
-        ? byUnits(item.unitPricePaise, item.consumers)
-        : equally(item.unitPricePaise * item.quantity, item.consumers.map((c) => c.memberId))
-    },
-    equally,
-    totals: () => participants.map((memberId, i) => ({ memberId, sharePaise: totals[i]! })),
-  }
-}
-
-export type Share = { memberId: string; sharePaise: number }
-
-/** SPLIT: `totalPaise` divided equally between the participants (split order). */
-export function allocateSplit(totalPaise: number, participants: string[]): Share[] {
-  const allocator = createAllocator(participants)
-  if (participants.length) allocator.equally(totalPaise, participants)
-  return allocator.totals()
-}
-
-/** DUTCH: each item shared by the people who had it. Returns each participant's total and each item's shares. */
-export function allocateDutch(items: ItemInput[], participants: string[]): { shares: Share[]; items: Map<string, number>[] } {
-  const allocator = createAllocator(participants)
-  const perItem = items.map((item) => allocator.item(item))
-  return { shares: allocator.totals(), items: perItem }
-}
-
 /* ---------- The form ---------- */
 
 export type ItemDraft = {
-  /** Stable key for the UI (not saved). */
+  /** Stable key for the UI; the item's id in the engine (not saved). */
   key: string
   name: string
   /** Unit price, as typed in rupees. */
@@ -170,7 +116,7 @@ export type ItemDraft = {
 
 export type ExpenseDraft = {
   title: string
-  /** SPLIT: the total, as typed in rupees. (DUTCH totals come from the items.) */
+  /** The expense's total, as typed in rupees. For Dutch, the items must add up to it. */
   amount: string
   /** YYYY-MM-DD */
   date: string
@@ -191,21 +137,29 @@ export type DraftErrors = Partial<Record<'title' | 'amount' | 'date' | 'paidBy' 
 export type ItemPreview = {
   /** Unit price × quantity, once both are valid. */
   amountPaise: number | null
-  /** Each person's share of the item, once the item is complete. */
-  shares: Map<string, number>
+  quantity: number | null
   /** By quantity: units given out so far. */
   unitsAssigned: number
-  quantity: number | null
+  /** Each person's part of the item: only once the whole expense calculates. */
+  shares: Map<string, number>
+}
+
+/** One person in the preview: what they owe, and (Dutch) what they had. */
+export type PersonPreview = {
+  memberId: string
+  amountPaise: number
+  items: { key: string; name: string; units: number | null; amountPaise: number }[]
 }
 
 export type DraftEvaluation = {
   /** Participants, in split order (the group's member order). */
   participants: string[]
-  /** SPLIT: the amount typed (if valid) · DUTCH: what the items with a valid price come to. */
-  totalPaise: number | null
-  /** What the shares below add up to. */
-  allocatedPaise: number
-  shares: Share[]
+  /** What the engine was asked to calculate. */
+  input: ExpenseInput
+  /** The expense amount, items total, what is shared out and what is left (see the engine). */
+  summary: CalculationSummary
+  /** Everyone's amounts, once the money adds up; null otherwise (nothing misleading is shown). */
+  people: PersonPreview[] | null
   items: Record<string, ItemPreview>
   errors: DraftErrors
   /** Everything that stops the expense being saved, in the order of the form. */
@@ -226,158 +180,180 @@ function isCalendarDate(value: string): boolean {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
 }
 
-function amountError(input: string, what: 'amount' | 'price'): { paise: number } | { error: string } {
+/** Rupees as typed → paise, or why it can't be read (range checks are the engine's). */
+function readRupees(input: string, what: 'amount' | 'price'): { paise: number; error: null } | { paise: number; error: string } {
   const parsed = parseRupees(input)
-  if (!parsed.ok) {
-    if (parsed.reason === 'empty') return { error: what === 'amount' ? 'Enter the total amount.' : 'Enter a price.' }
-    if (parsed.reason === 'precision') return { error: 'Use at most two decimal places (paise).' }
-    return { error: what === 'amount' ? 'Enter an amount like 1250 or 1250.50.' : 'Enter a price like 400 or 99.50.' }
-  }
-  if (parsed.paise <= 0) return { error: what === 'amount' ? 'The amount must be more than zero.' : 'The price must be more than zero.' }
-  if (parsed.paise > EXPENSE_MAX_PAISE) return { error: `Keep it under ${formatPaise(EXPENSE_MAX_PAISE)}.` }
-  return { paise: parsed.paise }
+  if (parsed.ok) return { paise: parsed.paise, error: null }
+  const error =
+    parsed.reason === 'empty'
+      ? what === 'amount'
+        ? 'Enter the total amount.'
+        : 'Enter a price.'
+      : parsed.reason === 'precision'
+        ? 'Use at most two decimal places (paise).'
+        : what === 'amount'
+          ? 'Enter an amount like 1250 or 1250.50.'
+          : 'Enter a price like 400 or 99.50.'
+  return { paise: Number.NaN, error }
 }
 
-const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
+/** The engine's input for a draft: only people who are in the group and in the split count. */
+function toEngineInput(draft: ExpenseDraft, members: ExpenseMember[], amountPaise: number, prices: Map<string, number>): ExpenseInput {
+  const selected = new Set(draft.participants)
+  const participants = members.filter((m) => selected.has(m.memberId)).map((m) => m.memberId)
+  const common = { totalPaise: amountPaise, participants, groupMemberIds: members.map((m) => m.memberId) }
+  if (draft.splitType === 'SPLIT') return { method: 'SPLIT', ...common }
+  return {
+    method: 'DUTCH',
+    ...common,
+    items: draft.items.map((item) => {
+      const had = new Set(item.consumers)
+      const quantity = /^\d{1,3}$/.test(item.quantity.trim()) ? Number(item.quantity.trim()) : Number.NaN
+      return {
+        id: item.key,
+        name: normalizeLine(item.name),
+        unitPricePaise: prices.get(item.key) ?? Number.NaN,
+        quantity,
+        sharing: item.split,
+        consumers:
+          item.split === 'units'
+            ? participants.filter((id) => (item.units[id] ?? 0) > 0).map((id) => ({ participantId: id, units: item.units[id]! }))
+            : participants.filter((id) => had.has(id)).map((id) => ({ participantId: id, units: null })),
+      }
+    }),
+  }
+}
 
 /**
- * Checks the form and works out the shares: everything the live preview shows, and whether the
- * expense can be saved. `members` are the selectable members in group order.
+ * Checks the form and runs the expense splitting engine: everything the live preview shows, and
+ * whether the expense can be saved. `members` are the selectable members in group order.
  */
 export function evaluateDraft(draft: ExpenseDraft, members: ExpenseMember[], { today = localDateInput() }: { today?: string } = {}): DraftEvaluation {
   const errors: DraftErrors = { item: {} }
-  const issues: string[] = []
-  const fail = (field: Exclude<keyof DraftErrors, 'item'>, message: string) => {
-    errors[field] ??= message
-    issues.push(message)
-  }
-  const selected = new Set(draft.participants)
-  const participants = members.filter((m) => selected.has(m.memberId)).map((m) => m.memberId)
   const nameOf = new Map(members.map((m) => [m.memberId, m.name]))
 
+  // What's typed → numbers.
+  const amount = readRupees(draft.amount, 'amount')
+  const priceInputs = new Map(draft.items.map((item) => [item.key, readRupees(item.price, 'price')]))
+  const prices = new Map([...priceInputs].map(([key, p]) => [key, p.paise]))
+  const input = toEngineInput(draft, members, amount.paise, prices)
+  const calculation = calculateExpense(input)
+  const engineIssues = calculation.ok ? [] : calculation.issues
+
+  // The details (not money).
+  const details: [Exclude<keyof DraftErrors, 'item'>, string | null][] = []
   const title = normalizeLine(draft.title)
-  if (!title) fail('title', 'Give the expense a title.')
-  else if (length(title) > EXPENSE_TITLE_MAX) fail('title', `Keep the title under ${EXPENSE_TITLE_MAX} characters.`)
-  else if (CONTROL_CHARS.test(title)) fail('title', 'That title has characters we can’t use.')
+  details.push([
+    'title',
+    !title
+      ? 'Give the expense a title.'
+      : length(title) > EXPENSE_TITLE_MAX
+        ? `Keep the title under ${EXPENSE_TITLE_MAX} characters.`
+        : CONTROL_CHARS.test(title)
+          ? 'That title has characters we can’t use.'
+          : null,
+  ])
+  const totalIssue = engineIssues.find((i) => i.field === 'total')
+  details.push(['amount', amount.error ?? totalIssue?.message ?? null])
+  details.push(['paidBy', !draft.paidBy || !nameOf.has(draft.paidBy) ? 'Choose who paid.' : null])
+  details.push([
+    'date',
+    !isCalendarDate(draft.date)
+      ? 'Pick the date of the expense.'
+      : draft.date > today
+        ? 'The date can’t be in the future.'
+        : draft.date < EARLIEST_EXPENSE_DATE
+          ? 'Pick a date from 2000 onwards.'
+          : null,
+  ])
+  details.push(['note', length(normalizeMessage(draft.note)) > EXPENSE_NOTE_MAX ? `Keep the note under ${EXPENSE_NOTE_MAX} characters.` : null])
 
-  let totalPaise: number | null = null
-  let allocatedPaise = 0
-  let shares: Share[] = participants.map((memberId) => ({ memberId, sharePaise: 0 }))
-  const items: Record<string, ItemPreview> = {}
+  // The split.
+  const participantIssue = engineIssues.find((i) => i.field === 'participants')
+  details.push(['participants', participantIssue ? participantMessage(participantIssue, nameOf) : null])
+  const itemsIssue = engineIssues.find((i) => i.field === 'items')
+  details.push(['items', itemsIssue ? itemsMessage(itemsIssue, calculation.summary) : null])
 
-  if (draft.splitType === 'SPLIT') {
-    const amount = amountError(draft.amount, 'amount')
-    if ('error' in amount) fail('amount', amount.error)
-    else {
-      totalPaise = amount.paise
-      if (participants.length && amount.paise < participants.length) {
-        fail('amount', `That's too small to split between ${people(participants.length)}.`)
-      }
-    }
+  const issues: string[] = []
+  for (const [field, message] of details) {
+    if (!message) continue
+    errors[field] = message
+    issues.push(message)
   }
 
-  if (!draft.paidBy || !nameOf.has(draft.paidBy)) fail('paidBy', 'Choose who paid.')
-
-  if (!isCalendarDate(draft.date)) fail('date', 'Pick the date of the expense.')
-  else if (draft.date > today) fail('date', 'The date can’t be in the future.')
-  else if (draft.date < EARLIEST_EXPENSE_DATE) fail('date', 'Pick a date from 2000 onwards.')
-
-  const note = normalizeMessage(draft.note)
-  if (length(note) > EXPENSE_NOTE_MAX) fail('note', `Keep the note under ${EXPENSE_NOTE_MAX} characters.`)
-
-  if (draft.splitType === 'SPLIT') {
-    if (!participants.length) fail('participants', 'Pick at least one person to split with.')
-    else if (totalPaise !== null && !errors.amount) {
-      shares = allocateSplit(totalPaise, participants)
-      allocatedPaise = totalPaise
-    }
-  } else {
-    if (!participants.length) fail('participants', 'Pick at least one person to split with.')
-    if (!draft.items.length) fail('items', 'Add at least one item.')
-    else if (draft.items.length > EXPENSE_ITEMS_MAX) fail('items', `An expense can have up to ${EXPENSE_ITEMS_MAX} items.`)
-
-    const allocator = createAllocator(participants)
-    let itemsTotal = 0
-    let anyPriced = false
-    let allComplete = true
+  // Each item.
+  const items: Record<string, ItemPreview> = {}
+  const allocationByItem = new Map((calculation.ok ? calculation.allocation.items : []).map((a) => [a.itemId, a]))
+  if (draft.splitType === 'DUTCH') {
+    const engineItems = input.method === 'DUTCH' ? input.items : []
     draft.items.forEach((item, n) => {
-      const label = normalizeLine(item.name) ? `“${normalizeLine(item.name)}”` : `Item ${n + 1}`
+      const engineItem = engineItems[n]!
       const itemErrors: ItemErrors = {}
-      const name = normalizeLine(item.name)
-      if (!name) itemErrors.name = 'Name this item.'
-      else if (length(name) > ITEM_NAME_MAX) itemErrors.name = `Keep it under ${ITEM_NAME_MAX} characters.`
-      else if (CONTROL_CHARS.test(name)) itemErrors.name = 'That name has characters we can’t use.'
-
-      const price = amountError(item.price, 'price')
-      if ('error' in price) itemErrors.price = price.error
-      const quantityText = item.quantity.trim()
-      const quantity = /^\d{1,3}$/.test(quantityText) ? Number(quantityText) : null
-      if (quantity === null || quantity < 1 || quantity > ITEM_QUANTITY_MAX) itemErrors.quantity = `Quantity is 1 to ${ITEM_QUANTITY_MAX}.`
-      const validQuantity = itemErrors.quantity ? null : quantity
-
-      const amountPaise = 'paise' in price && validQuantity !== null ? price.paise * validQuantity : null
-      if (amountPaise !== null) {
-        itemsTotal += amountPaise
-        anyPriced = true
+      if (CONTROL_CHARS.test(engineItem.name)) itemErrors.name = 'That name has characters we can’t use.'
+      for (const issue of engineIssues) {
+        if (issue.field !== 'item' || issue.itemIndex !== n || !issue.itemField) continue
+        const field = issue.itemField === 'id' || issue.itemField === 'sharing' ? 'consumers' : issue.itemField
+        const priceError = priceInputs.get(item.key)?.error
+        itemErrors[field] ??= field === 'price' && priceError ? priceError : issue.message
       }
-
-      // Who had it: only people in the split count, in split order.
-      let consumers: ItemConsumerInput[] = []
-      let unitsAssigned = 0
-      if (item.split === 'units') {
-        consumers = participants.filter((id) => (item.units[id] ?? 0) > 0).map((id) => ({ memberId: id, units: item.units[id]! }))
-        unitsAssigned = consumers.reduce((sum, c) => sum + (c.units ?? 0), 0)
-        if (!consumers.length) itemErrors.consumers = 'Say who had how many.'
-        else if (validQuantity !== null && unitsAssigned !== validQuantity) {
-          itemErrors.consumers =
-            unitsAssigned < validQuantity
-              ? `${validQuantity - unitsAssigned} of ${validQuantity} still to assign.`
-              : `That's ${unitsAssigned} of ${validQuantity}. Take ${unitsAssigned - validQuantity} away.`
-        }
-      } else {
-        const had = new Set(item.consumers)
-        consumers = participants.filter((id) => had.has(id)).map((id) => ({ memberId: id, units: null }))
-        if (!consumers.length) itemErrors.consumers = 'Pick who had this.'
-        else if (amountPaise !== null && amountPaise < consumers.length) itemErrors.consumers = `Too small to share between ${people(consumers.length)}.`
-      }
-
-      const complete = !Object.keys(itemErrors).length && amountPaise !== null && 'paise' in price && validQuantity !== null
-      const itemShares = complete
-        ? allocator.item({ unitPricePaise: price.paise, quantity: validQuantity, split: item.split, consumers })
-        : new Map<string, number>()
-      if (complete) allocatedPaise += amountPaise
-      else {
-        allComplete = false
+      if (Object.keys(itemErrors).length) {
         errors.item[item.key] = itemErrors
+        const label = engineItem.name ? `“${engineItem.name}”` : `Item ${n + 1}`
         for (const message of Object.values(itemErrors)) issues.push(`${label}: ${message}`)
       }
-      items[item.key] = { amountPaise, shares: itemShares, unitsAssigned, quantity: validQuantity }
-    })
-
-    totalPaise = anyPriced ? itemsTotal : null
-    shares = allocator.totals()
-    if (itemsTotal > EXPENSE_MAX_PAISE) fail('items', `The items come to more than ${formatPaise(EXPENSE_MAX_PAISE)}.`)
-    if (draft.items.length && allComplete && participants.length) {
-      const empty = shares.filter((s) => s.sharePaise === 0).map((s) => nameOf.get(s.memberId) ?? 'Someone')
-      if (empty.length) {
-        fail(
-          'participants',
-          `${listNames(empty)} ${empty.length === 1 ? "isn't" : "aren't"} on any item. Add them to one, or take them out of the split.`,
-        )
+      const quantity = Number.isSafeInteger(engineItem.quantity) && engineItem.quantity >= 1 && engineItem.quantity <= ITEM_QUANTITY_MAX ? engineItem.quantity : null
+      const price = engineItem.unitPricePaise
+      const allocated = allocationByItem.get(item.key)
+      items[item.key] = {
+        amountPaise: quantity !== null && Number.isSafeInteger(price) && price > 0 ? price * quantity : null,
+        quantity,
+        unitsAssigned: engineItem.consumers.reduce((sum, c) => sum + (c.units ?? 0), 0),
+        shares: new Map(allocated?.shares.map((s) => [s.participantId, s.amountPaise]) ?? []),
       }
-    }
+    })
   }
 
+  // Anything else the engine refuses (not expected from this form) still blocks saving.
+  if (!calculation.ok && issues.length === 0) issues.push(calculation.issues[0]!.message)
+
   return {
-    participants,
-    totalPaise,
-    allocatedPaise,
-    shares,
+    participants: input.participants,
+    input,
+    summary: calculation.summary,
+    people: calculation.ok ? toPeople(calculation.allocation, draft) : null,
     items,
     errors,
     issues,
     ok: issues.length === 0,
   }
+}
+
+function toPeople(allocation: Allocation, draft: ExpenseDraft): PersonPreview[] {
+  const names = new Map(draft.items.map((i) => [i.key, normalizeLine(i.name)]))
+  return allocation.participants.map((p) => ({
+    memberId: p.participantId,
+    amountPaise: p.amountPaise,
+    items: p.items.map((i) => ({ key: i.itemId, name: names.get(i.itemId) ?? '', units: i.units, amountPaise: i.amountPaise })),
+  }))
+}
+
+function participantMessage(issue: Issue, nameOf: Map<string, string>): string {
+  const names = (issue.participantIds ?? []).map((id) => nameOf.get(id) ?? 'Someone')
+  if (issue.code === 'participant_without_items' && names.length) {
+    return `${listNames(names)} ${names.length === 1 ? "isn't" : "aren't"} on any item. Add them to one, or take them out of the split.`
+  }
+  if (issue.code === 'participant_not_in_group' && names.length) {
+    return `${listNames(names)} ${names.length === 1 ? "isn't" : "aren't"} in the group any more.`
+  }
+  return issue.message
+}
+
+function itemsMessage(issue: Issue, summary: CalculationSummary): string {
+  if (issue.code === 'items_total_mismatch' && issue.differencePaise !== undefined && summary.itemsTotalPaise !== null && summary.totalPaise !== null) {
+    const gap = formatPaise(Math.abs(issue.differencePaise))
+    return `The items come to ${formatPaise(summary.itemsTotalPaise)}: ${gap} ${issue.differencePaise < 0 ? 'less' : 'more'} than the ${formatPaise(summary.totalPaise)} total.`
+  }
+  return issue.message
 }
 
 /* ---------- Editing the form ---------- */
@@ -422,6 +398,12 @@ export function setItemQuantity(item: ItemDraft, quantity: string): ItemDraft {
   return quantity.trim() === '1' ? setItemSplit(next, 'equal') : next
 }
 
+/** For display only: "33.3%". */
+export function formatShare(partPaise: number, totalPaise: number): string {
+  const tenths = percentTenths(partPaise, totalPaise)
+  return `${(tenths - (tenths % 10)) / 10}.${tenths % 10}%`
+}
+
 /** "Asha", "Asha and Bilal", "Asha, Bilal and Chitra" */
 export function listNames(names: string[]): string {
   if (names.length <= 1) return names[0] ?? ''
@@ -430,50 +412,28 @@ export function listNames(names: string[]): string {
 
 /* ---------- Saving ---------- */
 
-export type CreateExpenseInput = {
-  groupId: string
-  title: string
-  totalPaise: number
-  category: ExpenseCategory
-  date: string
-  paidBy: string
-  splitType: SplitType
-  participants: string[]
-  items: { name: string; unit_price_paise: number; quantity: number; split: ItemSplit; consumers: { member_id: string; units: number | null }[] }[] | null
-  note: string | null
-}
-
-/** What create_group_expense needs, from a draft that evaluated as ok. */
-export function toCreateExpenseInput(groupId: string, draft: ExpenseDraft, evaluation: DraftEvaluation): CreateExpenseInput {
-  if (!evaluation.ok || evaluation.totalPaise === null || !draft.paidBy) throw new Error('The expense is not ready to save.')
-  const order = evaluation.participants
+/**
+ * The request for the create-group-expense function, from a draft that evaluated as ok: the
+ * expense as entered (exactly what the preview calculated), never the shares.
+ */
+export function toCreateExpenseRequest(groupId: string, requestId: string, draft: ExpenseDraft, evaluation: DraftEvaluation): CreateExpenseRequest {
+  if (!evaluation.ok || !draft.paidBy) throw new Error('The expense is not ready to save.')
+  const input = evaluation.input
   const note = normalizeMessage(draft.note)
   return {
     groupId,
+    requestId,
     title: normalizeLine(draft.title),
-    totalPaise: evaluation.totalPaise,
+    note: note || null,
     category: draft.category,
     date: draft.date,
     paidBy: draft.paidBy,
-    splitType: draft.splitType,
-    participants: order,
-    note: note || null,
+    method: input.method,
+    totalPaise: input.totalPaise,
+    participants: input.participants,
     items:
-      draft.splitType === 'DUTCH'
-        ? draft.items.map((item) => {
-            const price = parseRupees(item.price)
-            const had = new Set(item.consumers)
-            return {
-              name: normalizeLine(item.name),
-              unit_price_paise: price.ok ? price.paise : 0,
-              quantity: Number(item.quantity.trim()),
-              split: item.split,
-              consumers:
-                item.split === 'units'
-                  ? order.filter((id) => (item.units[id] ?? 0) > 0).map((id) => ({ member_id: id, units: item.units[id]! }))
-                  : order.filter((id) => had.has(id)).map((id) => ({ member_id: id, units: null })),
-            }
-          })
+      input.method === 'DUTCH'
+        ? input.items.map((i) => ({ id: i.id, name: i.name, unitPricePaise: i.unitPricePaise, quantity: i.quantity, sharing: i.sharing, consumers: i.consumers }))
         : null,
   }
 }
@@ -485,35 +445,37 @@ const EXPENSE_ERRORS: Record<string, string> = {
   PKY15: "The amounts don't add up to the total. Check the split and try again.",
   '22023': "Some details of this expense weren't accepted. Check them and try again.",
   '23514': "Some details of this expense weren't accepted. Check them and try again.",
+  network: "We couldn't reach Pocky. Check your connection and try again.",
 }
 
-/** Maps a Supabase error from create_group_expense (codes in the expenses migration) to a message. */
-export function describeExpenseError(error: { code?: string; message?: string } | null | undefined): GroupActionError {
+/** Maps an error from the create-group-expense function (see ApiError) to a message. */
+export function describeExpenseError(error: Partial<Pick<ApiError, 'code' | 'message'>> | null | undefined): GroupActionError {
   const code = error?.code ?? null
-  if (code === 'PGRST301' || code === 'PGRST303' || /jwt/i.test(error?.message ?? '')) return describeGroupError(error, 'create')
+  if (code === 'unauthenticated' || code === 'PGRST301' || code === 'PGRST303') return describeGroupError({ code: 'PGRST301', message: 'JWT expired' }, 'create')
   return new GroupActionError((code && EXPENSE_ERRORS[code]) ?? "We couldn't save the expense. Please try again.", code)
 }
 
+/** The function's error body, from the error supabase-js returns for a failed call. */
+async function readFunctionError(error: unknown): Promise<Partial<ApiError> | null> {
+  const context = (error as { context?: unknown } | null)?.context
+  if (typeof Response !== 'undefined' && context instanceof Response) {
+    const body = (await context.json().catch(() => null)) as { error?: Partial<ApiError> } | null
+    return body?.error ?? { code: String(context.status) }
+  }
+  if ((error as { name?: string } | null)?.name === 'FunctionsFetchError') return { code: 'network' }
+  return null
+}
+
 /**
- * Saves an expense and returns its id. `requestId` makes it safe to retry: saving the same request
- * again (a double click, a retry after a lost response) returns the expense already created.
+ * Saves an expense through the create-group-expense Edge Function and returns its id. The server
+ * calculates the shares itself. `request.requestId` makes it safe to retry: saving the same
+ * request again (a double click, a retry after a lost response) returns the expense already created.
  */
-export async function createGroupExpense(client: PockyClient, input: CreateExpenseInput, requestId: string): Promise<string> {
-  const { data, error } = await client.rpc('create_group_expense', {
-    p_group_id: input.groupId,
-    p_request_id: requestId,
-    p_title: input.title,
-    p_total_paise: input.totalPaise,
-    p_category: input.category,
-    p_expense_date: input.date,
-    p_paid_by: input.paidBy,
-    p_split_type: input.splitType,
-    p_participants: input.participants,
-    ...(input.items ? { p_items: input.items } : {}),
-    ...(input.note ? { p_description: input.note } : {}),
-  })
-  if (error || typeof data !== 'string') throw describeExpenseError(error)
-  return data
+export async function createGroupExpense(client: PockyClient, request: CreateExpenseRequest): Promise<string> {
+  const { data, error } = await client.functions.invoke<{ id?: unknown }>('create-group-expense', { body: request })
+  if (error) throw describeExpenseError(await readFunctionError(error))
+  if (!data || typeof data.id !== 'string') throw describeExpenseError(null)
+  return data.id
 }
 
 /* ---------- The feed's expense card ---------- */

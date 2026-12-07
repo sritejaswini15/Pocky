@@ -19,5 +19,5 @@
     "noUncheckedIndexedAccess": true,
     "isolatedModules": true
   },
-  "include": ["src", "tests/support/setup-unit.ts", "tests/support/fake-supabase.ts", "tests/support/render-app.tsx"]
+  "include": ["src", "supabase/functions/_shared", "tests/support/setup-unit.ts", "tests/support/fake-supabase.ts", "tests/support/render-app.tsx"]
 }

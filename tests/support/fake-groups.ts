@@ -4,6 +4,8 @@
  * enough for the UI; the real rules are tested against Postgres in supabase/tests and
  * tests/integration. It must never be imported by app code.
  */
+import { handleCreateExpense, type SaveExpenseArgs } from '../../supabase/functions/_shared/create-expense.ts'
+
 type DbError = { code: string; message: string }
 type Result = { data: unknown; error: DbError | null }
 
@@ -62,8 +64,8 @@ export type FakeActivityInput = Omit<FakeActivityRow, 'id' | 'actor_avatar_emoji
 
 type FakeGroupLink = { token: string; expires_at: string; created_at: string; created_by_name: string | null }
 
-/** An expense saved through create_group_expense (the arguments as sent, plus its id). */
-export type FakeExpense = { id: string; group_id: string; total_paise: number; paid_by: string; args: Record<string, unknown> }
+/** An expense saved by the create-group-expense function (save_group_expense's arguments, plus its id). */
+export type FakeExpense = { id: string; group_id: string; total_paise: number; paid_by: string; args: SaveExpenseArgs }
 
 /** A registered Pocky user the fake knows about (found by phone; suggested if `known`). */
 export type FakePerson = { id: string; name: string; emoji: string | null; phone: string; known?: boolean }
@@ -253,33 +255,35 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       if (requestId) messageRequests.set(requestId, row.id)
       return { data: row.id, error: null }
     },
-    create_group_expense: (args) => {
-      const g = find(args.p_group_id)
-      if (!g || !myRow(g.id)) return notAllowed
-      const requestId = args.p_request_id as string
-      const repeat = expenseRequests.get(requestId)
+    // Callable only by the create-group-expense function (see invoke below), like the real one.
+    save_group_expense: (args) => {
+      const a = args as unknown as SaveExpenseArgs
+      const g = find(a.p_group_id)
+      if (!g || !listOf(g.id).some((m) => m.user_id === a.p_user_id && m.status === 'active')) return notAllowed
+      const repeat = expenseRequests.get(a.p_request_id)
       if (repeat) return { data: repeat, error: null }
       if (g.status === 'archived') return fail('PKY03')
       const inGroup = (id: unknown) => listOf(g.id).find((m) => m.member_id === id && (m.status === 'active' || m.status === 'pending'))
-      const participants = args.p_participants as string[]
-      if (!participants?.length || !participants.every(inGroup)) return participants?.length ? fail('PKY14') : fail('22023')
-      const payer = inGroup(args.p_paid_by)
+      if (!a.p_participants.length || !a.p_participants.every((p) => inGroup(p.member_id))) return fail('PKY14')
+      const payer = inGroup(a.p_paid_by)
       if (!payer) return fail('PKY14')
-      const total = args.p_total_paise as number
-      if (!Number.isSafeInteger(total) || total < 1) return fail('22023')
-      const expense: FakeExpense = { id: fakeExpenseId(), group_id: g.id, total_paise: total, paid_by: payer.member_id, args: structuredClone(args) }
+      // What the database checks before it commits: everything adds up.
+      const sum = (xs: number[]) => xs.reduce((t, x) => t + x, 0)
+      if (sum(a.p_participants.map((p) => p.share_paise)) !== a.p_total_paise) return fail('PKY15')
+      if (a.p_items && sum(a.p_items.map((i) => i.unit_price_paise * i.quantity)) !== a.p_total_paise) return fail('PKY15')
+      const expense: FakeExpense = { id: fakeExpenseId(), group_id: g.id, total_paise: a.p_total_paise, paid_by: payer.member_id, args: structuredClone(a) }
       expenses.push(expense)
-      expenseRequests.set(requestId, expense.id)
+      expenseRequests.set(a.p_request_id, expense.id)
       log(
         g.id,
         'expense_created',
         {
           expense_id: expense.id,
-          title: args.p_title,
-          amount_paise: total,
-          category: args.p_category,
-          split_type: args.p_split_type,
-          participant_count: participants.length,
+          title: a.p_title,
+          amount_paise: a.p_total_paise,
+          category: a.p_category,
+          split_type: a.p_split_type,
+          participant_count: a.p_participants.length,
           payer_member_id: payer.member_id,
           ...(payer.user_id ? { user_id: payer.user_id } : { name: payer.full_name }),
         },
@@ -470,6 +474,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         failures.delete(fn)
         return { data: null, error: failure }
       }
+      // Only the server (the create-group-expense function) may save expenses.
+      if (fn === 'save_group_expense') return { data: null, error: { code: '42501', message: 'permission denied for function save_group_expense' } }
       const handler = handlers[fn]
       if (!handler) return { data: null, error: { code: 'PGRST202', message: `unknown function ${fn}` } }
       const result = handler(args)
@@ -493,6 +499,50 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       },
     }
     return builder
+  }
+
+  /**
+   * client.functions.invoke(name, { body }): the Edge Functions. create-group-expense runs the real
+   * request handler (the same expense splitting engine and checks as the deployed function) against
+   * this in-memory backend. Errors come back like supabase-js's FunctionsHttpError.
+   */
+  async function invoke(name: string, options: { body?: unknown } = {}) {
+    const body = structuredClone(options.body)
+    calls.push({ fn: name, args: (body ?? {}) as Record<string, unknown> })
+    const hold = holds.get(name)
+    if (hold) {
+      holds.delete(name)
+      await hold
+    }
+    const httpError = (status: number, error: unknown) => {
+      const context = new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json' } })
+      return { data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'), { name: 'FunctionsHttpError', context }) }
+    }
+    const failure = failures.get(name)
+    if (failure) {
+      failures.delete(name)
+      if (!failure.code) return { data: null, error: Object.assign(new Error(failure.message), { name: 'FunctionsFetchError' }) }
+      return httpError(failure.code === '42501' ? 403 : 422, failure)
+    }
+    if (name !== 'create-group-expense') return httpError(404, { code: 'not_found', message: `unknown function ${name}` })
+    const result = await handleCreateExpense(body, {
+      authenticate: async () => me.id,
+      loadGroup: async (groupId) => {
+        const g = find(groupId)
+        if (!g) return null
+        return {
+          status: g.status === 'archived' ? 'archived' : 'active',
+          members: listOf(g.id)
+            .filter((m) => m.status === 'active' || m.status === 'pending')
+            .map((m) => ({ id: m.member_id, userId: m.user_id, status: m.status as 'active' | 'pending' })),
+        }
+      },
+      save: async (args) => {
+        const saved = handlers.save_group_expense!({ ...args })
+        return saved.error ? { ok: false, code: saved.error.code ?? null, message: saved.error.message } : { ok: true, id: saved.data as string }
+      },
+    })
+    return result.status === 200 ? { data: result.body, error: null } : httpError(result.status, (result.body as { error: unknown }).error)
   }
 
   /** client.from('groups').update(patch).eq('id', id).select('id') */
@@ -533,6 +583,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
 
   return {
     rpc,
+    invoke,
     table,
     calls,
     /** Adds an existing group (as list_my_groups would return it) with its members and history. */

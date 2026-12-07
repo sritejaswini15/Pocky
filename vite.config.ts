@@ -20,7 +20,7 @@ export default defineConfig({
         test: {
           name: 'unit',
           environment: 'jsdom',
-          include: ['src/**/*.test.{ts,tsx}'],
+          include: ['src/**/*.test.{ts,tsx}', 'supabase/functions/**/*.test.ts'],
           setupFiles: ['./tests/support/setup-unit.ts'],
           restoreMocks: true,
           // jsdom page tests (full router + ~245-country select) can exceed 5 s when run in parallel.

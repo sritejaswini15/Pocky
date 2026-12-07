@@ -3,8 +3,10 @@ import { expect, nationalDigits, newPhone, signUp, test } from './fixtures'
 
 /**
  * Adding group expenses in the real app against the local stack: an equal split from the group's
- * Add expense button, a Dutch (item by item) expense from the + sheet, the live breakdown, what's
- * missing before saving, and what the group shows afterwards. Runs on a phone and on desktop.
+ * Add expense button, a Dutch (item by item) expense from the + sheet, the live breakdown (the
+ * expense splitting engine in the browser), what's missing before saving, items that don't add up
+ * to the total, and what the server saved (the same engine, in the create-group-expense Edge
+ * Function). Runs on a phone and on desktop.
  */
 
 async function signOut(page: Page) {
@@ -72,8 +74,11 @@ test('adds an equal split and a Dutch expense to a group, and the group shows th
   await page.getByLabel('Total amount').fill('100')
   await page.locator('label').filter({ hasText: 'Travel' }).click()
   await expect(page.getByRole('radio', { name: 'Travel' })).toBeChecked()
-  const shares = breakdown.getByRole('list', { name: "Each person's share" }).getByRole('listitem')
-  await expect(shares).toHaveText([/You · paid\s*₹33\.34$/, /Bilal Khan\s*₹33\.33$/, /Esha\s*₹33\.33$/])
+  // Each person's row (name, percentage, amount). The leftover paisa goes to the lowest membership
+  // id, so which of the three pays ₹33.34 depends on the ids the database gave them.
+  const shares = breakdown.getByRole('list', { name: "Each person's share" }).locator(':scope > li > div:first-child')
+  await expect(shares).toHaveText([/You · paid\s*33\.3%\s*₹33\.3[34]$/, /Bilal Khan\s*33\.3%\s*₹33\.3[34]$/, /Esha\s*33\.3%\s*₹33\.3[34]$/])
+  await expect(shares.filter({ hasText: '₹33.34' })).toHaveCount(1)
   await expect(breakdown.getByText('Shares add up to ₹100')).toBeVisible()
   await page.getByRole('button', { name: 'Save expense' }).click()
 
@@ -92,6 +97,7 @@ test('adds an equal split and a Dutch expense to a group, and the group shows th
   await expect(page).toHaveURL(new RegExp(`/app/expenses/new\\?group=${groupId}$`))
 
   await page.getByLabel('What was it for?').fill('Dinner at Thalassa')
+  await page.getByLabel('Total amount').fill('800')
   await page.getByLabel('Paid by').selectOption({ label: 'Bilal Khan' })
   await page.getByRole('tab', { name: /Dutch/ }).click()
   await expect(page.getByRole('tab', { name: /Dutch/ })).toHaveAttribute('aria-selected', 'true')
@@ -115,8 +121,19 @@ test('adds an equal split and a Dutch expense to a group, and the group shows th
   await beerWho.getByRole('button', { name: 'One more Beer for Esha' }).click()
   await expect(beerWho.getByText('All 3 assigned')).toBeVisible()
 
-  await expect(page.getByLabel('Total amount')).toHaveText('₹850')
-  await expect(shares).toHaveText([/You\s*₹500$/, /Bilal Khan · paid\s*₹200$/, /Esha\s*₹150$/])
+  // The items come to ₹850 but the total says ₹800: the difference is shown, no amounts, and
+  // nothing is saved or adjusted.
+  await expect(page.getByText('The items come to ₹850. They must add up to the total.')).toBeVisible()
+  await expect(breakdown.getByTestId('split-status')).toHaveText('Items are ₹50 over the total')
+  await expect(breakdown.getByTestId('remaining')).toHaveText('₹50')
+  await expect(shares).toHaveText([/You\s*—$/, /Bilal Khan · paid\s*—$/, /Esha\s*—$/])
+  await page.getByRole('button', { name: 'Save expense' }).click()
+  await expect(breakdown.getByRole('alert')).toContainText('The items come to ₹850: ₹50 more than the ₹800 total.')
+  await expect(page).toHaveURL(/\/app\/expenses\/new/)
+
+  await page.getByLabel('Total amount').fill('850')
+  await expect(shares).toHaveText([/You\s*58\.8%\s*₹500$/, /Bilal Khan · paid\s*23\.5%\s*₹200$/, /Esha\s*17\.6%\s*₹150$/])
+  await expect(breakdown.getByRole('list', { name: 'What you had' })).toHaveText(/Pasta\s*₹200\s*Beer ×2\s*₹300/)
   await expect(breakdown.getByText('Shares add up to ₹850')).toBeVisible()
   await page.getByRole('button', { name: 'Save expense' }).click()
 
@@ -125,18 +142,20 @@ test('adds an equal split and a Dutch expense to a group, and the group shows th
   await expect(money.getByRole('listitem').filter({ hasText: 'You paid' })).toContainText('₹100')
   await expect(feed.getByRole('article').filter({ hasText: 'Dinner at Thalassa' })).toContainText('Paid by Bilal Khan · Dutch, item by item · 3 people')
 
-  // What the database stored: integer paise, exact shares, the items and who had them.
+  // What the server saved: integer paise, exact shares, the items and who had them.
   const { rows: expenses } = await db.query(
     `select e.title, e.split_type, e.total_amount_paise::int as total,
-            array_agg(p.share_paise::int order by p.position) as shares
+            array_agg(p.share_paise::int order by p.position) as shares,
+            (array_agg(p.share_paise::int order by p.member_id))[1] as lowest_id_share
        from public.expenses e join public.expense_participants p on p.expense_id = e.id
       where e.group_id = $1 group by e.id order by e.created_at`,
     [groupId],
   )
   expect(expenses).toEqual([
-    { title: 'Cab to the airport', split_type: 'SPLIT', total: 10_000, shares: [3334, 3333, 3333] },
-    { title: 'Dinner at Thalassa', split_type: 'DUTCH', total: 85_000, shares: [50_000, 20_000, 15_000] },
+    { title: 'Cab to the airport', split_type: 'SPLIT', total: 10_000, shares: expect.arrayContaining([3334, 3333, 3333]), lowest_id_share: 3334 },
+    { title: 'Dinner at Thalassa', split_type: 'DUTCH', total: 85_000, shares: [50_000, 20_000, 15_000], lowest_id_share: expect.any(Number) },
   ])
+  expect([...expenses[0].shares].sort()).toEqual([3333, 3333, 3334])
   const { rows: items } = await db.query(
     `select i.name, i.quantity, i.split_method, array_agg(c.units order by c.share_paise desc) as units, array_agg(c.share_paise::int order by c.share_paise desc) as shares
        from public.expense_items i join public.expense_item_consumers c on c.item_id = i.id

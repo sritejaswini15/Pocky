@@ -48,7 +48,7 @@ src/
                                PhoneNumberForm, AccountCard, icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (splits, form checks), invites, money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), invites, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
@@ -56,6 +56,10 @@ supabase/
   migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
                                group workspace: messages, group links, live updates; group chat; group expenses)
   tests/                       pgTAP database tests
+  functions/                   Edge Functions (Deno)
+    _shared/expense-engine.ts  The expense splitting engine: the one implementation of Split and Dutch (app + server)
+    _shared/create-expense.ts  Creating an expense on the server: request checks, engine, save (I/O passed in)
+    create-group-expense/      The Edge Function the app saves expenses through
 tests/
   support/                     Test-only helpers: fake client and fake Realtime (unit), SMS sink, local stack reader
   integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates, expenses)
@@ -191,10 +195,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ### Tests
 
 ```bash
-npm test                  # unit tests (jsdom, fake client — test-only)
+npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine and its fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (splits, validation, RLS, commit-time checks) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses (app maths = database maths) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
@@ -262,6 +266,14 @@ be committed.
    > Do **not** run `supabase config push` without reviewing it: `config.jsonc` contains
    > local-only settings (fictional test OTP numbers, placeholder Twilio values, and the local
    > SMS-sink hook) that must never reach production. Configure hosted Auth in the dashboard.
+   Then **deploy the Edge Functions** (Phase 4B: expenses are saved through one):
+   ```bash
+   npx supabase functions deploy create-group-expense --no-verify-jwt
+   ```
+   The function checks the caller's session itself with the Auth server, so the gateway's JWT
+   check is off (`--no-verify-jwt`, as in `config.jsonc`). It uses the `SUPABASE_URL` and
+   `SUPABASE_SERVICE_ROLE_KEY` secrets every hosted project provides; nothing else to set. Deploy
+   the migrations and the function together: the app can't add expenses until both are live.
 3. **Authentication → URL Configuration**
    - Site URL: your production URL, e.g. `https://pocky.example.com`
    - Redirect URLs: `https://pocky.example.com/auth/callback` (add any preview/staging URLs too)
@@ -680,7 +692,8 @@ There's no separate messages table to keep in step.
 messages, typing indicators, read receipts and unread counts. A message that hasn't been sent is
 lost if you leave the page before retrying.
 
-**Hosted project:** apply the migration with `npx supabase db push`.
+**Hosted project:** apply the migration with `npx supabase db push` (and, since Phase 4B, deploy
+the Edge Function: see Hosted Supabase setup).
 
 ---
 
@@ -707,24 +720,21 @@ that group chosen. The page (`/app/expenses/new?group=<id>`) has:
   - **Dutch:** item by item. Each item has a name, a price and a quantity, and only the people
     who had it share it. An item with a quantity above one can be **shared equally** (the whole
     amount divided between them) or split **by quantity** (each person says how many they had,
-    and pays unit price × units; all units must be given out). The total is the sum of the items.
-    Everyone in the split must have had at least one item.
+    and pays unit price × units; all units must be given out). Since Phase 4B the total is typed
+    in for Dutch too, and the items must add up to it exactly. Everyone in the split must have
+    had at least one item.
 - **Breakdown** (beside the form on desktop, below it on phones): the total, who paid, each
-  person's share as it will be saved, and whether the shares add up. Saving checks everything
-  first, lists what's missing and puts the cursor on the first problem. Nothing is saved until the
-  whole expense is valid.
+  person's share as it will be saved, and whether the shares add up (more since Phase 4B, see
+  below). Saving checks everything first, lists what's missing and puts the cursor on the first
+  problem. Nothing is saved until the whole expense is valid.
 - After saving, the group page opens with the expense in its feed ("Paid by …, split equally · 3
   people") and the new totals in "Your money here". Other members see it arrive live.
 
 **Exact to the paisa.** Amounts are typed in rupees and converted to integer paise digit by digit
-(`parseRupees`), never through floating point. Shares always add up exactly to the total:
-- Split: everyone gets total ÷ people, rounded down; the leftover paise go one each to the first
-  people in the split (group order). ₹100 between three is ₹33.34, ₹33.33, ₹33.33.
-- Dutch: each item is divided the same way between the people who had it, but its leftover paise
-  go to whoever has received the fewest leftover paise so far in this expense (then group
-  order), so they don't all land on one person. Three ₹1 chais shared by three: ₹1 each.
-- The app (`src/lib/expenses.ts`) and the database use the same rule. The database computes the
-  shares itself; the integration tests check that the two agree on generated bills.
+(`parseRupees`), never through floating point, and shares always add up exactly to the total.
+How shares are calculated, and where, changed in Phase 4B: see **Expense splitting engine** below.
+(In 4A the app and the database each had their own copy of the rules, and leftover paise went to
+the first people in group order.)
 
 **Data model.** All money columns are `bigint` paise.
 - `expenses`: group, who added it (`created_by`), who paid (`paid_by`, a group membership), title,
@@ -751,13 +761,15 @@ that group chosen. The page (`/app/expenses/new?group=<id>`) has:
   Otherwise the transaction fails with `PKY15`.
 - Deleting a group deletes its expenses.
 
-**Saving: `create_group_expense(...)`**, one call that writes the expense, its participants,
-items, who had them, version 1 and the feed card, all or nothing:
+**Saving** writes the expense, its participants, items, who had them, version 1 and the feed card
+in one transaction, all or nothing. Phase 4A did this with `create_group_expense(...)`, which also
+divided the expense in SQL; Phase 4B replaced it with the `create-group-expense` Edge Function and
+the server-only `save_group_expense(...)` (see below). What's checked is unchanged:
 - Only active members of active groups (`42501`; archived groups `PKY03`).
-- Validates every field (`22023`): title 1–60 characters, note up to 500, amount, category, a date
-  from 2000 up to today (a day's grace for time zones), method, 1–100 participants with no
-  repeats, and for Dutch 1–100 items with a name, a whole-paise price above zero, a quantity of
-  1–999, at least one person who had it, units that add up, and everyone in the split on an item.
+- Every field (`22023`): title 1–60 characters, note up to 500, amount, category, a date from
+  2000 up to today (a day's grace for time zones), method, 1–100 participants with no repeats,
+  and for Dutch 1–100 items with a name, a whole-paise price above zero, a quantity of 1–999, at
+  least one person who had it, units that add up, and everyone in the split on an item.
 - The payer and participants must be current or invited members of the group (`PKY14`). The
   items must add up to the total (`PKY15`).
 - A request id makes retries safe: saving the same request again returns the same expense.
@@ -778,4 +790,118 @@ receipts and bill scanning. Until balances exist, "You owe" / "Owed to you" stay
 and delete guards don't consider expenses. A user who is part of an expense can't be deleted from
 the database (Studio or the Admin API) while the expense exists; delete the group first.
 
-**Hosted project:** apply the migration with `npx supabase db push`.
+**Hosted project:** apply the migration with `npx supabase db push` (and, since Phase 4B, deploy
+the Edge Function: see Hosted Supabase setup).
+
+
+## Expense splitting engine (Phase 4B)
+
+How an expense is divided now lives in **one** strongly typed TypeScript module with no imports
+and no I/O: `supabase/functions/_shared/expense-engine.ts`. The Add Expense page runs it for the
+live preview, and the `create-group-expense` Edge Function runs the same file again on the server
+before anything is saved. There is no other copy of the money rules: Phase 4A's SQL calculation
+is gone. Migration: `supabase/migrations/20261211120000_expense_engine.sql`.
+
+```
+Add Expense page ── draft ──▶ evaluateDraft ──▶ calculateExpense (engine) ──▶ live breakdown
+       │
+       └── request (the expense as entered, never shares) ──▶ create-group-expense Edge Function
+             1. verifies the session with the Auth server            (401 unauthenticated)
+             2. caller is an active member, group is active          (403 42501 · 409 PKY03)
+             3. payer is in the group, checked on its own            (422 PKY14)
+             4. calculateExpense (engine) with the group's members   (422 PKY14 / PKY15 / 22023 + issues)
+             5. save_group_expense (service role only, one transaction) ──▶ 200 { id }
+```
+
+**Two methods, and only two.** No unequal, percentage or share-based splitting.
+- **SPLIT:** the total divided equally between the selected participants. ₹1,000 between three is
+  ₹333.34, ₹333.33 and ₹333.33. Works for one person, up to 100 people, and up to ₹10 crore.
+- **DUTCH:** each item (id, name, unit price in paise, quantity, who had it) is divided between
+  only the people who had it: **equally**, or **by quantity** (each person's units; unit price ×
+  units). A person's amount is the sum of their item amounts; together they come to exactly the
+  items total, which must equal the expense amount.
+
+**Rounding: integer paise and largest remainder, nothing else.** Every division gives each
+person `floor(amount × weight ÷ total weight)` (weight 1 for an equal share, their units by
+quantity), then hands out the leftover paise one at a time to the largest remainders. Ties go to
+whoever has received the **fewest leftover paise so far in this expense**, then to the **lowest
+participant id** (membership id). So:
+- amounts always add up exactly; rounding never creates or loses a paisa; nothing is negative;
+- nobody is charged for an item they didn't have;
+- the same input always gives the same result, whatever order people were picked or listed in;
+- across several items, leftover paise spread out instead of landing on one person (three ₹1
+  chais between three: ₹1 each).
+
+*Changed from 4A:* leftover paise used to go to the first people in group order. They now go by
+membership id, so the result can't depend on display order. Expenses already saved keep their
+stored shares; nothing is recalculated.
+
+**Validation** (the engine returns every issue at once, each with a code, a message and where it
+is; allocations are returned only when there are none): the amount (whole paise, above zero, at
+most ₹10 crore, at least a paisa per person for Split); participants (at least one, at most 100,
+no repeats, all in the group); items (1–100, unique ids); each item's name (not empty, ≤60),
+price (whole paise above zero), quantity (1–999) and amount (≤₹10 crore); who had it (someone,
+only people in the expense, nobody twice); units (by quantity: whole numbers that add up to the
+quantity; shared equally: none); an item too small to share; **items that don't add up to the
+expense amount** (`items_total_mismatch`, with `differencePaise`, never adjusted to fit); and
+anyone in a Dutch expense who had nothing.
+
+**Live preview** (the Breakdown):
+- The expense total, the items total (Dutch), what's allocated, what remains (Dutch; "Over the
+  total" when the items come to more), and a status: "Shares add up to ₹…", "Items are ₹… short
+  of the total", and so on.
+- Each person: amount and percentage of the total; for Dutch, also each item they had and what
+  it cost them ("Beer ×2 ₹300").
+- **No amounts while anything about the money is invalid.** People are listed with "—", and the
+  item editor shows no per-person shares, so nothing misleading is ever on screen.
+- Percentages are for display only (`percentTenths`, integer maths, one decimal) and are never
+  used in a calculation; rounded, they needn't add up to 100%.
+- Dutch now needs the total typed in, like Split. The Amount field says what the items come to,
+  and the difference blocks saving ("The items come to ₹850: ₹50 more than the ₹800 total.").
+
+**On the server: never trusting the client.** The app sends the expense as entered
+(`CreateExpenseRequest` in `supabase/functions/_shared/create-expense.ts`): group, request id,
+title, note, category, date, payer, method, total, participants and (Dutch) items with who had
+them. There is no field for shares; anything extra in the body is ignored. The function recomputes
+everything with the engine, validates membership (participants against the group's current and
+invited members; the payer separately, since they needn't be in the split) and then calls
+`public.save_group_expense(...)`. That database function:
+- can be executed by the **service role only** (signed-in users and visitors get `42501`), so
+  allocations can only come from the engine on the server;
+- re-checks, under locks, that the caller is an active member of an active group and that the
+  payer and participants belong to it, plus every field and structure, as 4A did;
+- stores the participants' shares, the items and who had them exactly as given, then runs the
+  consistency check at once (`PKY15` if anything doesn't add up) as well as at commit;
+- keeps 4A's conventions: idempotent per (user, request id), version 1 snapshot, feed card, live
+  `group` and `activity` signals.
+
+The function's errors are `{ error: { code, message, issues? } }`, with the codes the app already
+maps (`42501`, `PKY03`, `PKY14`, `PKY15`, `22023`) plus `unauthenticated` (401) and `internal`
+(500, details never passed on). `createGroupExpense` (`src/lib/expenses.ts`) calls it with
+`supabase.functions.invoke`.
+
+**Tests**
+- Engine (`supabase/functions/_shared/expense-engine.test.ts`, run by `npm test`): Split (₹1,000
+  ÷ 3, one person, 100 people, ₹10 crore, selected people only, order independence, invalid
+  amounts and participants); Dutch (items shared by some, by quantity, mixed, leftover paise
+  across items, assignment changes, mismatched totals with the difference, everyone on an item,
+  every invalid item); and **fast-check properties**: shares add up and differ by at most a paisa,
+  nothing negative, nobody pays for what they didn't have, determinism and order independence,
+  exact mismatch differences, correct results when who had an item changes, and no allocations
+  ever returned for invalid input.
+- Server handler (`create-expense.test.ts`): sessions, membership, archived groups, the payer
+  checked on its own, outsiders, mismatches, client-sent shares ignored, error mapping.
+- App (`src/lib/expenses.test.ts`, `AddExpensePage.test.tsx`): the form's messages, the preview,
+  and that the server saves exactly what the preview shows. The unit tests' fake backend runs the
+  real server handler.
+- Database (`group_expenses.test.sql`): `save_group_expense` is service-role only, stores what
+  it's given, refuses inconsistent shares (`PKY15`), and the 4A rules still hold.
+- Integration and e2e: through the real Edge Function on the local stack.
+
+**Running locally:** `npm run db:start` also starts the Edge Functions runtime, which serves
+`supabase/functions` (config in `supabase/config.jsonc` under `edge_runtime` and `functions`).
+After changing a function, restart the stack (`npx supabase stop && npm run db:start`) if the
+change doesn't show up.
+
+**Not included:** settlements, debt simplification, UPI, balance transfers and settlement history
+(later phases), and editing expenses.
