@@ -14,8 +14,10 @@ Intelligent group expense manager and personal finance tracker.
 6. Group chat (Phase 3D): members message each other in real time inside each group, alongside
    the group's events and money cards; messages show while they're sending, and failed ones can
    be retried.
+7. Group expenses (Phase 4A): add an expense to a group, split equally (Split) or item by item
+   (Dutch), with a live breakdown of every share; stored in integer paise, exact to the paisa.
 
-Expense calculations, ledgers, settlements, bill scanning and insights are later
+Balances from expenses (who owes whom), ledgers, settlements, bill scanning and insights are later
 phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty states
 for them, never sample data.
 
@@ -38,25 +40,25 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info), Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info), Add expense, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
-                               states, OtpInput,
+                               expenses/ (Add expense fields, Dutch item editor, live breakdown), states, OtpInput,
                                PhoneNumberForm, AccountCard, icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, invites, money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (splits, form checks), invites, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
   config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
   migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
-                               group workspace: messages, group links, live updates; group chat)
+                               group workspace: messages, group links, live updates; group chat; group expenses)
   tests/                       pgTAP database tests
 tests/
   support/                     Test-only helpers: fake client and fake Realtime (unit), SMS sink, local stack reader
-  integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates)
+  integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates, expenses)
   e2e/                         Playwright browser tests
 ```
 
@@ -73,6 +75,7 @@ tests/
 | `/app/groups/:id`| signed-in member of that group       | The group's workspace: header (members, invite, settings), your money in the group, live activity feed and messages |
 | `/app/groups/:id/info` | signed-in member of that group | Group info: description, members, admins, invite link, settings; edit, archive / restore, leave, delete; add people, invitations, roles, removal |
 | `/join#<token>`  | anyone with an invitation or group link | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
+| `/app/expenses/new?group=<id>` | signed-in | Add an expense to one of your active groups (the group is preselected from the link, or chosen on the page) |
 | `/app/expenses`, `/app/ledgers`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
@@ -111,8 +114,10 @@ remote('groups:dashboard', async ({ client, userId, signal }) => /* list_my_grou
 The components already handle the loading (skeleton), error (retry) and data states. Those states are
 covered by unit tests using test-only fixtures. Amounts are integer paise, formatted by
 `formatPaise`. The real data today is the user's profile (name, avatar, verified contact details)
-and their groups. Group balances read "All settled" because no expenses can be recorded yet (see
-[Groups](#groups-phase-3a)). Every other money figure is still a labelled empty state.
+and their groups, with each group's total spending and what you paid (Phase 4A). Group balances
+still read "All settled": expenses are recorded, but turning them into who-owes-whom is the ledger
+phase (see [Group expenses](#group-expenses-phase-4a)). Every other money figure is still a
+labelled empty state.
 
 ---
 
@@ -188,8 +193,8 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only)
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (splits, validation, RLS, commit-time checks) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses (app maths = database maths) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
@@ -462,9 +467,11 @@ Office Colleagues. Migration: `supabase/migrations/20261206120000_create_groups.
 - **Money guard.** A group with outstanding balances can never be deleted: `delete_group`
   refuses it, and a `before delete` trigger refuses it on every path, Studio included. A member
   with an outstanding balance can't leave.
-  Balances come from `private.member_balance_paise()`. There is no ledger yet, so it returns 0,
-  which is accurate because no expenses can exist yet. The ledger phase replaces that one
-  function and every guard and card uses the new values.
+  Balances come from `private.member_balance_paise()`. There is no ledger yet, so it returns 0.
+  Since Phase 4A expenses exist, but they don't change balances yet (by design: balances are the
+  ledger phase), so these guards don't yet stop a member who owes from leaving, or a group with
+  expenses from being deleted. The ledger phase replaces that one function and every guard and
+  card uses the new values.
 
 Errors the app maps to messages: `42501` not allowed, `23514` invalid value, `PKY01`
 outstanding balance, `PKY02` last member can't leave, `PKY03` group is archived.
@@ -553,11 +560,11 @@ Migration: `supabase/migrations/20261208120000_group_workspace.sql`.
 - **Header:** name, icon and colour, status and your role; member avatars and count (linking to
   group info); **Invite** (for people who may add members); **Info & settings**.
 - **Your money here:** total group spending, what you paid, what you owe, what you're owed,
-  pending expenses and outstanding settlements. "You owe" and "Owed to you" come from the
-  database's balance function (`private.member_balance_paise`), which is 0 until the ledger
-  exists. The other four need tables that later phases add (expenses, approvals, settlements), so
-  they say which phase brings them instead of showing a made-up figure. Nothing is calculated
-  here: expense logic is a later phase.
+  pending expenses and outstanding settlements. Total spending and what you paid add up the
+  group's expenses (Phase 4A). "You owe" and "Owed to you" come from the database's balance
+  function (`private.member_balance_paise`), which is 0 until the ledger exists. Pending expenses
+  and settlements need tables that later phases add (approvals, settlements), so they say which
+  phase brings them instead of showing a made-up figure.
 - **Activity:** a chat-style feed, oldest at the top. It holds messages, money cards and changes
   to the group (joined, left, renamed and so on).
   - It loads 30 items at a time, with "Show earlier activity" for more.
@@ -583,9 +590,9 @@ post them through `post_group_message(group, body, request_id)`:
 - Members who join later can read earlier messages, like the rest of the group's history.
   Messages can't be edited or deleted yet.
 
-**Money events.** The feed already displays `expense_created`, `expense_approved`,
-`expense_disputed`, `payment_recorded` and `settlement_completed`. Nothing writes them yet; the
-expense, approval and settlement phases will. The contract, enforced by a constraint:
+**Money events.** The feed displays `expense_created`, `expense_approved`,
+`expense_disputed`, `payment_recorded` and `settlement_completed`. `create_group_expense` writes
+`expense_created` (Phase 4A); the approval and settlement phases will write the others. The contract, enforced by a constraint:
 `details.amount_paise` must be a whole number of paise from 1 to 10^13. The details may also hold
 a `title`, an `expense_id`, a `user_id` (the other person, such as who was paid) and a `reason`
 (for disputes).
@@ -675,3 +682,100 @@ lost if you leave the page before retrying.
 
 **Hosted project:** apply the migration with `npx supabase db push`.
 
+---
+
+## Group expenses (Phase 4A)
+
+Members add expenses to their groups and choose how each one is split. Migration:
+`supabase/migrations/20261210120000_group_expenses.sql`. Balances, settlements, payments and
+debt simplification are later phases: an expense is recorded with everyone's exact share, but it
+doesn't change anyone's balance yet.
+
+**In the app.** **Add expense** on a group's page, in the + sheet (phones) or the sidebar's Add
+expense sheet (desktop), and in the dashboard's quick actions. From inside a group it opens with
+that group chosen. The page (`/app/expenses/new?group=<id>`) has:
+- **Details:** the group, what it was for (title), the total amount, the date (today by default,
+  never in the future), a category (food, groceries, travel, stay, fun, shopping, bills, other),
+  who paid and an optional note.
+- **Who paid** is anyone in the group, including someone invited by phone who hasn't joined yet.
+  It's independent of who added the expense and of who's in the split: you can record what
+  someone else paid, and the payer doesn't have to be in the split.
+- **Split between:** everyone in the group is in by default. Tap someone to leave them out, or
+  use Select all / Clear all. People who left or were removed can't be chosen.
+- **Two methods, as tabs:**
+  - **Split:** the total divided equally between the people in the split.
+  - **Dutch:** item by item. Each item has a name, a price and a quantity, and only the people
+    who had it share it. An item with a quantity above one can be **shared equally** (the whole
+    amount divided between them) or split **by quantity** (each person says how many they had,
+    and pays unit price × units; all units must be given out). The total is the sum of the items.
+    Everyone in the split must have had at least one item.
+- **Breakdown** (beside the form on desktop, below it on phones): the total, who paid, each
+  person's share as it will be saved, and whether the shares add up. Saving checks everything
+  first, lists what's missing and puts the cursor on the first problem. Nothing is saved until the
+  whole expense is valid.
+- After saving, the group page opens with the expense in its feed ("Paid by …, split equally · 3
+  people") and the new totals in "Your money here". Other members see it arrive live.
+
+**Exact to the paisa.** Amounts are typed in rupees and converted to integer paise digit by digit
+(`parseRupees`), never through floating point. Shares always add up exactly to the total:
+- Split: everyone gets total ÷ people, rounded down; the leftover paise go one each to the first
+  people in the split (group order). ₹100 between three is ₹33.34, ₹33.33, ₹33.33.
+- Dutch: each item is divided the same way between the people who had it, but its leftover paise
+  go to whoever has received the fewest leftover paise so far in this expense (then group
+  order), so they don't all land on one person. Three ₹1 chais shared by three: ₹1 each.
+- The app (`src/lib/expenses.ts`) and the database use the same rule. The database computes the
+  shares itself; the integration tests check that the two agree on generated bills.
+
+**Data model.** All money columns are `bigint` paise.
+- `expenses`: group, who added it (`created_by`), who paid (`paid_by`, a group membership), title,
+  note (`description`), `total_amount_paise` (₹0.01 to ₹10 crore), category, `expense_date`,
+  `split_type` (`SPLIT` or `DUTCH`), timestamps, and the creator's retry key.
+- `expense_participants`: who is in the split, in order, with each person's `share_paise`.
+- `expense_items` (Dutch): name, `unit_price_paise`, `quantity` (1–999), `amount_paise`
+  (generated: price × quantity) and `split_method` (`equal` or `units`).
+- `expense_item_consumers` (Dutch): who had each item, their `units` (by quantity only) and
+  their `share_paise`.
+- `expense_versions`: version 1 is written with the expense, holding a full JSON snapshot
+  (expense, participants, items and who had them), ready for editing in a later phase.
+- People are group **memberships** (`group_members.id`), not accounts, so invited people can pay
+  and take part. When an invited person joins, it's the same membership. If they verify the
+  invited number while already in the group under another number, their expense rows move to
+  their membership and shares on the same item are combined.
+
+**Integrity**, enforced by the database whoever writes (Studio included):
+- Foreign keys tie the payer, the participants and the people on items to memberships of the
+  expense's own group, and the people on items to the expense's participants.
+- Deferred checks at commit: participants' shares add up to the total; a Split has no items; a
+  Dutch expense's items add up to the total, each item's shares add up to its amount, by-quantity
+  units add up to its quantity, and each participant's share is the sum of their item shares.
+  Otherwise the transaction fails with `PKY15`.
+- Deleting a group deletes its expenses.
+
+**Saving: `create_group_expense(...)`**, one call that writes the expense, its participants,
+items, who had them, version 1 and the feed card, all or nothing:
+- Only active members of active groups (`42501`; archived groups `PKY03`).
+- Validates every field (`22023`): title 1–60 characters, note up to 500, amount, category, a date
+  from 2000 up to today (a day's grace for time zones), method, 1–100 participants with no
+  repeats, and for Dutch 1–100 items with a name, a whole-paise price above zero, a quantity of
+  1–999, at least one person who had it, units that add up, and everyone in the split on an item.
+- The payer and participants must be current or invited members of the group (`PKY14`). The
+  items must add up to the total (`PKY15`).
+- A request id makes retries safe: saving the same request again returns the same expense.
+- The group's private live channel gets `group` (spending changed) and `activity` (new card).
+
+**Who can see what** (`supabase/tests/group_expenses.test.sql`): active members read their
+groups' expenses, participants, items, who had them and versions (RLS). Outsiders, people who
+left, removed members and signed-out visitors see none. Nobody writes these tables directly; the
+creator's retry key isn't readable.
+
+Errors the app maps to messages: `42501` not allowed, `PKY03` group is archived, `PKY14` someone
+isn't in the group any more (the page reloads the members), `PKY15` amounts don't add up,
+`22023` / `23514` details not accepted.
+
+**Not included yet:** editing or deleting expenses, viewing an expense's details, balances
+(who owes whom), settlements, payments, UPI, debt simplification, personal (non-group) expenses,
+receipts and bill scanning. Until balances exist, "You owe" / "Owed to you" stay ₹0 and the leave
+and delete guards don't consider expenses. A user who is part of an expense can't be deleted from
+the database (Studio or the Admin API) while the expense exists; delete the group first.
+
+**Hosted project:** apply the migration with `npx supabase db push`.

@@ -15,6 +15,7 @@ import {
   type GroupActivity,
   type MoneyActivityKind,
 } from '../../lib/groups'
+import { expenseCardFacts } from '../../lib/expenses'
 import { formatPaise } from '../../lib/money'
 import { ArrowDownIcon, CheckIcon, FlagIcon, ReceiptIcon, RetryIcon, SendIcon, SettleIcon, WalletIcon } from '../icons'
 import { EmptyState, SectionError, Skeleton, TINTS } from '../states'
@@ -387,6 +388,8 @@ function MoneyItem({ item, me }: { item: GroupActivity & { kind: MoneyActivityKi
   const style = MONEY[item.kind]
   const amount = activityAmount(item)
   const reason = typeof item.details.reason === 'string' && item.details.reason.trim() ? item.details.reason.trim() : null
+  const facts = item.kind === 'expense_created' ? expenseCardFacts(item, me) : null
+  const meta = facts ? [facts.paidBy, facts.split].filter(Boolean).join(' · ') : ''
   return (
     <li className="flex justify-center">
       <article aria-labelledby={id} className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-panel shadow-soft">
@@ -399,8 +402,16 @@ function MoneyItem({ item, me }: { item: GroupActivity & { kind: MoneyActivityKi
         </div>
         <div className="flex items-start justify-between gap-3 px-3.5 py-3">
           <div className="min-w-0">
-            <p className="m-0 font-extrabold break-words">{activityTitle(item) ?? style.fallbackTitle}</p>
+            <p className="m-0 font-extrabold break-words">
+              {facts?.category && (
+                <span role="img" aria-label={facts.category.label} className="mr-1.5">
+                  {facts.category.emoji}
+                </span>
+              )}
+              {activityTitle(item) ?? style.fallbackTitle}
+            </p>
             <p className="mt-0.5 mb-0 text-sm text-mute">{activityText(item, me)}</p>
+            {meta && <p className="mt-0.5 mb-0 text-[13px] font-bold text-mute">{meta}</p>}
             {reason && <p className="mt-1 mb-0 text-sm break-words">“{reason}”</p>}
           </div>
           {amount !== null && <b className="shrink-0 text-xl font-black">{formatPaise(amount)}</b>}

@@ -62,6 +62,9 @@ export type FakeActivityInput = Omit<FakeActivityRow, 'id' | 'actor_avatar_emoji
 
 type FakeGroupLink = { token: string; expires_at: string; created_at: string; created_by_name: string | null }
 
+/** An expense saved through create_group_expense (the arguments as sent, plus its id). */
+export type FakeExpense = { id: string; group_id: string; total_paise: number; paid_by: string; args: Record<string, unknown> }
+
 /** A registered Pocky user the fake knows about (found by phone; suggested if `known`). */
 export type FakePerson = { id: string; name: string; emoji: string | null; phone: string; known?: boolean }
 
@@ -80,6 +83,7 @@ export type FakeInviteRow = {
 
 let idSeq = 0
 export const fakeGroupId = () => `00000000-0000-4000-8000-${String(++idSeq).padStart(12, '0')}`
+const fakeExpenseId = () => `00000000-0000-4000-a000-${String(++idSeq).padStart(12, '0')}`
 const fakeMemberId = () => `00000000-0000-4000-9000-${String(++idSeq).padStart(12, '0')}`
 
 /** A valid-looking 43-character invitation token, different each time. */
@@ -139,6 +143,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const invites = new Map<string, FakeInviteRow>()
   const links = new Map<string, FakeGroupLink>()
   const messageRequests = new Map<string, number>()
+  const expenses: FakeExpense[] = []
+  const expenseRequests = new Map<string, string>()
   const holds = new Map<string, Promise<void>>()
   const calls: { fn: string; args: Record<string, unknown> }[] = []
   let activitySeq = 0
@@ -185,11 +191,15 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
 
   function listRow(g: FakeGroupRow) {
     const list = listOf(g.id)
+    const mine = myRow(g.id)?.member_id
+    const spent = expenses.filter((e) => e.group_id === g.id)
     return {
       ...g,
       member_count: list.filter((m) => m.status === 'active').length || 1,
       pending_count: list.filter((m) => m.status === 'pending').length,
       can_add_members: canAdd(g),
+      total_spent_paise: spent.reduce((sum, e) => sum + e.total_paise, 0),
+      my_paid_paise: spent.filter((e) => e.paid_by === mine).reduce((sum, e) => sum + e.total_paise, 0),
       last_activity: activity.get(g.id)?.[0] ?? null,
     }
   }
@@ -242,6 +252,40 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       const row = log(g.id, 'message', {}, null, body)
       if (requestId) messageRequests.set(requestId, row.id)
       return { data: row.id, error: null }
+    },
+    create_group_expense: (args) => {
+      const g = find(args.p_group_id)
+      if (!g || !myRow(g.id)) return notAllowed
+      const requestId = args.p_request_id as string
+      const repeat = expenseRequests.get(requestId)
+      if (repeat) return { data: repeat, error: null }
+      if (g.status === 'archived') return fail('PKY03')
+      const inGroup = (id: unknown) => listOf(g.id).find((m) => m.member_id === id && (m.status === 'active' || m.status === 'pending'))
+      const participants = args.p_participants as string[]
+      if (!participants?.length || !participants.every(inGroup)) return participants?.length ? fail('PKY14') : fail('22023')
+      const payer = inGroup(args.p_paid_by)
+      if (!payer) return fail('PKY14')
+      const total = args.p_total_paise as number
+      if (!Number.isSafeInteger(total) || total < 1) return fail('22023')
+      const expense: FakeExpense = { id: fakeExpenseId(), group_id: g.id, total_paise: total, paid_by: payer.member_id, args: structuredClone(args) }
+      expenses.push(expense)
+      expenseRequests.set(requestId, expense.id)
+      log(
+        g.id,
+        'expense_created',
+        {
+          expense_id: expense.id,
+          title: args.p_title,
+          amount_paise: total,
+          category: args.p_category,
+          split_type: args.p_split_type,
+          participant_count: participants.length,
+          payer_member_id: payer.member_id,
+          ...(payer.user_id ? { user_id: payer.user_id } : { name: payer.full_name }),
+        },
+        payer.full_name,
+      )
+      return { data: expense.id, error: null }
     },
     get_group_invite_link: (args) => {
       const g = find(args.p_group_id)
@@ -557,6 +601,10 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     },
     members(groupId: string) {
       return listOf(groupId)
+    },
+    /** Expenses saved so far, oldest first. */
+    get expenses() {
+      return expenses
     },
     get groups() {
       return groups

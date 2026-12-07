@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import { Link, useMatch } from 'react-router'
 import { featureName, type FeatureKey } from '../data/features'
 import { useCreateGroup } from './groups/CreateGroup'
 import { Modal } from './Modal'
@@ -14,10 +15,12 @@ export type CreateAction = {
   tint: string
   /** The feature this action still needs. Until it exists the action says so instead of pretending. */
   comingWith?: FeatureKey
+  /** A page the action opens (instead of a dialog). */
+  to?: string
 }
 
 export const CREATE_ACTIONS: CreateAction[] = [
-  { key: 'add-expense', label: 'Add expense', description: 'Log a personal or shared expense', emoji: '🧾', tint: TINTS.peach, comingWith: 'expenses' },
+  { key: 'add-expense', label: 'Add expense', description: 'Split a bill with one of your groups', emoji: '🧾', tint: TINTS.peach, to: '/app/expenses/new' },
   { key: 'create-group', label: 'Create group', description: 'For a trip, a flat, a dinner club…', emoji: '👯', tint: TINTS.lavender },
   { key: 'scan-bill', label: 'Scan bill', description: 'Snap a receipt to fill in the details', emoji: '📷', tint: TINTS.sky, comingWith: 'bill-scan' },
 ]
@@ -35,7 +38,8 @@ const actionClass = (layout: Layout) =>
   )
 
 /**
- * A create action. One that works runs `onDone` (e.g. to close a sheet) and then does its thing.
+ * A create action. One that works runs `onDone` (e.g. to close a sheet) and then does its thing:
+ * opens a dialog, or a page (Add expense, for the group you're in if you're in one).
  * One whose feature isn't built yet is visible, focusable, clearly marked "Coming soon", and explains
  * itself when pressed. It never pretends to work.
  */
@@ -43,7 +47,16 @@ export function CreateActionButton({ action, layout, onDone }: { action: CreateA
   const toast = useToast()
   const { openCreateGroup } = useCreateGroup()
   const descId = useId()
+  const inGroup = useMatch('/app/groups/:groupId/*')?.params.groupId ?? null
   const comingWith = action.comingWith
+
+  if (action.to && !comingWith) {
+    return (
+      <Link to={inGroup ? `${action.to}?group=${encodeURIComponent(inGroup)}` : action.to} onClick={onDone} aria-describedby={descId} className={actionClass(layout)}>
+        <ActionContent action={action} descId={descId} />
+      </Link>
+    )
+  }
 
   const run = () => {
     if (comingWith) {
@@ -63,6 +76,15 @@ export function CreateActionButton({ action, layout, onDone }: { action: CreateA
       onClick={run}
       className={actionClass(layout)}
     >
+      <ActionContent action={action} descId={descId} />
+    </button>
+  )
+}
+
+function ActionContent({ action, descId }: { action: CreateAction; descId: string }) {
+  const comingWith = action.comingWith
+  return (
+    <>
       <span
         aria-hidden="true"
         className={cx('grid size-10 shrink-0 place-items-center rounded-full text-xl', comingWith && 'opacity-80')}
@@ -78,7 +100,7 @@ export function CreateActionButton({ action, layout, onDone }: { action: CreateA
           {action.description}
         </span>
       </span>
-    </button>
+    </>
   )
 }
 
@@ -90,7 +112,7 @@ export function QuickAddSheet({ open, onClose }: { open: boolean; onClose: () =>
       onClose={onClose}
       variant="sheet"
       title="Add to Pocky"
-      description="Start a group now. Adding expenses and scanning bills are on their way."
+      description="Add a group expense or start a new group. Scanning bills is on its way."
     >
       <div className="grid gap-2">
         {CREATE_ACTIONS.map((action) => (

@@ -87,12 +87,13 @@ describe('AppShell navigation', () => {
     const bottom = await screen.findByRole('navigation', { name: 'Bottom' })
     await user.click(within(bottom).getByRole('button', { name: 'Add' }))
     const sheet = screen.getByRole('dialog', { name: 'Add to Pocky' })
-    for (const name of ['Add expense', 'Scan bill']) {
-      const action = within(sheet).getByRole('button', { name: new RegExp(name) })
-      expect(action).toHaveAttribute('aria-disabled', 'true')
-      expect(action).toHaveTextContent('Coming soon')
-    }
-    await user.click(within(sheet).getByRole('button', { name: /scan bill/i }))
+    const scan = within(sheet).getByRole('button', { name: /scan bill/i })
+    expect(scan).toHaveAttribute('aria-disabled', 'true')
+    expect(scan).toHaveTextContent('Coming soon')
+    const add = within(sheet).getByRole('link', { name: /add expense/i })
+    expect(add).toHaveAttribute('href', '/app/expenses/new')
+    expect(add).not.toHaveTextContent('Coming soon')
+    await user.click(scan)
     expect(await screen.findByText('Scan bill arrives with bill scanning in an upcoming update.')).toBeInTheDocument()
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'Add to Pocky' })).not.toBeInTheDocument()
@@ -110,6 +111,17 @@ describe('AppShell navigation', () => {
     await user.click(create)
     expect(screen.queryByRole('dialog', { name: 'Add to Pocky' })).not.toBeInTheDocument()
     expect(await screen.findByRole('dialog', { name: 'Create a group' })).toBeInTheDocument()
+  })
+
+  it('"Add expense" in the add sheet closes it and opens the new-expense page', async () => {
+    const user = userEvent.setup()
+    renderApp('/app', signedIn())
+    const bottom = await screen.findByRole('navigation', { name: 'Bottom' })
+    await user.click(within(bottom).getByRole('button', { name: 'Add' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Add to Pocky' })).getByRole('link', { name: /add expense/i }))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/app/expenses/new'))
+    expect(screen.queryByRole('dialog', { name: 'Add to Pocky' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Add an expense' })).toBeInTheDocument()
   })
 
   it('the desktop "Add expense" button opens the same sheet', async () => {

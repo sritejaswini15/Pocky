@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { SmsSink } from '../support/sms-sink'
 import { readLocalStack } from '../support/local-stack'
-import { adminClient, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { adminClient, backdateOtp, dbClient, deleteUsers, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 type Signal = { event: string; payload: Record<string, unknown> }
@@ -192,6 +192,13 @@ describe('live group updates', () => {
 
 /** The same user on a new client (as on another device), so the channel is joined from scratch. */
 async function signInAgain(person: Person): Promise<Person> {
+  // Past the 60 s resend interval since their first sign-in, however quickly the tests ran.
+  const db = await dbClient()
+  try {
+    await backdateOtp(db, person.phone, 61)
+  } finally {
+    await db.end()
+  }
   const { client } = await signInWithPhone(sink, person.phone)
   return { ...person, client }
 }

@@ -13,6 +13,7 @@ import { GroupLayout } from './pages/GroupLayout'
 import { GroupPage } from './pages/GroupPage'
 import { GroupsPage } from './pages/GroupsPage'
 import { JoinPage } from './pages/JoinPage'
+import { AddExpensePage } from './pages/AddExpensePage'
 import {
   AppNotFoundPage,
   ExpensesPage,
@@ -69,6 +70,8 @@ export function AppRoutes() {
           <Route path="info" element={<GroupInfoPage />} />
         </Route>
         <Route path="expenses" element={<ExpensesPage />} />
+        {/* Add an expense to a group (?group=<id> preselects it). */}
+        <Route path="expenses/new" element={<AddExpensePage />} />
         <Route path="ledgers" element={<LedgersPage />} />
         <Route path="settlements" element={<SettlementsPage />} />
         <Route path="insights" element={<InsightsPage />} />

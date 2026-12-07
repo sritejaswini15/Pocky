@@ -11,16 +11,17 @@ type Figure = { kind: 'money'; paise: number } | { kind: 'unavailable'; feature:
 type Row = { id: string; label: string; icon: ComponentType<{ className?: string }>; tint: string; figure: Figure }
 
 /**
- * The user's money in this group. Balances come from the database's balance function (the same
- * one the leave and delete guards use); it is zero until expense tracking exists. Spending,
- * pending expenses and settlements have no tables yet, so they say when they arrive instead of
+ * The user's money in this group. Spending and what you paid add up the group's expenses.
+ * Balances come from the database's balance function (the same one the leave and delete guards
+ * use); it stays zero until group balances are worked out from expenses in a later update.
+ * Pending expenses and settlements have no tables yet, so they say when they arrive instead of
  * showing a number.
  */
 function rows(group: Group): Row[] {
   const balance = group.myBalancePaise
   return [
-    { id: 'total', label: 'Total group spending', icon: ReceiptIcon, tint: TINTS.peach, figure: { kind: 'unavailable', feature: 'expenses' } },
-    { id: 'paid', label: 'You paid', icon: WalletIcon, tint: TINTS.lavender, figure: { kind: 'unavailable', feature: 'expenses' } },
+    { id: 'total', label: 'Total group spending', icon: ReceiptIcon, tint: TINTS.peach, figure: { kind: 'money', paise: group.totalSpentPaise } },
+    { id: 'paid', label: 'You paid', icon: WalletIcon, tint: TINTS.lavender, figure: { kind: 'money', paise: group.myPaidPaise } },
     { id: 'owe', label: 'You owe', icon: ArrowUpRightIcon, tint: TINTS.blush, figure: { kind: 'money', paise: Math.max(0, -balance) } },
     { id: 'owed', label: 'Owed to you', icon: ArrowDownLeftIcon, tint: TINTS.mint, figure: { kind: 'money', paise: Math.max(0, balance) } },
     { id: 'pending', label: 'Pending expenses', icon: ClockIcon, tint: TINTS.butter, figure: { kind: 'unavailable', feature: 'approvals' } },

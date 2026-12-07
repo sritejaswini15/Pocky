@@ -5,7 +5,143 @@ export type Database = {
   
   "public": {
           Tables: {
-            "group_activity": {
+            "expense_item_consumers": {
+                  Row: {
+                    "expense_id": string,"group_id": string,"item_id": string,"member_id": string,"share_paise": number,"units": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "expense_id": string,"group_id": string,"item_id": string,"member_id": string,"share_paise": number,"units"?: number | null
+                  }
+                  Update: {
+                    "expense_id"?: string,"group_id"?: string,"item_id"?: string,"member_id"?: string,"share_paise"?: number,"units"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_item_consumers_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "expense_item_consumers_item"
+      columns: ["item_id","expense_id"]
+isOneToOne: false
+      referencedRelation: "expense_items"
+      referencedColumns: ["id","expense_id"]
+    },{
+      foreignKeyName: "expense_item_consumers_participant"
+      columns: ["expense_id","member_id"]
+isOneToOne: false
+      referencedRelation: "expense_participants"
+      referencedColumns: ["expense_id","member_id"]
+    }
+                  ]
+                },"expense_items": {
+                  Row: {
+                    "amount_paise": number | null,"expense_id": string,"group_id": string,"id": string,"name": string,"position": number,"quantity": number,"split_method": string,"unit_price_paise": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise"?: never,"expense_id": string,"group_id": string,"id"?: string,"name": string,"position": number,"quantity": number,"split_method"?: string,"unit_price_paise": number
+                  }
+                  Update: {
+                    "amount_paise"?: never,"expense_id"?: string,"group_id"?: string,"id"?: string,"name"?: string,"position"?: number,"quantity"?: number,"split_method"?: string,"unit_price_paise"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_items_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"expense_participants": {
+                  Row: {
+                    "expense_id": string,"group_id": string,"member_id": string,"position": number,"share_paise": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "expense_id": string,"group_id": string,"member_id": string,"position": number,"share_paise": number
+                  }
+                  Update: {
+                    "expense_id"?: string,"group_id"?: string,"member_id"?: string,"position"?: number,"share_paise"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_participants_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "expense_participants_member_in_group"
+      columns: ["member_id","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"expense_versions": {
+                  Row: {
+                    "created_at": string,"created_by": string | null,"expense_id": string,"expense_snapshot": NonNullable<Json>,"group_id": string,"id": string,"version_number": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"created_by"?: string | null,"expense_id": string,"expense_snapshot": NonNullable<Json>,"group_id": string,"id"?: string,"version_number": number
+                  }
+                  Update: {
+                    "created_at"?: string,"created_by"?: string | null,"expense_id"?: string,"expense_snapshot"?: NonNullable<Json>,"group_id"?: string,"id"?: string,"version_number"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_versions_created_by_fkey"
+      columns: ["created_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "expense_versions_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"expenses": {
+                  Row: {
+                    "category": string,"created_at": string,"created_by": string | null,"creation_request_id": string | null,"description": string | null,"expense_date": string,"group_id": string,"id": string,"paid_by": string,"split_type": string,"title": string,"total_amount_paise": number,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "category": string,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"expense_date": string,"group_id": string,"id"?: string,"paid_by": string,"split_type": string,"title": string,"total_amount_paise": number,"updated_at"?: string
+                  }
+                  Update: {
+                    "category"?: string,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"expense_date"?: string,"group_id"?: string,"id"?: string,"paid_by"?: string,"split_type"?: string,"title"?: string,"total_amount_paise"?: number,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expenses_created_by_fkey"
+      columns: ["created_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "expenses_group_id_fkey"
+      columns: ["group_id"]
+isOneToOne: false
+      referencedRelation: "groups"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "expenses_payer_in_group"
+      columns: ["paid_by","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"group_activity": {
                   Row: {
                     "actor_id": string | null,"body": string | null,"created_at": string,"details": NonNullable<Json>,"group_id": string,"id": number,"kind": string,"request_id": string | null
                   }
@@ -123,6 +259,9 @@ isOneToOne: false
 "create_group":
 { Args: { "p_description"?: string,"p_emoji": string,"p_name": string,"p_request_id": string,"p_theme": string }; Returns: string
                            },
+"create_group_expense":
+{ Args: { "p_category": string,"p_description"?: string,"p_expense_date": string,"p_group_id": string,"p_items"?: Json,"p_paid_by": string,"p_participants": (string)[],"p_request_id": string,"p_split_type": string,"p_title": string,"p_total_paise": number }; Returns: string
+                           },
 "create_group_invite_link":
 { Args: { "p_group_id": string,"p_reset"?: boolean }; Returns: {
               "expires_at": string,"token": string
@@ -159,7 +298,7 @@ isOneToOne: false
                            },
 "list_my_groups":
 { Args: Record<PropertyKey, never>; Returns: {
-              "archived_at": string,"can_add_members": boolean,"created_at": string,"created_by": string,"description": string,"emoji": string,"id": string,"joined_at": string,"last_activity": Json,"member_count": number,"members_can_add": boolean,"my_balance_paise": number,"my_role": string,"name": string,"pending_count": number,"status": string,"theme": string,"updated_at": string
+              "archived_at": string,"can_add_members": boolean,"created_at": string,"created_by": string,"description": string,"emoji": string,"id": string,"joined_at": string,"last_activity": Json,"member_count": number,"members_can_add": boolean,"my_balance_paise": number,"my_paid_paise": number,"my_role": string,"name": string,"pending_count": number,"status": string,"theme": string,"total_spent_paise": number,"updated_at": string
             }[]
                            },
 "post_group_message":

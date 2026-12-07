@@ -48,13 +48,14 @@ describe('GroupPage (workspace)', () => {
     expect(screen.getByRole('link', { name: '2 members' })).toHaveAttribute('href', `/app/groups/${g.id}/info`)
     expect(screen.getByRole('link', { name: /info & settings/i })).toHaveAttribute('href', `/app/groups/${g.id}/info`)
     expect(screen.getByRole('button', { name: 'Invite' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Add expense' })).toHaveAttribute('href', `/app/expenses/new?group=${g.id}`)
 
     const money = screen.getByRole('region', { name: 'Your money here' })
     const figure = (label: string) => within(money).getByText(label).closest('li')!
     expect(figure('You owe')).toHaveTextContent('₹0')
     expect(figure('Owed to you')).toHaveTextContent('₹0')
-    expect(figure('Total group spending')).toHaveTextContent('Arrives with expense tracking')
-    expect(figure('You paid')).toHaveTextContent('Arrives with expense tracking')
+    expect(figure('Total group spending')).toHaveTextContent('₹0')
+    expect(figure('You paid')).toHaveTextContent('₹0')
     expect(figure('Pending expenses')).toHaveTextContent('Arrives with expense approvals')
     expect(figure('Outstanding settlements')).toHaveTextContent('Arrives with settlements')
 

@@ -217,6 +217,10 @@ export type Group = {
   canAddMembers: boolean
   /** Integer paise. Positive: the user gets money back. Negative: the user owes. */
   myBalancePaise: number
+  /** What the group's expenses add up to, in paise. */
+  totalSpentPaise: number
+  /** What the user has paid for the group's expenses, in paise. */
+  myPaidPaise: number
   lastActivity: GroupActivity | null
 }
 
@@ -239,6 +243,8 @@ const groupSchema = z
     pending_count: z.number().int(),
     can_add_members: z.boolean(),
     my_balance_paise: z.number().int(),
+    total_spent_paise: z.number().int(),
+    my_paid_paise: z.number().int(),
     last_activity: activitySchema.nullable(),
   })
   .transform(
@@ -260,6 +266,8 @@ const groupSchema = z
       membersCanAdd: g.members_can_add,
       canAddMembers: g.can_add_members,
       myBalancePaise: g.my_balance_paise,
+      totalSpentPaise: g.total_spent_paise,
+      myPaidPaise: g.my_paid_paise,
       lastActivity: g.last_activity,
     }),
   )

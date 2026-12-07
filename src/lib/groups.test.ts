@@ -56,6 +56,8 @@ function group(overrides: Partial<Group>): Group {
     membersCanAdd: true,
     canAddMembers: true,
     myBalancePaise: 0,
+    totalSpentPaise: 0,
+    myPaidPaise: 0,
     lastActivity: null,
     ...overrides,
   }
