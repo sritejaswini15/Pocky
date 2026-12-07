@@ -16,6 +16,9 @@ Intelligent group expense manager and personal finance tracker.
    be retried.
 7. Group expenses (Phase 4A): add an expense to a group, split equally (Split) or item by item
    (Dutch), with a live breakdown of every share; stored in integer paise, exact to the paisa.
+8. Expense splitting engine (Phase 4B): one TypeScript module, shared by the app and the server,
+   that splits an expense equally, by exact amounts, by percentage or by shares (and item by item),
+   with largest-remainder rounding in integer paise and a live preview of what's left to assign.
 
 Balances from expenses (who owes whom), ledgers, settlements, bill scanning and insights are later
 phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty states
@@ -44,7 +47,8 @@ src/
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
-                               expenses/ (Add expense fields, Dutch item editor, live breakdown), states, OtpInput,
+                               expenses/ (Add expense fields, per-person amounts / percentages / shares,
+                               Dutch item editor, live breakdown), states, OtpInput,
                                PhoneNumberForm, AccountCard, icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups sources, group feed,
                                live group channel (Realtime), feature list
@@ -54,10 +58,11 @@ scripts/
 supabase/
   config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
   migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
-                               group workspace: messages, group links, live updates; group chat; group expenses)
+                               group workspace: messages, group links, live updates; group chat; group expenses;
+                               expense splitting engine; split methods)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
-    _shared/expense-engine.ts  The expense splitting engine: the one implementation of Split and Dutch (app + server)
+    _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
     _shared/create-expense.ts  Creating an expense on the server: request checks, engine, save (I/O passed in)
     create-group-expense/      The Edge Function the app saves expenses through
 tests/
@@ -715,7 +720,8 @@ that group chosen. The page (`/app/expenses/new?group=<id>`) has:
   someone else paid, and the payer doesn't have to be in the split.
 - **Split between:** everyone in the group is in by default. Tap someone to leave them out, or
   use Select all / Clear all. People who left or were removed can't be chosen.
-- **Two methods, as tabs:**
+- **Two methods, as tabs** (since Phase 4B the Split tab can also split by exact amounts, by
+  percentage or by shares: see **Expense splitting engine** below):
   - **Split:** the total divided equally between the people in the split.
   - **Dutch:** item by item. Each item has a name, a price and a quantity, and only the people
     who had it share it. An item with a quantity above one can be **shared equally** (the whole
@@ -739,7 +745,8 @@ the first people in group order.)
 **Data model.** All money columns are `bigint` paise.
 - `expenses`: group, who added it (`created_by`), who paid (`paid_by`, a group membership), title,
   note (`description`), `total_amount_paise` (₹0.01 to ₹10 crore), category, `expense_date`,
-  `split_type` (`SPLIT` or `DUTCH`), timestamps, and the creator's retry key.
+  `split_type` (`SPLIT` or `DUTCH`; since Phase 4B also `UNEQUAL`, `PERCENTAGE` and `SHARES`),
+  timestamps, and the creator's retry key.
 - `expense_participants`: who is in the split, in order, with each person's `share_paise`.
 - `expense_items` (Dutch): name, `unit_price_paise`, `quantity` (1–999), `amount_paise`
   (generated: price × quantity) and `split_method` (`equal` or `units`).
@@ -796,14 +803,16 @@ the Edge Function: see Hosted Supabase setup).
 
 ## Expense splitting engine (Phase 4B)
 
-How an expense is divided now lives in **one** strongly typed TypeScript module with no imports
-and no I/O: `supabase/functions/_shared/expense-engine.ts`. The Add Expense page runs it for the
-live preview, and the `create-group-expense` Edge Function runs the same file again on the server
-before anything is saved. There is no other copy of the money rules: Phase 4A's SQL calculation
-is gone. Migration: `supabase/migrations/20261211120000_expense_engine.sql`.
+How an expense is divided lives in **one** strongly typed TypeScript module with no imports and no
+I/O: `supabase/functions/_shared/expense-engine.ts`. It knows nothing about the UI. The Add
+Expense page runs it for the live preview, and the `create-group-expense` Edge Function runs the
+same file again on the server before anything is saved. There is no other copy of the money
+rules: Phase 4A's SQL calculation is gone. Migrations:
+`supabase/migrations/20261211120000_expense_engine.sql` (the engine and the Edge Function) and
+`supabase/migrations/20261212120000_split_methods.sql` (exact amounts, percentages and shares).
 
 ```
-Add Expense page ── draft ──▶ evaluateDraft ──▶ calculateExpense (engine) ──▶ live breakdown
+Add Expense page ── draft ──▶ evaluateDraft ──▶ calculateExpense (engine) ──▶ live preview
        │
        └── request (the expense as entered, never shares) ──▶ create-group-expense Edge Function
              1. verifies the session with the Auth server            (401 unauthenticated)
@@ -813,95 +822,170 @@ Add Expense page ── draft ──▶ evaluateDraft ──▶ calculateExpense
              5. save_group_expense (service role only, one transaction) ──▶ 200 { id }
 ```
 
-**Two methods, and only two.** No unequal, percentage or share-based splitting.
-- **SPLIT:** the total divided equally between the selected participants. ₹1,000 between three is
-  ₹333.34, ₹333.33 and ₹333.33. Works for one person, up to 100 people, and up to ₹10 crore.
-- **DUTCH:** each item (id, name, unit price in paise, quantity, who had it) is divided between
-  only the people who had it: **equally**, or **by quantity** (each person's units; unit price ×
-  units). A person's amount is the sum of their item amounts; together they come to exactly the
-  items total, which must equal the expense amount.
+### The methods
 
-**Rounding: integer paise and largest remainder, nothing else.** Every division gives each
-person `floor(amount × weight ÷ total weight)` (weight 1 for an equal share, their units by
-quantity), then hands out the leftover paise one at a time to the largest remainders. Ties go to
-whoever has received the **fewest leftover paise so far in this expense**, then to the **lowest
-participant id** (membership id). So:
-- amounts always add up exactly; rounding never creates or loses a paisa; nothing is negative;
-- nobody is charged for an item they didn't have;
+Four split the whole amount between the selected people. On the page they are under the **Split**
+tab, as **How?** Equally / Exact amounts / Percentages / Shares:
+
+| Method (`split_type`) | What's entered | How each amount is worked out |
+| --- | --- | --- |
+| **Equally** (`SPLIT`) | who's in | the total ÷ the number of people. ₹1,000 between three is ₹333.34, ₹333.33 and ₹333.33. |
+| **Exact amounts** (`UNEQUAL`) | what each person owes, in rupees | exactly what was entered. Together the amounts must come to the total, to the paisa; nothing is adjusted to fit. |
+| **Percentages** (`PERCENTAGE`) | each person's percentage, up to two decimals (33.33%) | the total × their percentage. The percentages must make exactly 100%. |
+| **Shares** (`SHARES`) | each person's number of shares, 1–999 (1 each to start) | the total × their shares ÷ all the shares: 2, 1 and 1 pay a half, a quarter and a quarter. |
+
+**Dutch** (`DUTCH`, its own tab) is item by item and unchanged: each item (name, unit price,
+quantity, who had it) is divided between only the people who had it, **equally** or **by
+quantity** (unit price × units). A person's amount is the sum of their item amounts; the items must
+add up to the expense amount.
+
+All of them work for one person, up to 100 people, and up to ₹10 crore.
+
+**Integers only.** Money is integer paise; percentages are integer **basis points** (hundredths of
+a percent: 25% is 2500, 33.33% is 3333, 100% is 10,000); shares are whole numbers. Rupees and
+percentages are read from what's typed digit by digit (`parseRupees`, `parsePercentage`), never
+through a floating-point number, and no calculation uses floating point.
+
+**Rounding: largest remainder, nothing else.** Equal shares, percentages, shares and each Dutch
+item all divide the same way, by weight (1 each for equal shares, basis points, shares, or units):
+1. each person gets `floor(amount × weight ÷ total weight)`;
+2. the paise left over go one at a time to the largest remainders;
+3. ties go to whoever has received the **fewest leftover paise so far in this expense**, then to the
+   **lowest participant id** (membership id).
+
+So:
+- every valid split adds up exactly to the total; rounding never creates or loses a paisa, and
+  nothing is negative;
+- each person is within a paisa of their exact share (₹1,000.01 at 33.33% / 33.33% / 33.34% is
+  ₹333.30, ₹333.30 and ₹333.41: the leftover paisa goes to the largest remainder);
 - the same input always gives the same result, whatever order people were picked or listed in;
-- across several items, leftover paise spread out instead of landing on one person (three ₹1
-  chais between three: ₹1 each).
+- nobody is charged for an item they didn't have, and across several items leftover paise spread
+  out instead of landing on one person.
 
 *Changed from 4A:* leftover paise used to go to the first people in group order. They now go by
 membership id, so the result can't depend on display order. Expenses already saved keep their
 stored shares; nothing is recalculated.
 
-**Validation** (the engine returns every issue at once, each with a code, a message and where it
-is; allocations are returned only when there are none): the amount (whole paise, above zero, at
-most ₹10 crore, at least a paisa per person for Split); participants (at least one, at most 100,
-no repeats, all in the group); items (1–100, unique ids); each item's name (not empty, ≤60),
-price (whole paise above zero), quantity (1–999) and amount (≤₹10 crore); who had it (someone,
-only people in the expense, nobody twice); units (by quantity: whole numbers that add up to the
-quantity; shared equally: none); an item too small to share; **items that don't add up to the
-expense amount** (`items_total_mismatch`, with `differencePaise`, never adjusted to fit); and
-anyone in a Dutch expense who had nothing.
+### Validation
 
-**Live preview** (the Breakdown):
-- The expense total, the items total (Dutch), what's allocated, what remains (Dutch; "Over the
-  total" when the items come to more), and a status: "Shares add up to ₹…", "Items are ₹… short
-  of the total", and so on.
-- Each person: amount and percentage of the total; for Dutch, also each item they had and what
-  it cost them ("Beer ×2 ₹300").
-- **No amounts while anything about the money is invalid.** People are listed with "—", and the
-  item editor shows no per-person shares, so nothing misleading is ever on screen.
-- Percentages are for display only (`percentTenths`, integer maths, one decimal) and are never
-  used in a calculation; rounded, they needn't add up to 100%.
-- Dutch now needs the total typed in, like Split. The Amount field says what the items come to,
-  and the difference blocks saving ("The items come to ₹850: ₹50 more than the ₹800 total.").
+The engine returns every issue at once, each with a code, a plain-English message and where it is
+(`total`, `participants`, `values`, `items`, `item`); allocations are returned only when there are
+none. Frontend and backend run the same checks.
+- **The amount:** whole paise, above zero, at most ₹10 crore, and big enough that nobody would owe
+  nothing (`total_too_small`: at least a paisa each for an equal split; for percentages and shares
+  it names who would get ₹0, e.g. 0.01% of ₹1).
+- **Participants:** at least one, at most 100, no repeats, all in the group (current or invited).
+- **Exact amounts, percentages and shares:** everyone in the split has exactly one value
+  (`value_missing`, `value_duplicate`), and nobody outside it does (`value_not_participant`). Each
+  value is valid (`value_invalid`): amounts are whole paise above zero; percentages are whole basis
+  points from 1 (0.01%) to 10,000 (100%); shares are whole numbers from 1 to 999.
+- **They add up:** exact amounts must come to the total (`amounts_total_mismatch`, with
+  `differencePaise`: −1 is a paisa short), and percentages must make exactly 100%
+  (`percentages_total_mismatch`, with `differenceBasisPoints`). Checked once everyone's value is
+  valid.
+- **Dutch:** items (1–100, unique ids), each item's name, price, quantity, amount, who had it and
+  units, items that add up to the expense amount (`items_total_mismatch`), and everyone in the
+  split on an item.
+- A method it doesn't know (`method_invalid`).
 
-**On the server: never trusting the client.** The app sends the expense as entered
-(`CreateExpenseRequest` in `supabase/functions/_shared/create-expense.ts`): group, request id,
-title, note, category, date, payer, method, total, participants and (Dutch) items with who had
-them. There is no field for shares; anything extra in the body is ignored. The function recomputes
-everything with the engine, validates membership (participants against the group's current and
-invited members; the payer separately, since they needn't be in the split) and then calls
-`public.save_group_expense(...)`. That database function:
+### Live preview
+
+The page recalculates on every change: the amount, who's in the split, the method, and each
+person's value.
+- **Per-person editor** (exact amounts, percentages and shares), under "Split between": one line
+  for each person in the split, with a ₹ field, a % field or a −/+ stepper. Its heading shows
+  what's left: "₹200 left to assign", "₹0.01 over the total", "All ₹1,000 assigned"; "5% left to
+  assign", "0.5% over 100%", "100% assigned"; "4 shares in all". Under each name: their part of
+  the total as they type (exact amounts), or their amount once it all adds up.
+- **Breakdown:** the total, who paid, the method ("Split by percentage · 3 people"), and rows for
+  what's allocated and what remains: for exact amounts (and Dutch) the **remaining unallocated
+  amount** ("Remaining", or "Over the total"); for percentages the percentages entered and what's
+  **unassigned** ("Over 100%" when they're more); for shares the shares in all. Then each person's
+  **name, share percentage and amount owed** (for percentages, exactly as entered; otherwise their
+  amount as a percentage of the total, display only, to a tenth of a percent; for shares, also
+  their number of shares; for Dutch, also what they had). A status line says whether it adds up
+  ("Shares add up to ₹1,000", "₹200 left to assign", "5% left to assign", "Items are ₹50 over the
+  total").
+- **No amounts while anything about the money is invalid.** People are listed with "—" until the
+  whole expense calculates, so nothing misleading is ever on screen, and what's shown is exactly
+  what's saved.
+- What's typed is kept per method: switching between methods, or leaving someone out and back in,
+  loses nothing (only the people in the split count). Choosing another group clears it.
+- Saving checks everything first, lists what's missing ("Rahul: Give them at least one share…")
+  and puts the cursor on the first problem.
+
+### On the server: never trusting the client
+
+The app sends the expense as entered (`CreateExpenseRequest` in
+`supabase/functions/_shared/create-expense.ts`): group, request id, title, note, category, date,
+payer, method, total, participants, and either each person's value (exact amounts in paise,
+percentages in basis points, shares) or (Dutch) the items with who had them. These are **inputs,
+never shares**: there is no field for shares, and anything extra in the body is ignored. The
+function recomputes everything with the engine, validates membership (participants against the
+group's current and invited members; the payer separately, since they needn't be in the split) and
+then calls `public.save_group_expense(...)`. That database function:
 - can be executed by the **service role only** (signed-in users and visitors get `42501`), so
   allocations can only come from the engine on the server;
 - re-checks, under locks, that the caller is an active member of an active group and that the
-  payer and participants belong to it, plus every field and structure, as 4A did;
-- stores the participants' shares, the items and who had them exactly as given, then runs the
-  consistency check at once (`PKY15` if anything doesn't add up) as well as at commit;
-- keeps 4A's conventions: idempotent per (user, request id), version 1 snapshot, feed card, live
-  `group` and `activity` signals.
+  payer and participants belong to it, plus every field and structure, as 4A did: the method is
+  one of the five; for a percentage split everyone has a percentage from 0.01% to 100%, for a split
+  by shares everyone has 1–999 shares, and other methods have neither;
+- stores each participant's share in paise and, with it, what it was worked out from:
+  `expense_participants.percentage_basis_points` (percentages) or `share_count` (shares). For exact
+  amounts the amount entered is the share itself;
+- runs the consistency check at once (`PKY15` if anything doesn't add up) and again at commit
+  (deferred, whoever writes, Studio included): shares add up to the total; a percentage split's
+  percentages make exactly 100%; only percentage splits have percentages and only splits by shares
+  have shares; only Dutch has items, and its items add up. It doesn't recalculate shares: the
+  rounding rules live in the engine only;
+- keeps 4A's conventions: idempotent per (user, request id), version 1 snapshot (now with each
+  person's percentage or shares), feed card ("Paid by you · Split by shares · 3 people"), live
+  `group` and `activity` signals. When an invited person turns out to be in the group already under
+  another number, their percentages or shares are added together like their shares.
 
 The function's errors are `{ error: { code, message, issues? } }`, with the codes the app already
-maps (`42501`, `PKY03`, `PKY14`, `PKY15`, `22023`) plus `unauthenticated` (401) and `internal`
-(500, details never passed on). `createGroupExpense` (`src/lib/expenses.ts`) calls it with
-`supabase.functions.invoke`.
+maps: `42501`, `PKY03`, `PKY14`, `PKY15` (amounts, percentages or items that don't add up, with the
+difference in `issues`), `22023` (anything else invalid, with `issues`), plus `unauthenticated` (401)
+and `internal` (500, details never passed on). `createGroupExpense` (`src/lib/expenses.ts`) calls it
+with `supabase.functions.invoke`.
 
-**Tests**
-- Engine (`supabase/functions/_shared/expense-engine.test.ts`, run by `npm test`): Split (₹1,000
-  ÷ 3, one person, 100 people, ₹10 crore, selected people only, order independence, invalid
-  amounts and participants); Dutch (items shared by some, by quantity, mixed, leftover paise
-  across items, assignment changes, mismatched totals with the difference, everyone on an item,
-  every invalid item); and **fast-check properties**: shares add up and differ by at most a paisa,
-  nothing negative, nobody pays for what they didn't have, determinism and order independence,
-  exact mismatch differences, correct results when who had an item changes, and no allocations
-  ever returned for invalid input.
+### Tests
+
+- Engine (`supabase/functions/_shared/expense-engine.test.ts`, run by `npm test`), every method
+  with examples: ₹1,000 ÷ 3, one person, 100 people, ₹10 crore; exact amounts a paisa short or over
+  (with the difference); 33.33% + 33.33% + 33.34%; 99.99%, 100.01% and 150%; 0%, negative, over
+  100% and fractional basis points; 2:1:1 shares; uneven amounts and one-paisa leftovers by
+  largest remainder and ties by id; people with no value, two values, or values outside the split;
+  amounts too small for everyone to owe something; Dutch as before. And **fast-check properties**:
+  for every method, amounts add up to the total, are never negative and are within a paisa of the
+  exact share; percentages other than exactly 100% and amounts that don't add up are refused with
+  the exact difference; multiplying everyone's shares changes nothing; equal shares and equal
+  percentages match an equal split; results are deterministic and independent of the order people
+  and their values are listed in; and no allocation is ever returned for invalid input.
 - Server handler (`create-expense.test.ts`): sessions, membership, archived groups, the payer
-  checked on its own, outsiders, mismatches, client-sent shares ignored, error mapping.
-- App (`src/lib/expenses.test.ts`, `AddExpensePage.test.tsx`): the form's messages, the preview,
-  and that the server saves exactly what the preview shows. The unit tests' fake backend runs the
-  real server handler.
-- Database (`group_expenses.test.sql`): `save_group_expense` is service-role only, stores what
-  it's given, refuses inconsistent shares (`PKY15`), and the 4A rules still hold.
-- Integration and e2e: through the real Edge Function on the local stack.
+  checked on its own, outsiders, values parsed and checked, mismatches mapped to `PKY15`,
+  client-sent shares ignored, percentages and shares passed to the database.
+- App (`src/lib/expenses.test.ts`, `AddExpensePage.test.tsx`): reading percentages, the form's
+  messages, what's left to assign, the live preview for every method, switching methods and
+  people, and that the server saves exactly what the preview shows. The unit tests' fake backend
+  runs the real server handler.
+- Database (`group_expenses.test.sql`, `expense_split_methods.test.sql`): `save_group_expense` is
+  service-role only, stores what it's given (with percentages and shares), refuses inconsistent
+  shares and percentages that don't make 100% (`PKY15`), invalid values (`22023`), and the 4A
+  rules still hold; merging an invited person's percentages and shares.
+- Integration and e2e: through the real Edge Function on the local stack, for all five methods,
+  including generated bills where the database must hold exactly what the form showed, and
+  percentages and amounts that don't add up being refused.
 
 **Running locally:** `npm run db:start` also starts the Edge Functions runtime, which serves
 `supabase/functions` (config in `supabase/config.jsonc` under `edge_runtime` and `functions`).
 After changing a function, restart the stack (`npx supabase stop && npm run db:start`) if the
 change doesn't show up.
 
-**Not included:** settlements, debt simplification, UPI, balance transfers and settlement history
-(later phases), and editing expenses.
+**Hosted project:** `npx supabase db push` applies the new migration; redeploy the Edge Function
+(`npx supabase functions deploy create-group-expense --no-verify-jwt`) so the server knows the new
+methods. Deploy both together: an older function, or an older database, refuses the new methods.
+
+**Not included:** item-wise splitting beyond Dutch (receipts and bill scanning), settlements,
+debt simplification, UPI, balance transfers and settlement history (later phases), and editing
+expenses.

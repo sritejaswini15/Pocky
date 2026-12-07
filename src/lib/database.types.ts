@@ -59,14 +59,14 @@ isOneToOne: false
                   ]
                 },"expense_participants": {
                   Row: {
-                    "expense_id": string,"group_id": string,"member_id": string,"position": number,"share_paise": number
+                    "expense_id": string,"group_id": string,"member_id": string,"percentage_basis_points": number | null,"position": number,"share_count": number | null,"share_paise": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "expense_id": string,"group_id": string,"member_id": string,"position": number,"share_paise": number
+                    "expense_id": string,"group_id": string,"member_id": string,"percentage_basis_points"?: number | null,"position": number,"share_count"?: number | null,"share_paise": number
                   }
                   Update: {
-                    "expense_id"?: string,"group_id"?: string,"member_id"?: string,"position"?: number,"share_paise"?: number
+                    "expense_id"?: string,"group_id"?: string,"member_id"?: string,"percentage_basis_points"?: number | null,"position"?: number,"share_count"?: number | null,"share_paise"?: number
                   }
                   Relationships: [
                     {

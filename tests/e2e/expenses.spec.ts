@@ -3,7 +3,8 @@ import { expect, nationalDigits, newPhone, signUp, test } from './fixtures'
 
 /**
  * Adding group expenses in the real app against the local stack: an equal split from the group's
- * Add expense button, a Dutch (item by item) expense from the + sheet, the live breakdown (the
+ * Add expense button, a Dutch (item by item) expense from the + sheet, splits by percentage, exact
+ * amounts and shares with what's left to assign as values are typed, the live breakdown (the
  * expense splitting engine in the browser), what's missing before saving, items that don't add up
  * to the total, and what the server saved (the same engine, in the create-group-expense Edge
  * Function). Runs on a phone and on desktop.
@@ -166,5 +167,93 @@ test('adds an equal split and a Dutch expense to a group, and the group shows th
   expect(items).toEqual([
     { name: 'Pasta', quantity: 1, split_method: 'equal', units: [null, null], shares: [20_000, 20_000] },
     { name: 'Beer', quantity: 3, split_method: 'units', units: [2, 1], shares: [30_000, 15_000] },
+  ])
+})
+
+test('splits by percentage, exact amounts and shares, with what is left to assign, and the server saves the same', async ({ page, sink, db, createdPhones }) => {
+  await signUp(page, sink, newPhone(createdPhones), 'Asha Rao', '🦊')
+  const groupUrl = await createGroup(page, 'Flat 4B')
+  const groupId = groupUrl.split('/').pop()!
+  await addByPhone(page, groupUrl, newPhone(createdPhones), 'Esha')
+  await addByPhone(page, groupUrl, newPhone(createdPhones), 'Farid')
+  const breakdown = page.getByRole('region', { name: 'Breakdown' })
+  const shares = breakdown.getByRole('list', { name: "Each person's share" }).locator(':scope > li > div:first-child')
+  const method = (name: string) => page.locator('label').filter({ hasText: new RegExp(`^${name}$`) }).click()
+  const feed = page.getByRole('log', { name: 'Group activity' })
+
+  // Percentages: they must make 100% before any amount is shown.
+  await page.goto(`/app/expenses/new?group=${groupId}`)
+  await expect(page.getByLabel('Paid by').locator('option:checked')).toHaveText('You (Asha Rao)')
+  await page.getByLabel('What was it for?').fill('Rent')
+  await page.getByLabel('Total amount').fill('1000.01')
+  await method('Percentages')
+  await expect(page.getByRole('radio', { name: 'Percentages' })).toBeChecked()
+  const percentages = page.getByRole('group', { name: 'What percentage each?' })
+  await percentages.getByLabel('Percentage for you').fill('50')
+  await percentages.getByLabel('Percentage for Esha').fill('30')
+  await percentages.getByLabel('Percentage for Farid').fill('15')
+  await expect(percentages.getByTestId('values-status')).toHaveText('5% left to assign')
+  await expect(breakdown.getByTestId('split-status')).toHaveText('5% left to assign')
+  await expect(breakdown.getByTestId('percent-remaining')).toHaveText('5%')
+  await expect(shares).toHaveText([/You · paid\s*—$/, /Esha\s*—$/, /Farid\s*—$/])
+  await page.getByRole('button', { name: 'Save expense' }).click()
+  await expect(breakdown.getByRole('alert')).toContainText('The percentages add up to 95%: 5% short of 100%.')
+  await percentages.getByLabel('Percentage for Farid').fill('20')
+  await expect(percentages.getByTestId('values-status')).toHaveText('100% assigned')
+  // ₹1,000.01: the leftover paisa to the largest remainder (yours, at 50%).
+  await expect(shares).toHaveText([/You · paid\s*50%\s*₹500\.01$/, /Esha\s*30%\s*₹300$/, /Farid\s*20%\s*₹200$/])
+  await page.getByRole('button', { name: 'Save expense' }).click()
+  await expect(page).toHaveURL(groupUrl)
+  await expect(feed.getByRole('article').filter({ hasText: 'Rent' })).toContainText('Paid by you · Split by percentage · 3 people')
+
+  // Exact amounts: a paisa over is a paisa over.
+  await page.goto(`/app/expenses/new?group=${groupId}`)
+  await expect(page.getByLabel('Paid by').locator('option:checked')).toHaveText('You (Asha Rao)')
+  await page.getByLabel('What was it for?').fill('Electricity')
+  await page.getByLabel('Total amount').fill('999.99')
+  await method('Exact amounts')
+  const amounts = page.getByRole('group', { name: 'Who owes how much?' })
+  await amounts.getByLabel('Amount for you').fill('333.33')
+  await amounts.getByLabel('Amount for Esha').fill('333.33')
+  await expect(amounts.getByTestId('values-status')).toHaveText('₹333.33 left to assign')
+  await expect(breakdown.getByTestId('remaining')).toHaveText('₹333.33')
+  await amounts.getByLabel('Amount for Farid').fill('333.34')
+  await expect(amounts.getByTestId('values-status')).toHaveText('₹0.01 over the total')
+  await amounts.getByLabel('Amount for Farid').fill('333.33')
+  await expect(amounts.getByTestId('values-status')).toHaveText('All ₹999.99 assigned')
+  await expect(shares).toHaveText([/You · paid\s*33\.3%\s*₹333\.33$/, /Esha\s*33\.3%\s*₹333\.33$/, /Farid\s*33\.3%\s*₹333\.33$/])
+  await page.getByRole('button', { name: 'Save expense' }).click()
+  await expect(page).toHaveURL(groupUrl)
+  await expect(feed.getByRole('article').filter({ hasText: 'Electricity' })).toContainText('Split by exact amounts · 3 people')
+
+  // Shares: one each to start; you count as two.
+  await page.goto(`/app/expenses/new?group=${groupId}`)
+  await expect(page.getByLabel('Paid by').locator('option:checked')).toHaveText('You (Asha Rao)')
+  await page.getByLabel('What was it for?').fill('Groceries')
+  await page.getByLabel('Total amount').fill('100')
+  await method('Shares')
+  const weights = page.getByRole('group', { name: 'How many shares each?' })
+  await expect(weights.getByTestId('values-status')).toHaveText('3 shares in all')
+  await weights.getByRole('button', { name: 'One more share for you' }).click()
+  await expect(weights.getByTestId('values-status')).toHaveText('4 shares in all')
+  await expect(shares).toHaveText([/You · paid · 2 shares\s*50\.0%\s*₹50$/, /Esha · 1 share\s*25\.0%\s*₹25$/, /Farid · 1 share\s*25\.0%\s*₹25$/])
+  await page.getByRole('button', { name: 'Save expense' }).click()
+  await expect(page).toHaveURL(groupUrl)
+  await expect(feed.getByRole('article').filter({ hasText: 'Groceries' })).toContainText('Split by shares · 3 people')
+
+  // What the server saved: the same amounts, and what they were worked out from.
+  const { rows } = await db.query(
+    `select e.title, e.split_type, e.total_amount_paise::int as total,
+            array_agg(p.share_paise::int order by p.position) as shares,
+            array_agg(p.percentage_basis_points order by p.position) as percentages,
+            array_agg(p.share_count order by p.position) as counts
+       from public.expenses e join public.expense_participants p on p.expense_id = e.id
+      where e.group_id = $1 group by e.id order by e.created_at`,
+    [groupId],
+  )
+  expect(rows).toEqual([
+    { title: 'Rent', split_type: 'PERCENTAGE', total: 100_001, shares: [50_001, 30_000, 20_000], percentages: [5000, 3000, 2000], counts: [null, null, null] },
+    { title: 'Electricity', split_type: 'UNEQUAL', total: 99_999, shares: [33_333, 33_333, 33_333], percentages: [null, null, null], counts: [null, null, null] },
+    { title: 'Groceries', split_type: 'SHARES', total: 10_000, shares: [5000, 2500, 2500], percentages: [null, null, null], counts: [2, 1, 1] },
   ])
 })

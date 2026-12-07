@@ -5,10 +5,13 @@ import { cx } from '../ui'
 
 /* Small pieces of the Add Expense form, in the prototype's style (.fl inputs, .pk person pills). */
 
-export const inputClass = cx(
-  'min-h-11 w-full rounded-[10px] border border-line bg-bg px-3 text-base font-semibold outline-none',
+/** A text field's look, without its width. */
+const fieldClass = cx(
+  'min-h-11 rounded-[10px] border border-line bg-bg px-3 text-base font-semibold outline-none',
   'focus:border-bar focus:ring-2 focus:ring-bar/40 disabled:opacity-60 aria-[invalid=true]:border-badi',
 )
+
+export const inputClass = cx('w-full', fieldClass)
 
 export const labelClass = 'text-[15px] font-extrabold'
 
@@ -37,8 +40,8 @@ const stepButton =
   'grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-chip text-lg font-black leading-none disabled:opacity-40'
 
 /**
- * − value +. With `onType` the value is a text box (quantities); without, it is read out as text
- * (units, which only change by one).
+ * − value +. With `onType` the value is a text box (quantities, shares); without, it is read out as
+ * text (units, which only change by one). `compact` keeps the text box narrow, for a row beside a name.
  */
 export function Stepper({
   value,
@@ -53,6 +56,7 @@ export function Stepper({
   describedBy,
   id,
   disabled,
+  compact,
 }: {
   value: string
   min: number
@@ -67,6 +71,7 @@ export function Stepper({
   describedBy?: string
   id?: string
   disabled?: boolean
+  compact?: boolean
 }) {
   const n = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null
   return (
@@ -84,8 +89,9 @@ export function Stepper({
           aria-label={label}
           aria-invalid={invalid || undefined}
           aria-describedby={describedBy}
+          data-invalid={invalid ? '' : undefined}
           disabled={disabled}
-          className={cx(inputClass, 'w-12 px-1 text-center tabular-nums')}
+          className={cx(compact ? cx(fieldClass, 'w-14') : inputClass, 'px-1 text-center tabular-nums')}
         />
       ) : (
         <output aria-label={label} className="min-w-7 text-center font-black tabular-nums">

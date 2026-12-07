@@ -6,11 +6,22 @@
  *   2. Is the caller an active member of the group, and is the group active?
  *   3. Is the payer in the group? (Checked on its own: the payer needn't be in the split.)
  *   4. The expense splitting engine validates the expense and calculates every allocation.
- *      Shares sent by the client are never used: the request has no field for them.
+ *      Shares sent by the client are never used: the request has no field for them (for exact
+ *      amounts, percentages and shares it carries what was entered, which the engine checks).
  *   5. One database call saves the expense with those allocations, atomically. The database checks
  *      membership again under locks, and that everything adds up, before it commits.
  */
-import { calculateExpense, type Allocation, type ExpenseInput, type Issue, type ItemSharing, type SplitMethod } from './expense-engine.ts'
+import {
+  calculateExpense,
+  isValueMethod,
+  SPLIT_METHODS,
+  type Allocation,
+  type ExpenseInput,
+  type Issue,
+  type ItemSharing,
+  type ParticipantValue,
+  type SplitMethod,
+} from './expense-engine.ts'
 
 export const EXPENSE_CATEGORY_KEYS = ['food', 'groceries', 'travel', 'stay', 'fun', 'shopping', 'bills', 'other'] as const
 export type ExpenseCategory = (typeof EXPENSE_CATEGORY_KEYS)[number]
@@ -31,6 +42,11 @@ export interface CreateExpenseRequest {
   totalPaise: number
   /** Memberships in the split, in display order. */
   participants: string[]
+  /**
+   * UNEQUAL, PERCENTAGE and SHARES only: what was entered for each participant (paise, basis points
+   * or shares). These are inputs, not shares: the server works out what everyone owes.
+   */
+  values: ParticipantValue[] | null
   /** DUTCH only. */
   items: {
     id: string
@@ -64,7 +80,8 @@ export interface SaveExpenseArgs {
   p_paid_by: string
   p_split_type: SplitMethod
   p_total_paise: number
-  p_participants: { member_id: string; share_paise: number }[]
+  /** percentage_basis_points for PERCENTAGE and share_count for SHARES only. */
+  p_participants: { member_id: string; share_paise: number; percentage_basis_points?: number; share_count?: number }[]
   p_items: {
     name: string
     unit_price_paise: number
@@ -114,12 +131,25 @@ export function parseCreateExpenseRequest(body: unknown): Parsed {
   if (typeof b.category !== 'string' || !(EXPENSE_CATEGORY_KEYS as readonly string[]).includes(b.category)) return bad('Pick a category.')
   if (typeof b.date !== 'string' || !DATE.test(b.date)) return bad('Pick the date of the expense.')
   if (!isUuid(b.paidBy)) return bad('Choose who paid.')
-  if (b.method !== 'SPLIT' && b.method !== 'DUTCH') return bad('Choose Split or Dutch.')
+  if (!(SPLIT_METHODS as readonly unknown[]).includes(b.method)) return bad('Choose how to split the expense.')
+  const method = b.method as SplitMethod
   if (typeof b.totalPaise !== 'number') return bad('Enter the amount in paise.')
   if (!Array.isArray(b.participants) || !b.participants.every(isUuid)) return bad('Pick who is in the split.')
 
+  let values: CreateExpenseRequest['values'] = null
+  if (isValueMethod(method)) {
+    if (!Array.isArray(b.values)) return bad('Enter a value for each person in the split.')
+    values = []
+    for (const raw of b.values) {
+      if (!isObject(raw) || !isUuid(raw.participantId) || typeof raw.value !== 'number') return bad('Each value needs a participant and a number.')
+      values.push({ participantId: raw.participantId, value: raw.value })
+    }
+  } else if (b.values !== null && b.values !== undefined && !(Array.isArray(b.values) && b.values.length === 0)) {
+    return bad('Only exact-amount, percentage and share splits have a value for each person.')
+  }
+
   let items: CreateExpenseRequest['items'] = null
-  if (b.method === 'DUTCH') {
+  if (method === 'DUTCH') {
     if (!Array.isArray(b.items)) return bad('Add the items.')
     items = []
     for (const raw of b.items) {
@@ -138,7 +168,7 @@ export function parseCreateExpenseRequest(body: unknown): Parsed {
       items.push({ id: raw.id, name: raw.name, unitPricePaise: raw.unitPricePaise, quantity: raw.quantity, sharing: raw.sharing, consumers })
     }
   } else if (b.items !== null && b.items !== undefined && !(Array.isArray(b.items) && b.items.length === 0)) {
-    return bad('A Split expense has no items.')
+    return bad('Only a Dutch expense has items.')
   }
 
   return {
@@ -151,9 +181,10 @@ export function parseCreateExpenseRequest(body: unknown): Parsed {
       category: b.category as ExpenseCategory,
       date: b.date,
       paidBy: b.paidBy,
-      method: b.method,
+      method,
       totalPaise: b.totalPaise,
       participants: b.participants as string[],
+      values,
       items,
     },
   }
@@ -162,7 +193,16 @@ export function parseCreateExpenseRequest(body: unknown): Parsed {
 /** The engine's view of a request. */
 export function toEngineInput(request: CreateExpenseRequest, groupMemberIds?: readonly string[]): ExpenseInput {
   const common = { totalPaise: request.totalPaise, participants: request.participants, ...(groupMemberIds ? { groupMemberIds } : {}) }
-  return request.method === 'SPLIT' ? { method: 'SPLIT', ...common } : { method: 'DUTCH', ...common, items: request.items ?? [] }
+  switch (request.method) {
+    case 'SPLIT':
+      return { method: 'SPLIT', ...common }
+    case 'UNEQUAL':
+    case 'PERCENTAGE':
+    case 'SHARES':
+      return { method: request.method, ...common, values: request.values ?? [] }
+    case 'DUTCH':
+      return { method: 'DUTCH', ...common, items: request.items ?? [] }
+  }
 }
 
 /** save_group_expense's arguments: the request's details with the engine's allocations. */
@@ -179,7 +219,13 @@ export function toSaveExpenseArgs(userId: string, request: CreateExpenseRequest,
     p_paid_by: request.paidBy,
     p_split_type: allocation.method,
     p_total_paise: allocation.totalPaise,
-    p_participants: allocation.participants.map((p) => ({ member_id: p.participantId, share_paise: p.amountPaise })),
+    p_participants: allocation.participants.map((p) => ({
+      member_id: p.participantId,
+      share_paise: p.amountPaise,
+      // What each percentage or share-based amount was worked out from, stored with it.
+      ...(allocation.method === 'PERCENTAGE' ? { percentage_basis_points: p.value! } : {}),
+      ...(allocation.method === 'SHARES' ? { share_count: p.value! } : {}),
+    })),
     p_items:
       allocation.method === 'DUTCH'
         ? allocation.items.map((a) => {
@@ -243,6 +289,8 @@ export async function handleCreateExpense(body: unknown, deps: CreateExpenseDeps
     const codes = new Set(calculation.issues.map((i) => i.code))
     if (codes.has('participant_not_in_group')) return fail(422, 'PKY14', 'Everyone in the expense must be in the group.', calculation.issues)
     if (codes.has('items_total_mismatch')) return fail(422, 'PKY15', "The items don't add up to the expense's total.", calculation.issues)
+    if (codes.has('amounts_total_mismatch')) return fail(422, 'PKY15', "The amounts don't add up to the expense's total.", calculation.issues)
+    if (codes.has('percentages_total_mismatch')) return fail(422, 'PKY15', "The percentages don't add up to 100%.", calculation.issues)
     return fail(422, '22023', calculation.issues[0]!.message, calculation.issues)
   }
 

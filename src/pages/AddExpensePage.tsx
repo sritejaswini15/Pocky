@@ -4,6 +4,7 @@ import { useAuth } from '../auth/context'
 import { Breakdown } from '../components/expenses/Breakdown'
 import { FieldError, inputClass, labelClass, MoneyInput, PersonChip } from '../components/expenses/fields'
 import { ItemEditor } from '../components/expenses/ItemEditor'
+import { SplitValuesEditor } from '../components/expenses/SplitValuesEditor'
 import { useCreateGroup } from '../components/groups/CreateGroup'
 import { ArrowLeftIcon, PlusIcon } from '../components/icons'
 import { NAV } from '../components/nav'
@@ -24,13 +25,18 @@ import {
   EXPENSE_NOTE_MAX,
   EXPENSE_TITLE_MAX,
   expenseMembers,
+  isValueSplit,
   localDateInput,
   newExpenseDraft,
   newItemDraft,
+  PERSON_SPLIT_TYPES,
+  setValueText,
+  SPLIT_TYPES,
   toCreateExpenseRequest,
   type ExpenseDraft,
   type ExpenseMember,
   type ItemDraft,
+  type PersonSplitType,
   type SplitType,
 } from '../lib/expenses'
 import { GroupActionError, type Group } from '../lib/groups'
@@ -52,10 +58,18 @@ const NO_PEOPLE: ExpenseMember[] = []
 
 const backLink = 'mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-lg text-sm font-extrabold text-mute hover:text-ink'
 
+/** The two tabs: the whole amount between people (equally, exact amounts, percentages, shares), or Dutch. */
+type Tab = 'SPLIT' | 'DUTCH'
+const TABS: [Tab, string, string][] = [
+  ['SPLIT', 'Split', 'Between people'],
+  ['DUTCH', 'Dutch', 'Item by item'],
+]
+const tabOf = (splitType: SplitType): Tab => (splitType === 'DUTCH' ? 'DUTCH' : 'SPLIT')
+
 /**
  * Add an expense to a group (/app/expenses/new?group=<id>): what it was, how much, who paid, and
- * how it's split, either equally (Split) or item by item (Dutch), with a live breakdown of every
- * share. The preview comes from the expense splitting engine; the create-group-expense Edge Function
+ * how it's split: between people (equally, by exact amounts, by percentage or by shares) or item by
+ * item (Dutch), with a live breakdown of every share. The preview comes from the expense splitting engine; the create-group-expense Edge Function
  * runs the same engine again on the server and stores the expense in one go.
  */
 export function AddExpensePage() {
@@ -138,11 +152,14 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
     who: useId(),
     whoError: useId(),
     itemsError: useId(),
+    methodHint: useId(),
     panel: useId(),
   }
-  const tabRefs = useRef<Record<SplitType, HTMLButtonElement | null>>({ SPLIT: null, DUTCH: null })
+  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ SPLIT: null, DUTCH: null })
+  // The Split tab's method, kept while Dutch is open so coming back restores it.
+  const personMethod = useRef<PersonSplitType>('SPLIT')
 
-  const errors = attempted ? evaluation.errors : { item: {} as typeof evaluation.errors.item }
+  const errors = attempted ? evaluation.errors : { person: {}, item: {} as typeof evaluation.errors.item }
   const groupError = attempted && !group ? 'Choose a group.' : null
   const membersMissing = current !== null && !current.found
   const today = localDateInput()
@@ -151,17 +168,20 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
   const updateItem = (key: string, next: ItemDraft) => setDraft((d) => ({ ...d, items: d.items.map((i) => (i.key === key ? next : i)) }))
 
   function chooseMethod(splitType: SplitType) {
+    if (splitType !== 'DUTCH') personMethod.current = splitType
     setDraft((d) => ({ ...d, splitType, items: splitType === 'DUTCH' && d.items.length === 0 ? [newItemDraft()] : d.items }))
   }
 
+  function chooseTab(tab: Tab) {
+    if (tab !== tabOf(draft.splitType)) chooseMethod(tab === 'DUTCH' ? 'DUTCH' : personMethod.current)
+  }
+
   function onTabKey(e: KeyboardEvent<HTMLButtonElement>) {
-    const order: SplitType[] = ['SPLIT', 'DUTCH']
-    const at = order.indexOf(draft.splitType)
-    const next =
-      e.key === 'ArrowRight' ? order[(at + 1) % 2] : e.key === 'ArrowLeft' ? order[(at + 1) % 2] : e.key === 'Home' ? 'SPLIT' : e.key === 'End' ? 'DUTCH' : null
+    const other: Tab = tabOf(draft.splitType) === 'SPLIT' ? 'DUTCH' : 'SPLIT'
+    const next = e.key === 'ArrowRight' || e.key === 'ArrowLeft' ? other : e.key === 'Home' ? 'SPLIT' : e.key === 'End' ? 'DUTCH' : null
     if (!next) return
     e.preventDefault()
-    chooseMethod(next)
+    chooseTab(next)
     tabRefs.current[next]?.focus()
   }
 
@@ -204,6 +224,8 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
 
   const back = group ? { to: `/app/groups/${group.id}`, label: group.name } : { to: NAV.groups.to, label: 'All groups' }
   const dutch = draft.splitType === 'DUTCH'
+  const tab = tabOf(draft.splitType)
+  const valueMethod = isValueSplit(draft.splitType) ? draft.splitType : null
   const everyone = people.length > 0 && inSplit.length === people.length
 
   return (
@@ -415,13 +437,8 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
 
           <SectionCard id="expense-split" title="Split it">
             <div role="tablist" aria-label="How to split" className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-chip p-1">
-              {(
-                [
-                  ['SPLIT', 'Split', 'Everyone pays the same'],
-                  ['DUTCH', 'Dutch', 'Item by item'],
-                ] as [SplitType, string, string][]
-              ).map(([value, label, hint]) => {
-                const selected = draft.splitType === value
+              {TABS.map(([value, label, hint]) => {
+                const selected = tab === value
                 return (
                   <button
                     key={value}
@@ -434,7 +451,7 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
                     aria-selected={selected}
                     aria-controls={ids.panel}
                     tabIndex={selected ? 0 : -1}
-                    onClick={() => chooseMethod(value)}
+                    onClick={() => chooseTab(value)}
                     onKeyDown={onTabKey}
                     disabled={saving}
                     className={cx(
@@ -449,10 +466,44 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
               })}
             </div>
 
-            <div role="tabpanel" id={ids.panel} aria-labelledby={`${ids.panel}-${draft.splitType}`} className="grid gap-4">
+            <div role="tabpanel" id={ids.panel} aria-labelledby={`${ids.panel}-${tab}`} className="grid gap-4">
               {detail.status === 'error' && <SectionError message={detail.message} onRetry={detail.retry} />}
               {membersMissing && (
                 <Notice className="mb-0">You're no longer a member of this group, so you can't add expenses to it.</Notice>
+              )}
+
+              {!dutch && (
+                <fieldset className="m-0 grid gap-1.5 border-0 p-0">
+                  <legend className={cx(labelClass, 'mb-1.5 p-0')}>How?</legend>
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-chip p-1 sm:grid-cols-4">
+                    {PERSON_SPLIT_TYPES.map((value) => (
+                      <label key={value} className="cursor-pointer">
+                        <input
+                          type="radio"
+                          name="expense-split-method"
+                          value={value}
+                          checked={draft.splitType === value}
+                          onChange={() => chooseMethod(value)}
+                          disabled={saving}
+                          aria-describedby={draft.splitType === value ? ids.methodHint : undefined}
+                          className="peer sr-only"
+                        />
+                        <span
+                          className={cx(
+                            'grid min-h-10 place-items-center rounded-lg px-2 text-center text-sm font-extrabold text-mute transition-colors hover:text-ink',
+                            'peer-checked:bg-panel peer-checked:text-ink peer-checked:shadow-soft',
+                            'peer-focus-visible:ring-2 peer-focus-visible:ring-bar peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-chip',
+                          )}
+                        >
+                          {SPLIT_TYPES[value].label}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <p id={ids.methodHint} className="m-0 text-[13px] text-mute">
+                    {SPLIT_TYPES[draft.splitType].hint}
+                  </p>
+                </fieldset>
               )}
 
               <div
@@ -510,6 +561,19 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
                 )}
                 <FieldError id={ids.whoError}>{errors.participants}</FieldError>
               </div>
+
+              {valueMethod && members && (
+                <SplitValuesEditor
+                  method={valueMethod}
+                  draft={draft}
+                  evaluation={evaluation}
+                  participants={inSplit}
+                  meId={meId}
+                  errors={errors}
+                  onChange={(memberId, text) => setDraft((d) => setValueText(d, valueMethod, memberId, text))}
+                  disabled={saving}
+                />
+              )}
 
               {dutch && (
                 <div className="grid gap-3">

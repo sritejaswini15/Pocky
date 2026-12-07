@@ -50,6 +50,16 @@ const split = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 })
 
+/** UNEQUAL / PERCENTAGE / SHARES: a value for each participant, in the order given. */
+const byValues = (method: string, totalPaise: number, values: [string, number][], patch: Record<string, unknown> = {}) =>
+  split({
+    method,
+    totalPaise,
+    participants: values.map(([id]) => id),
+    values: values.map(([participantId, value]) => ({ participantId, value })),
+    ...patch,
+  })
+
 const dutch = (patch: Record<string, unknown> = {}) =>
   split({
     method: 'DUTCH',
@@ -117,6 +127,71 @@ describe('handleCreateExpense', () => {
         ],
       },
     ])
+  })
+
+  it('saves exact amounts as entered', async () => {
+    const { deps: d, saved } = deps()
+    expect((await handleCreateExpense(byValues('UNEQUAL', 100_000, [[ME, 50_050], [BILAL, 30_000], [INVITED, 19_950]]), d)).status).toBe(200)
+    expect(saved[0]).toMatchObject({
+      p_split_type: 'UNEQUAL',
+      p_total_paise: 100_000,
+      p_participants: [
+        { member_id: ME, share_paise: 50_050 },
+        { member_id: BILAL, share_paise: 30_000 },
+        { member_id: INVITED, share_paise: 19_950 },
+      ],
+      p_items: null,
+    })
+  })
+
+  it('works out percentages itself, by largest remainder, and stores each percentage with its share', async () => {
+    const { deps: d, saved } = deps()
+    // ₹100.01 at 33.33%, 33.33% and 33.34%: the leftover paisa goes to the largest remainder.
+    expect((await handleCreateExpense(byValues('PERCENTAGE', 10_001, [[ME, 3333], [BILAL, 3333], [CHITRA, 3334]]), d)).status).toBe(200)
+    expect(saved[0]!.p_split_type).toBe('PERCENTAGE')
+    expect(saved[0]!.p_participants).toEqual([
+      { member_id: ME, share_paise: 3333, percentage_basis_points: 3333 },
+      { member_id: BILAL, share_paise: 3333, percentage_basis_points: 3333 },
+      { member_id: CHITRA, share_paise: 3335, percentage_basis_points: 3334 },
+    ])
+  })
+
+  it('works out shares itself, and stores each person’s number of shares with their share', async () => {
+    const { deps: d, saved } = deps()
+    expect((await handleCreateExpense(byValues('SHARES', 100_000, [[ME, 2], [BILAL, 1], [CHITRA, 1]]), d)).status).toBe(200)
+    expect(saved[0]!.p_split_type).toBe('SHARES')
+    expect(saved[0]!.p_participants).toEqual([
+      { member_id: ME, share_paise: 50_000, share_count: 2 },
+      { member_id: BILAL, share_paise: 25_000, share_count: 1 },
+      { member_id: CHITRA, share_paise: 25_000, share_count: 1 },
+    ])
+  })
+
+  it("refuses exact amounts or percentages that don't add up, with the difference, never adjusting them", async () => {
+    const amounts = deps()
+    expect(await handleCreateExpense(byValues('UNEQUAL', 100_000, [[ME, 50_000], [BILAL, 49_999]]), amounts.deps)).toMatchObject({
+      status: 422,
+      body: { error: { code: 'PKY15', message: "The amounts don't add up to the expense's total.", issues: [expect.objectContaining({ code: 'amounts_total_mismatch', differencePaise: -1 })] } },
+    })
+    const percentages = deps()
+    expect(await handleCreateExpense(byValues('PERCENTAGE', 100_000, [[ME, 5000], [BILAL, 5001]]), percentages.deps)).toMatchObject({
+      status: 422,
+      body: { error: { code: 'PKY15', message: "The percentages don't add up to 100%.", issues: [expect.objectContaining({ code: 'percentages_total_mismatch', differenceBasisPoints: 1 })] } },
+    })
+    expect([...amounts.saved, ...percentages.saved]).toEqual([])
+  })
+
+  it('refuses missing and invalid values, and values for people outside the split', async () => {
+    const { deps: d, saved } = deps()
+    const missing = await handleCreateExpense(byValues('SHARES', 1000, [[ME, 1]], { participants: [ME, BILAL] }), d)
+    expect(missing).toMatchObject({ status: 422, body: { error: { code: '22023', issues: [expect.objectContaining({ code: 'value_missing', participantIds: [BILAL] })] } } })
+    const invalid = await handleCreateExpense(byValues('PERCENTAGE', 1000, [[ME, 10_000], [BILAL, 0]]), d)
+    expect(invalid).toMatchObject({ status: 422, body: { error: { code: '22023', issues: [expect.objectContaining({ code: 'value_invalid', participantIds: [BILAL] })] } } })
+    const stranger = await handleCreateExpense(byValues('UNEQUAL', 1000, [[ME, 1000]], { values: [{ participantId: ME, value: 1000 }, { participantId: STRANGER, value: 5 }] }), d)
+    expect(stranger).toMatchObject({ status: 422, body: { error: { code: '22023', issues: [expect.objectContaining({ code: 'value_not_participant', participantIds: [STRANGER] })] } } })
+    const outsider = await handleCreateExpense(byValues('SHARES', 1000, [[ME, 1], [STRANGER, 1]]), d)
+    expect(outsider).toMatchObject({ status: 422, body: { error: { code: 'PKY14' } } })
+    expect(saved).toEqual([])
   })
 
   it('ignores shares sent by the client', async () => {
@@ -195,7 +270,13 @@ describe('parseCreateExpenseRequest', () => {
     ['an unknown category', split({ category: 'rent' })],
     ['a malformed date', split({ date: '1/12/2026' })],
     ['no payer', split({ paidBy: null })],
-    ['a third method', split({ method: 'PERCENT' })],
+    ['an unknown method', split({ method: 'PERCENT' })],
+    ['exact amounts without values', byValues('UNEQUAL', 1000, [[ME, 1000]], { values: undefined })],
+    ['a value without a participant', byValues('SHARES', 1000, [[ME, 1]], { values: [{ value: 1 }] })],
+    ['a value that is not a number', byValues('PERCENTAGE', 1000, [[ME, 10_000]], { values: [{ participantId: ME, value: '100%' }] })],
+    ['values on an equal split', split({ values: [{ participantId: ME, value: 1 }] })],
+    ['values on a Dutch expense', dutch({ values: [{ participantId: ME, value: 1 }] })],
+    ['items on an exact-amount split', byValues('UNEQUAL', 1000, [[ME, 1000]], { items: [{}] })],
     ['an amount that is not a number', split({ totalPaise: '1000' })],
     ['participants that are not ids', split({ participants: ['me'] })],
     ['items on a Split expense', split({ items: [{}] })],
@@ -209,5 +290,10 @@ describe('parseCreateExpenseRequest', () => {
   it('accepts a well-formed request, leaving the money rules to the engine', () => {
     const parsed = parseCreateExpenseRequest(dutch({ totalPaise: -1 }))
     expect(parsed.ok && parsed.request.totalPaise).toBe(-1)
+    const values = parseCreateExpenseRequest(byValues('PERCENTAGE', 1000, [[ME, -5], [BILAL, 3333.5]], { extra: 'ignored' }))
+    expect(values.ok && values.request).toMatchObject({ method: 'PERCENTAGE', values: [{ participantId: ME, value: -5 }, { participantId: BILAL, value: 3333.5 }], items: null })
+    expect(values.ok && 'extra' in values.request).toBe(false)
+    const equal = parseCreateExpenseRequest(split())
+    expect(equal.ok && equal.request).toMatchObject({ values: null, items: null })
   })
 })

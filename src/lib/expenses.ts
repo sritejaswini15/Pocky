@@ -6,17 +6,22 @@ import {
 } from '../../supabase/functions/_shared/create-expense.ts'
 import {
   calculateExpense,
+  isValueMethod,
   percentTenths,
+  FULL_PERCENT_BASIS_POINTS,
   MAX_EXPENSE_PAISE,
   MAX_ITEM_NAME_LENGTH,
   MAX_ITEM_QUANTITY,
   MAX_ITEMS,
+  MAX_SHARES,
   type Allocation,
   type CalculationSummary,
   type ExpenseInput,
   type Issue,
   type ItemSharing,
+  type ParticipantValue,
   type SplitMethod,
+  type ValueMethod,
 } from '../../supabase/functions/_shared/expense-engine.ts'
 import { describeGroupError, GroupActionError, normalizeMessage, type GroupActivity, type GroupMember } from './groups'
 import { formatPaise, parseRupees } from './money'
@@ -34,9 +39,25 @@ import type { PockyClient } from './supabase'
  * ---------------------------------------------------------------------------------------------- */
 
 export type SplitType = SplitMethod
+/** The ways of splitting the whole amount between people (the Split tab): everything but Dutch. */
+export type PersonSplitType = Exclude<SplitType, 'DUTCH'>
+/** Exact amounts, percentages and shares: a value typed in for each person. */
+export type ValueSplitType = ValueMethod
 /** How a Dutch item is shared: equally between the people who had it, or by their units. */
 export type ItemSplit = ItemSharing
 export type { CreateExpenseRequest, ExpenseCategory }
+export { isValueMethod as isValueSplit }
+
+/** How each method is described: on the form, in the breakdown and on the feed card. */
+export const SPLIT_TYPES = {
+  SPLIT: { label: 'Equally', summary: 'Split equally', hint: 'Everyone pays the same.' },
+  UNEQUAL: { label: 'Exact amounts', summary: 'Split by exact amounts', hint: 'Enter what each person owes. Together it must come to the total.' },
+  PERCENTAGE: { label: 'Percentages', summary: 'Split by percentage', hint: 'Give each person a percentage of the total. Together they must make 100%.' },
+  SHARES: { label: 'Shares', summary: 'Split by shares', hint: 'Give each person a number of shares, like 2 for a couple. Everyone pays in proportion.' },
+  DUTCH: { label: 'Dutch', summary: 'Dutch, item by item', hint: 'Item by item.' },
+} as const satisfies Record<SplitType, { label: string; summary: string; hint: string }>
+
+export const PERSON_SPLIT_TYPES: readonly PersonSplitType[] = ['SPLIT', 'UNEQUAL', 'PERCENTAGE', 'SHARES']
 
 export const EXPENSE_CATEGORIES = {
   food: { label: 'Food', emoji: '🍜' },
@@ -56,6 +77,7 @@ export const EXPENSE_NOTE_MAX = 500
 export const ITEM_NAME_MAX = MAX_ITEM_NAME_LENGTH
 export const ITEM_QUANTITY_MAX = MAX_ITEM_QUANTITY
 export const EXPENSE_ITEMS_MAX = MAX_ITEMS
+export const SHARES_MAX = MAX_SHARES
 /** ₹10 crore. */
 export const EXPENSE_MAX_PAISE = MAX_EXPENSE_PAISE
 export const EARLIEST_EXPENSE_DATE = '2000-01-01'
@@ -71,6 +93,9 @@ export function normalizeLine(raw: string): string {
 const length = (text: string) => [...text].length
 
 const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
+
+/** 100%, in basis points. */
+export const FULL_PERCENT = FULL_PERCENT_BASIS_POINTS
 
 /* ---------- Who can be in an expense ---------- */
 
@@ -125,12 +150,22 @@ export type ExpenseDraft = {
   note: string
   splitType: SplitType
   participants: string[]
+  /**
+   * What's typed for each person (by membership id) for exact amounts (rupees), percentages
+   * ("33.33") and shares. Kept when someone is left out or the method changes, so nothing typed is
+   * lost; only the people in the split count. Shares default to 1 for anyone not given any.
+   */
+  amounts: Record<string, string>
+  percentages: Record<string, string>
+  shares: Record<string, string>
   items: ItemDraft[]
 }
 
 export type ItemErrors = Partial<Record<'name' | 'price' | 'quantity' | 'consumers', string>>
 
-export type DraftErrors = Partial<Record<'title' | 'amount' | 'date' | 'paidBy' | 'participants' | 'note' | 'items', string>> & {
+export type DraftErrors = Partial<Record<'title' | 'amount' | 'date' | 'paidBy' | 'participants' | 'values' | 'note' | 'items', string>> & {
+  /** Exact amounts, percentages and shares: what's wrong with each person's value. */
+  person: Record<string, string>
   item: Record<string, ItemErrors>
 }
 
@@ -148,6 +183,8 @@ export type ItemPreview = {
 export type PersonPreview = {
   memberId: string
   amountPaise: number
+  /** Exact amounts, percentages and shares: what was entered (paise, basis points, shares). */
+  value: number | null
   items: { key: string; name: string; units: number | null; amountPaise: number }[]
 }
 
@@ -158,6 +195,11 @@ export type DraftEvaluation = {
   input: ExpenseInput
   /** The expense amount, items total, what is shared out and what is left (see the engine). */
   summary: CalculationSummary
+  /**
+   * Exact amounts, percentages and shares: each person's value as typed, read as a number (paise,
+   * basis points, shares), for those that can be read. Empty for the other methods.
+   */
+  values: Record<string, number>
   /** Everyone's amounts, once the money adds up; null otherwise (nothing misleading is shown). */
   people: PersonPreview[] | null
   items: Record<string, ItemPreview>
@@ -180,6 +222,33 @@ function isCalendarDate(value: string): boolean {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
 }
 
+export type PercentageInput = { ok: true; basisPoints: number } | { ok: false; reason: 'empty' | 'invalid' | 'precision' }
+
+/**
+ * Reads a percentage as typed: "25", "33.33", "12.5 %". At most two decimal places; converted
+ * digit by digit to basis points (hundredths of a percent: "33.33" → 3333), never through a
+ * floating-point number. Range checks (more than 0%, at most 100%) are the engine's.
+ */
+export function parsePercentage(input: string): PercentageInput {
+  const text = input.replace(/\s/g, '').replace(/%$/, '')
+  if (text === '') return { ok: false, reason: 'empty' }
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(text)
+  const whole = match?.[1] ?? ''
+  const fraction = match?.[2] ?? ''
+  if (!match || (whole === '' && fraction === '')) return { ok: false, reason: 'invalid' }
+  if (fraction.length > 2) return { ok: false, reason: 'precision' }
+  if (whole.replace(/^0+/, '').length > 6) return { ok: false, reason: 'invalid' }
+  return { ok: true, basisPoints: Number(whole || '0') * 100 + Number(fraction.padEnd(2, '0')) }
+}
+
+/** Basis points for display: 2500 → "25%", 3333 → "33.33%", 1250 → "12.5%". */
+export function formatBasisPoints(basisPoints: number): string {
+  if (!Number.isSafeInteger(basisPoints)) throw new RangeError(`Expected whole basis points, got ${basisPoints}`)
+  const abs = Math.abs(basisPoints)
+  const fraction = String(abs % 100).padStart(2, '0').replace(/0+$/, '')
+  return `${basisPoints < 0 ? '-' : ''}${(abs - (abs % 100)) / 100}${fraction ? `.${fraction}` : ''}%`
+}
+
 /** Rupees as typed → paise, or why it can't be read (range checks are the engine's). */
 function readRupees(input: string, what: 'amount' | 'price'): { paise: number; error: null } | { paise: number; error: string } {
   const parsed = parseRupees(input)
@@ -197,12 +266,65 @@ function readRupees(input: string, what: 'amount' | 'price'): { paise: number; e
   return { paise: Number.NaN, error }
 }
 
+/** What's typed for one person, for exact amounts, percentages or shares. */
+export function valueText(draft: ExpenseDraft, method: ValueSplitType, memberId: string): string {
+  if (method === 'UNEQUAL') return draft.amounts[memberId] ?? ''
+  if (method === 'PERCENTAGE') return draft.percentages[memberId] ?? ''
+  return draft.shares[memberId] ?? '1'
+}
+
+/** Sets what's typed for one person, for exact amounts, percentages or shares. */
+export function setValueText(draft: ExpenseDraft, method: ValueSplitType, memberId: string, text: string): ExpenseDraft {
+  const key = method === 'UNEQUAL' ? 'amounts' : method === 'PERCENTAGE' ? 'percentages' : 'shares'
+  return { ...draft, [key]: { ...draft[key], [memberId]: text } }
+}
+
+/** One person's value as typed → a number for the engine (NaN if unreadable, null if nothing is typed), or why it can't be read. */
+function readValue(method: ValueSplitType, text: string): { value: number | null; error: string | null } {
+  if (method === 'UNEQUAL') {
+    const parsed = parseRupees(text)
+    if (parsed.ok) return { value: parsed.paise, error: null }
+    if (parsed.reason === 'empty') return { value: null, error: null }
+    return { value: Number.NaN, error: parsed.reason === 'precision' ? 'Use at most two decimal places (paise).' : 'Enter an amount like 250 or 99.50.' }
+  }
+  if (method === 'PERCENTAGE') {
+    const parsed = parsePercentage(text)
+    if (parsed.ok) return { value: parsed.basisPoints, error: null }
+    if (parsed.reason === 'empty') return { value: null, error: null }
+    return { value: Number.NaN, error: parsed.reason === 'precision' ? 'Use at most two decimal places.' : 'Enter a percentage like 25 or 33.33.' }
+  }
+  const trimmed = text.trim()
+  if (trimmed === '') return { value: null, error: null }
+  return /^\d{1,4}$/.test(trimmed) ? { value: Number(trimmed), error: null } : { value: Number.NaN, error: 'Shares are whole numbers.' }
+}
+
+/** Per person, when nothing is typed for them. */
+const MISSING_VALUE: Record<ValueSplitType, string> = {
+  UNEQUAL: 'Enter how much they owe.',
+  PERCENTAGE: 'Enter their percentage.',
+  SHARES: 'Enter their shares.',
+}
+
 /** The engine's input for a draft: only people who are in the group and in the split count. */
-function toEngineInput(draft: ExpenseDraft, members: ExpenseMember[], amountPaise: number, prices: Map<string, number>): ExpenseInput {
+function toEngineInput(
+  draft: ExpenseDraft,
+  members: ExpenseMember[],
+  amountPaise: number,
+  prices: Map<string, number>,
+  values: Map<string, { value: number | null; error: string | null }>,
+): ExpenseInput {
   const selected = new Set(draft.participants)
   const participants = members.filter((m) => selected.has(m.memberId)).map((m) => m.memberId)
   const common = { totalPaise: amountPaise, participants, groupMemberIds: members.map((m) => m.memberId) }
   if (draft.splitType === 'SPLIT') return { method: 'SPLIT', ...common }
+  if (isValueMethod(draft.splitType)) {
+    const entered: ParticipantValue[] = []
+    for (const participantId of participants) {
+      const value = values.get(participantId)?.value ?? null
+      if (value !== null) entered.push({ participantId, value })
+    }
+    return { method: draft.splitType, ...common, values: entered }
+  }
   return {
     method: 'DUTCH',
     ...common,
@@ -229,19 +351,21 @@ function toEngineInput(draft: ExpenseDraft, members: ExpenseMember[], amountPais
  * whether the expense can be saved. `members` are the selectable members in group order.
  */
 export function evaluateDraft(draft: ExpenseDraft, members: ExpenseMember[], { today = localDateInput() }: { today?: string } = {}): DraftEvaluation {
-  const errors: DraftErrors = { item: {} }
+  const errors: DraftErrors = { person: {}, item: {} }
   const nameOf = new Map(members.map((m) => [m.memberId, m.name]))
 
   // What's typed → numbers.
   const amount = readRupees(draft.amount, 'amount')
   const priceInputs = new Map(draft.items.map((item) => [item.key, readRupees(item.price, 'price')]))
   const prices = new Map([...priceInputs].map(([key, p]) => [key, p.paise]))
-  const input = toEngineInput(draft, members, amount.paise, prices)
+  const valueMethod = isValueMethod(draft.splitType) ? draft.splitType : null
+  const valueInputs = new Map(valueMethod ? members.map((m) => [m.memberId, readValue(valueMethod, valueText(draft, valueMethod, m.memberId))]) : [])
+  const input = toEngineInput(draft, members, amount.paise, prices, valueInputs)
   const calculation = calculateExpense(input)
   const engineIssues = calculation.ok ? [] : calculation.issues
 
   // The details (not money).
-  const details: [Exclude<keyof DraftErrors, 'item'>, string | null][] = []
+  const details: [Exclude<keyof DraftErrors, 'item' | 'person'>, string | null][] = []
   const title = normalizeLine(draft.title)
   details.push([
     'title',
@@ -254,7 +378,7 @@ export function evaluateDraft(draft: ExpenseDraft, members: ExpenseMember[], { t
           : null,
   ])
   const totalIssue = engineIssues.find((i) => i.field === 'total')
-  details.push(['amount', amount.error ?? totalIssue?.message ?? null])
+  details.push(['amount', amount.error ?? (totalIssue ? totalMessage(totalIssue, calculation.summary, nameOf) : null)])
   details.push(['paidBy', !draft.paidBy || !nameOf.has(draft.paidBy) ? 'Choose who paid.' : null])
   details.push([
     'date',
@@ -271,6 +395,9 @@ export function evaluateDraft(draft: ExpenseDraft, members: ExpenseMember[], { t
   // The split.
   const participantIssue = engineIssues.find((i) => i.field === 'participants')
   details.push(['participants', participantIssue ? participantMessage(participantIssue, nameOf) : null])
+  // Exact amounts, percentages and shares: whether they add up (once everyone's is valid).
+  const valuesIssue = engineIssues.find((i) => i.code === 'amounts_total_mismatch' || i.code === 'percentages_total_mismatch')
+  details.push(['values', valuesIssue ? valuesMessage(valuesIssue, calculation.summary) : null])
   const itemsIssue = engineIssues.find((i) => i.field === 'items')
   details.push(['items', itemsIssue ? itemsMessage(itemsIssue, calculation.summary) : null])
 
@@ -279,6 +406,23 @@ export function evaluateDraft(draft: ExpenseDraft, members: ExpenseMember[], { t
     if (!message) continue
     errors[field] = message
     issues.push(message)
+  }
+
+  // Each person's amount, percentage or shares.
+  const values: Record<string, number> = {}
+  if (valueMethod) {
+    for (const id of input.participants) {
+      const typed = valueInputs.get(id)
+      if (typed && typed.value !== null && Number.isFinite(typed.value)) values[id] = typed.value
+    }
+    for (const issue of engineIssues) {
+      const id = issue.participantIds?.[0]
+      if ((issue.code !== 'value_missing' && issue.code !== 'value_invalid') || !id) continue
+      errors.person[id] ??= valueInputs.get(id)?.error ?? (issue.code === 'value_missing' ? MISSING_VALUE[valueMethod] : issue.message)
+    }
+    for (const id of input.participants) {
+      if (errors.person[id]) issues.push(`${nameOf.get(id) ?? 'Someone'}: ${errors.person[id]}`)
+    }
   }
 
   // Each item.
@@ -320,6 +464,7 @@ export function evaluateDraft(draft: ExpenseDraft, members: ExpenseMember[], { t
     participants: input.participants,
     input,
     summary: calculation.summary,
+    values,
     people: calculation.ok ? toPeople(calculation.allocation, draft) : null,
     items,
     errors,
@@ -333,6 +478,7 @@ function toPeople(allocation: Allocation, draft: ExpenseDraft): PersonPreview[] 
   return allocation.participants.map((p) => ({
     memberId: p.participantId,
     amountPaise: p.amountPaise,
+    value: p.value,
     items: p.items.map((i) => ({ key: i.itemId, name: names.get(i.itemId) ?? '', units: i.units, amountPaise: i.amountPaise })),
   }))
 }
@@ -344,6 +490,27 @@ function participantMessage(issue: Issue, nameOf: Map<string, string>): string {
   }
   if (issue.code === 'participant_not_in_group' && names.length) {
     return `${listNames(names)} ${names.length === 1 ? "isn't" : "aren't"} in the group any more.`
+  }
+  return issue.message
+}
+
+function totalMessage(issue: Issue, summary: CalculationSummary, nameOf: Map<string, string>): string {
+  // Percentages or shares on an amount so small that someone would owe nothing.
+  if (issue.code === 'total_too_small' && issue.participantIds?.length && summary.totalPaise !== null) {
+    const names = issue.participantIds.map((id) => nameOf.get(id) ?? 'someone')
+    return `${formatPaise(summary.totalPaise)} is too small to split this way: ${listNames(names)} would owe nothing.`
+  }
+  return issue.message
+}
+
+function valuesMessage(issue: Issue, summary: CalculationSummary): string {
+  if (issue.code === 'amounts_total_mismatch' && issue.differencePaise !== undefined && summary.totalPaise !== null) {
+    const gap = formatPaise(Math.abs(issue.differencePaise))
+    return `The amounts come to ${formatPaise(summary.allocatedPaise)}: ${gap} ${issue.differencePaise < 0 ? 'less' : 'more'} than the ${formatPaise(summary.totalPaise)} total.`
+  }
+  if (issue.code === 'percentages_total_mismatch' && issue.differenceBasisPoints !== undefined && summary.allocatedBasisPoints !== null) {
+    const gap = formatBasisPoints(Math.abs(issue.differenceBasisPoints))
+    return `The percentages add up to ${formatBasisPoints(summary.allocatedBasisPoints)}: ${gap} ${issue.differenceBasisPoints < 0 ? 'short of' : 'over'} 100%.`
   }
   return issue.message
 }
@@ -365,12 +532,26 @@ export function newItemDraft(): ItemDraft {
 }
 
 export function newExpenseDraft(today = localDateInput()): ExpenseDraft {
-  return { title: '', amount: '', date: today, category: 'food', paidBy: null, note: '', splitType: 'SPLIT', participants: [], items: [] }
+  return {
+    title: '',
+    amount: '',
+    date: today,
+    category: 'food',
+    paidBy: null,
+    note: '',
+    splitType: 'SPLIT',
+    participants: [],
+    amounts: {},
+    percentages: {},
+    shares: {},
+    items: [],
+  }
 }
 
 /**
- * A different group's members: you paid, everyone is in, and nobody is on an item yet (members
- * belong to one group, so the old ones can't carry over). Titles, amounts and items stay.
+ * A different group's members: you paid, everyone is in, nobody has an amount, a percentage or
+ * shares yet, and nobody is on an item yet (members belong to one group, so the old ones can't
+ * carry over). Titles, the total and items stay.
  */
 export function draftForMembers(draft: ExpenseDraft, members: ExpenseMember[], myUserId: string | null): ExpenseDraft {
   const me = members.find((m) => m.userId && m.userId === myUserId)
@@ -378,6 +559,9 @@ export function draftForMembers(draft: ExpenseDraft, members: ExpenseMember[], m
     ...draft,
     paidBy: me?.memberId ?? null,
     participants: members.map((m) => m.memberId),
+    amounts: {},
+    percentages: {},
+    shares: {},
     items: draft.items.map((item) => ({ ...item, consumers: [], units: {} })),
   }
 }
@@ -431,6 +615,7 @@ export function toCreateExpenseRequest(groupId: string, requestId: string, draft
     method: input.method,
     totalPaise: input.totalPaise,
     participants: input.participants,
+    values: isValueMethod(input.method) && 'values' in input ? input.values.map((v) => ({ participantId: v.participantId, value: v.value })) : null,
     items:
       input.method === 'DUTCH'
         ? input.items.map((i) => ({ id: i.id, name: i.name, unitPricePaise: i.unitPricePaise, quantity: i.quantity, sharing: i.sharing, consumers: i.consumers }))
@@ -485,7 +670,7 @@ export function expenseCardFacts(activity: Pick<GroupActivity, 'details' | 'subj
   const d = activity.details
   const payer = activity.subjectId && activity.subjectId === me ? 'you' : activity.subjectName
   const count = typeof d.participant_count === 'number' && d.participant_count > 0 ? d.participant_count : null
-  const method = d.split_type === 'SPLIT' ? 'Split equally' : d.split_type === 'DUTCH' ? 'Dutch, item by item' : null
+  const method = typeof d.split_type === 'string' && Object.hasOwn(SPLIT_TYPES, d.split_type) ? SPLIT_TYPES[d.split_type as SplitType].summary : null
   const category = typeof d.category === 'string' && d.category in EXPENSE_CATEGORIES ? EXPENSE_CATEGORIES[d.category as ExpenseCategory] : null
   return {
     paidBy: payer ? `Paid by ${payer}` : null,

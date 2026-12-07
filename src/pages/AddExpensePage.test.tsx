@@ -244,6 +244,199 @@ describe('AddExpensePage', () => {
     expect(card).toHaveTextContent('Paid by you · Dutch, item by item · 3 people')
   })
 
+  it('exact amounts: what each person owes, with what is left to assign, saved once it adds up', async () => {
+    const user = userEvent.setup()
+    const fake = signedIn()
+    const g = seedGoa(fake)
+    renderApp(`/app/expenses/new?group=${g.id}`, fake)
+
+    await waitFor(() => expect(screen.getByLabelText('Paid by')).toHaveValue(ME.member_id))
+    await user.type(screen.getByLabelText('What was it for?'), 'Hotel')
+    await user.type(screen.getByLabelText('Total amount'), '1000')
+    expect(screen.getByRole('radio', { name: 'Equally' })).toBeChecked()
+    await user.click(screen.getByRole('radio', { name: 'Exact amounts' }))
+    expect(screen.getByRole('radio', { name: 'Exact amounts' })).toHaveAccessibleDescription('Enter what each person owes. Together it must come to the total.')
+    expect(screen.getByRole('tab', { name: /Split/, selected: true })).toBeInTheDocument()
+
+    const editor = () => screen.getByRole('group', { name: 'Who owes how much?' })
+    const status = () => within(editor()).getByTestId('values-status')
+    await user.type(within(editor()).getByLabelText('Amount for you'), '500')
+    await user.type(within(editor()).getByLabelText('Amount for Rahul'), '300')
+    // Live: what's assigned and what's left, before anyone's amount is final.
+    expect(status()).toHaveTextContent('₹200 left to assign')
+    expect(within(breakdown()).getByTestId('allocated')).toHaveTextContent('₹800')
+    expect(within(breakdown()).getByTestId('remaining')).toHaveTextContent('₹200')
+    expect(within(breakdown()).getByTestId('split-status')).toHaveTextContent('₹200 left to assign')
+    expect(within(breakdown()).getByText(/Split by exact amounts · 3 people/)).toBeInTheDocument()
+    expect(shares().map(spoken)).toEqual(['You · paid—', 'Rahul—', 'Priya—'])
+    expect(within(editor()).getAllByTestId('value-detail').map((d) => d.textContent)).toEqual(['50.0% of the total', '30.0% of the total'])
+
+    await user.type(within(editor()).getByLabelText('Amount for Priya'), '250')
+    expect(status()).toHaveTextContent('₹50 over the total')
+    expect(within(breakdown()).getByText('Over the total')).toBeInTheDocument()
+    expect(within(breakdown()).getByTestId('remaining')).toHaveTextContent('₹50')
+    await user.click(screen.getByRole('button', { name: 'Save expense' }))
+    expect(editor()).toHaveFocus()
+    expect(editor()).toHaveAccessibleDescription('The amounts come to ₹1,050: ₹50 more than the ₹1,000 total.')
+    expect(fake.groups.expenses).toHaveLength(0)
+
+    await user.clear(within(editor()).getByLabelText('Amount for Priya'))
+    await user.type(within(editor()).getByLabelText('Amount for Priya'), '200')
+    expect(status()).toHaveTextContent('All ₹1,000 assigned')
+    expect(shares().map(spoken)).toEqual(['You · paid50.0%₹500', 'Rahul30.0%₹300', 'Priya20.0%₹200'])
+    expect(within(breakdown()).getByText('Shares add up to ₹1,000')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Save expense' }))
+    await waitFor(() => expect(location()).toBe(`/app/groups/${g.id}`))
+    expect(fake.functions.invoke).toHaveBeenCalledWith('create-group-expense', {
+      body: expect.objectContaining({
+        method: 'UNEQUAL',
+        values: [
+          { participantId: ME.member_id, value: 50_000 },
+          { participantId: RAHUL.member_id, value: 30_000 },
+          { participantId: PRIYA.member_id, value: 20_000 },
+        ],
+      }),
+    })
+    expect(fake.groups.expenses[0]!.args).toMatchObject({
+      p_split_type: 'UNEQUAL',
+      p_total_paise: 100_000,
+      p_participants: [
+        { member_id: ME.member_id, share_paise: 50_000 },
+        { member_id: RAHUL.member_id, share_paise: 30_000 },
+        { member_id: PRIYA.member_id, share_paise: 20_000 },
+      ],
+      p_items: null,
+    })
+    const card = (await within(await screen.findByRole('log', { name: 'Group activity' })).findByText('Hotel')).closest('article')!
+    expect(card).toHaveTextContent('Paid by you · Split by exact amounts · 3 people')
+  })
+
+  it('percentages: must make 100%, then each amount follows by largest remainder', async () => {
+    const user = userEvent.setup()
+    const fake = signedIn()
+    const g = seedGoa(fake)
+    renderApp(`/app/expenses/new?group=${g.id}`, fake)
+
+    await waitFor(() => expect(screen.getByLabelText('Paid by')).toHaveValue(ME.member_id))
+    await user.type(screen.getByLabelText('What was it for?'), 'Villa')
+    await user.type(screen.getByLabelText('Total amount'), '1000.01')
+    await user.click(screen.getByRole('radio', { name: 'Percentages' }))
+    const editor = () => screen.getByRole('group', { name: 'What percentage each?' })
+    const status = () => within(editor()).getByTestId('values-status')
+    expect(status()).toHaveTextContent('100% left to assign')
+
+    await user.type(within(editor()).getByLabelText('Percentage for you'), '50')
+    await user.type(within(editor()).getByLabelText('Percentage for Rahul'), '25')
+    await user.type(within(editor()).getByLabelText('Percentage for Priya'), '20')
+    expect(status()).toHaveTextContent('5% left to assign')
+    expect(within(breakdown()).getByTestId('percent-allocated')).toHaveTextContent('95%')
+    expect(within(breakdown()).getByTestId('percent-remaining')).toHaveTextContent('5%')
+    expect(within(breakdown()).getByTestId('split-status')).toHaveTextContent('5% left to assign')
+    expect(shares().map(spoken)).toEqual(['You · paid—', 'Rahul—', 'Priya—'])
+
+    await user.clear(within(editor()).getByLabelText('Percentage for Priya'))
+    await user.type(within(editor()).getByLabelText('Percentage for Priya'), '25.5')
+    expect(status()).toHaveTextContent('0.5% over 100%')
+    expect(within(breakdown()).getByText('Over 100%')).toBeInTheDocument()
+
+    await user.clear(within(editor()).getByLabelText('Percentage for Priya'))
+    await user.type(within(editor()).getByLabelText('Percentage for Priya'), '25')
+    expect(status()).toHaveTextContent('100% assigned')
+    // ₹1,000.01: the leftover paisa goes to the largest remainder (yours, 50%).
+    expect(shares().map(spoken)).toEqual(['You · paid50%₹500.01', 'Rahul25%₹250', 'Priya25%₹250'])
+    expect(within(editor()).getAllByTestId('value-detail').map((d) => d.textContent)).toEqual(['₹500.01', '₹250', '₹250'])
+
+    await user.click(screen.getByRole('button', { name: 'Save expense' }))
+    await waitFor(() => expect(location()).toBe(`/app/groups/${g.id}`))
+    expect(fake.groups.expenses[0]!.args).toMatchObject({
+      p_split_type: 'PERCENTAGE',
+      p_total_paise: 100_001,
+      p_participants: [
+        { member_id: ME.member_id, share_paise: 50_001, percentage_basis_points: 5000 },
+        { member_id: RAHUL.member_id, share_paise: 25_000, percentage_basis_points: 2500 },
+        { member_id: PRIYA.member_id, share_paise: 25_000, percentage_basis_points: 2500 },
+      ],
+    })
+    const card = (await within(await screen.findByRole('log', { name: 'Group activity' })).findByText('Villa')).closest('article')!
+    expect(card).toHaveTextContent('Split by percentage · 3 people')
+  })
+
+  it('shares: one each to start, weighted as they change; Dutch and back keeps the method', async () => {
+    const user = userEvent.setup()
+    const fake = signedIn()
+    const g = seedGoa(fake)
+    renderApp(`/app/expenses/new?group=${g.id}`, fake)
+
+    await waitFor(() => expect(screen.getByLabelText('Paid by')).toHaveValue(ME.member_id))
+    await user.type(screen.getByLabelText('What was it for?'), 'Groceries')
+    await user.type(screen.getByLabelText('Total amount'), '100')
+    await user.click(screen.getByRole('radio', { name: 'Shares' }))
+    const editor = () => screen.getByRole('group', { name: 'How many shares each?' })
+    expect(within(editor()).getByTestId('values-status')).toHaveTextContent('3 shares in all')
+    expect(shares().map(spoken)).toEqual(['You · paid · 1 share33.3%₹33.34', 'Rahul · 1 share33.3%₹33.33', 'Priya · 1 share33.3%₹33.33'])
+
+    // You and your partner count as two.
+    await user.click(within(editor()).getByRole('button', { name: 'One more share for you' }))
+    expect(within(editor()).getByLabelText('Shares for you')).toHaveValue('2')
+    expect(within(editor()).getByTestId('values-status')).toHaveTextContent('4 shares in all')
+    expect(within(breakdown()).getByTestId('total-shares')).toHaveTextContent('4 shares')
+    expect(shares().map(spoken)).toEqual(['You · paid · 2 shares50.0%₹50', 'Rahul · 1 share25.0%₹25', 'Priya · 1 share25.0%₹25'])
+
+    // Dutch, then back to Split: still by shares, as entered.
+    await user.click(screen.getByRole('tab', { name: /Dutch/ }))
+    expect(screen.queryByRole('group', { name: 'How many shares each?' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: /Split/ }))
+    expect(screen.getByRole('radio', { name: 'Shares' })).toBeChecked()
+    expect(within(editor()).getByLabelText('Shares for you')).toHaveValue('2')
+
+    // Typed as 0: not allowed.
+    await user.clear(within(editor()).getByLabelText('Shares for Rahul'))
+    await user.type(within(editor()).getByLabelText('Shares for Rahul'), '0')
+    await user.click(screen.getByRole('button', { name: 'Save expense' }))
+    expect(within(editor()).getByLabelText('Shares for Rahul')).toHaveFocus()
+    expect(within(editor()).getByLabelText('Shares for Rahul')).toHaveAccessibleDescription('Give them at least one share, or leave them out of the split.')
+    expect(within(breakdown()).getByRole('alert')).toHaveTextContent('Rahul: Give them at least one share, or leave them out of the split.')
+    await user.click(within(editor()).getByRole('button', { name: 'One more share for Rahul' }))
+
+    await user.click(screen.getByRole('button', { name: 'Save expense' }))
+    await waitFor(() => expect(location()).toBe(`/app/groups/${g.id}`))
+    expect(fake.groups.expenses[0]!.args).toMatchObject({
+      p_split_type: 'SHARES',
+      p_participants: [
+        { member_id: ME.member_id, share_paise: 5000, share_count: 2 },
+        { member_id: RAHUL.member_id, share_paise: 2500, share_count: 1 },
+        { member_id: PRIYA.member_id, share_paise: 2500, share_count: 1 },
+      ],
+    })
+  })
+
+  it('exact amounts, percentages and shares follow who is in the split', async () => {
+    const user = userEvent.setup()
+    const fake = signedIn()
+    const g = seedGoa(fake)
+    renderApp(`/app/expenses/new?group=${g.id}`, fake)
+
+    await waitFor(() => expect(screen.getByLabelText('Paid by')).toHaveValue(ME.member_id))
+    await user.type(screen.getByLabelText('Total amount'), '90')
+    await user.click(screen.getByRole('radio', { name: 'Exact amounts' }))
+    const editor = () => screen.getByRole('group', { name: 'Who owes how much?' })
+    await user.type(within(editor()).getByLabelText('Amount for you'), '60')
+    await user.type(within(editor()).getByLabelText('Amount for Rahul'), '30')
+    await user.type(within(editor()).getByLabelText('Amount for Priya'), '10')
+    expect(within(editor()).getByTestId('values-status')).toHaveTextContent('₹10 over the total')
+    // Priya out: her ₹10 no longer counts (it's kept, should she come back).
+    await user.click(within(splitBetween()).getByRole('button', { name: /^Priya/ }))
+    expect(within(editor()).queryByLabelText('Amount for Priya')).not.toBeInTheDocument()
+    expect(within(editor()).getByTestId('values-status')).toHaveTextContent('All ₹90 assigned')
+    expect(shares().map(spoken)).toEqual(['You · paid66.7%₹60', 'Rahul33.3%₹30'])
+    await user.click(within(splitBetween()).getByRole('button', { name: /^Priya/ }))
+    expect(within(editor()).getByLabelText('Amount for Priya')).toHaveValue('10')
+    // Nobody in the split: nothing to enter.
+    await user.click(screen.getByRole('button', { name: 'Clear all' }))
+    expect(within(editor()).getByText("Choose who's in the split first.")).toBeInTheDocument()
+  })
+
   it("says what's missing, focuses it and saves nothing", async () => {
     const user = userEvent.setup()
     const fake = signedIn()

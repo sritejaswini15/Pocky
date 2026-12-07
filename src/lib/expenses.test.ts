@@ -12,8 +12,12 @@ import {
   newItemDraft,
   setItemQuantity,
   setItemSplit,
+  setValueText,
+  formatBasisPoints,
   formatShare,
+  parsePercentage,
   toCreateExpenseRequest,
+  valueText,
   type DraftEvaluation,
   type ExpenseDraft,
   type ExpenseMember,
@@ -55,6 +59,14 @@ function item(overrides: Partial<ItemDraft>): ItemDraft {
 }
 
 const evaluate = (d: ExpenseDraft, members = MEMBERS) => evaluateDraft(d, members, { today: TODAY })
+/** The engine's summary, with the fields that don't apply to the method left null. */
+const summary = (s: { totalPaise: number | null; allocatedPaise: number; remainingPaise: number | null } & Partial<DraftEvaluation['summary']>) => ({
+  itemsTotalPaise: null,
+  allocatedBasisPoints: null,
+  remainingBasisPoints: null,
+  totalShares: null,
+  ...s,
+})
 /** Each person's amount in the preview (null: no amounts shown). */
 const shareOf = (result: DraftEvaluation) => (result.people ? Object.fromEntries(result.people.map((p) => [p.memberId, p.amountPaise])) : null)
 
@@ -92,7 +104,7 @@ describe('evaluateDraft: the form', () => {
     const result = evaluate(draft())
     expect(result.ok).toBe(true)
     expect(result.issues).toEqual([])
-    expect(result.summary).toEqual({ totalPaise: 10_000, itemsTotalPaise: null, allocatedPaise: 10_000, remainingPaise: 0 })
+    expect(result.summary).toEqual(summary({ totalPaise: 10_000, allocatedPaise: 10_000, remainingPaise: 0 }))
     expect(shareOf(result)).toEqual({ a: 3334, b: 3333, c: 3333 })
   })
 
@@ -136,7 +148,7 @@ describe('evaluateDraft: the form', () => {
   it('works out a Dutch expense item by item, with what each person had', () => {
     const result = evaluate(DINNER())
     expect(result.ok).toBe(true)
-    expect(result.summary).toEqual({ totalPaise: 90_000, itemsTotalPaise: 90_000, allocatedPaise: 90_000, remainingPaise: 0 })
+    expect(result.summary).toEqual(summary({ totalPaise: 90_000, itemsTotalPaise: 90_000, allocatedPaise: 90_000, remainingPaise: 0 }))
     expect(shareOf(result)).toEqual({ a: 50_000, b: 20_000, c: 20_000 })
     expect(result.people![0]!.items).toEqual([
       { key: 'p1', name: 'Pasta 1', units: null, amountPaise: 20_000 },
@@ -152,7 +164,7 @@ describe('evaluateDraft: the form', () => {
     const short = evaluate({ ...DINNER(), amount: '1000' })
     expect(short.ok).toBe(false)
     expect(short.errors.items).toBe('The items come to ₹900: ₹100 less than the ₹1,000 total.')
-    expect(short.summary).toEqual({ totalPaise: 100_000, itemsTotalPaise: 90_000, allocatedPaise: 90_000, remainingPaise: 10_000 })
+    expect(short.summary).toEqual(summary({ totalPaise: 100_000, itemsTotalPaise: 90_000, allocatedPaise: 90_000, remainingPaise: 10_000 }))
     expect(short.people).toBeNull()
     expect(short.items.p1!.shares.size).toBe(0)
     const over = evaluate({ ...DINNER(), amount: '850.50' })
@@ -231,6 +243,159 @@ describe('evaluateDraft: the form', () => {
   })
 })
 
+describe('evaluateDraft: exact amounts, percentages and shares', () => {
+  const values = (splitType: ExpenseDraft['splitType'], typed: Record<string, string>, overrides: Partial<ExpenseDraft> = {}) => {
+    const key = splitType === 'UNEQUAL' ? 'amounts' : splitType === 'PERCENTAGE' ? 'percentages' : 'shares'
+    return draft({ splitType, [key]: typed, ...overrides })
+  }
+
+  it('reads percentages digit by digit into basis points, never through floating point', () => {
+    expect(parsePercentage('25')).toEqual({ ok: true, basisPoints: 2500 })
+    expect(parsePercentage('33.33')).toEqual({ ok: true, basisPoints: 3333 })
+    expect(parsePercentage(' 12.5 %')).toEqual({ ok: true, basisPoints: 1250 })
+    expect(parsePercentage('.05')).toEqual({ ok: true, basisPoints: 5 })
+    expect(parsePercentage('100.00')).toEqual({ ok: true, basisPoints: 10_000 })
+    expect(parsePercentage('0')).toEqual({ ok: true, basisPoints: 0 })
+    // 0.1 + 0.2 style inputs stay exact.
+    expect(parsePercentage('0.29')).toEqual({ ok: true, basisPoints: 29 })
+    expect(parsePercentage('')).toEqual({ ok: false, reason: 'empty' })
+    expect(parsePercentage('33.333')).toEqual({ ok: false, reason: 'precision' })
+    for (const bad of ['abc', '-5', '1e2', '.', '5..', '12,5', '1234567']) expect(parsePercentage(bad)).toMatchObject({ ok: false, reason: 'invalid' })
+  })
+
+  it('shows basis points as a percentage', () => {
+    expect(formatBasisPoints(2500)).toBe('25%')
+    expect(formatBasisPoints(3333)).toBe('33.33%')
+    expect(formatBasisPoints(1250)).toBe('12.5%')
+    expect(formatBasisPoints(5)).toBe('0.05%')
+    expect(formatBasisPoints(10_000)).toBe('100%')
+    expect(formatBasisPoints(-150)).toBe('-1.5%')
+    expect(() => formatBasisPoints(1.5)).toThrow(RangeError)
+  })
+
+  it('exact amounts: each person owes what was typed for them, once together they come to the total', () => {
+    const result = evaluate(values('UNEQUAL', { a: '50', b: '30.25', c: '19.75' }))
+    expect(result.ok).toBe(true)
+    expect(shareOf(result)).toEqual({ a: 5000, b: 3025, c: 1975 })
+    expect(result.values).toEqual({ a: 5000, b: 3025, c: 1975 })
+    expect(result.summary).toEqual(summary({ totalPaise: 10_000, allocatedPaise: 10_000, remainingPaise: 0 }))
+  })
+
+  it("exact amounts: shows what's left to assign as amounts are typed, and asks for the rest", () => {
+    const partial = evaluate(values('UNEQUAL', { a: '50', b: '30' }))
+    expect(partial.ok).toBe(false)
+    expect(partial.summary).toEqual(summary({ totalPaise: 10_000, allocatedPaise: 8000, remainingPaise: 2000 }))
+    expect(partial.errors.person).toEqual({ c: 'Enter how much they owe.' })
+    expect(partial.issues).toEqual(['Chitra: Enter how much they owe.'])
+    expect(partial.people).toBeNull()
+  })
+
+  it('exact amounts that come to less or more than the total: the difference, to the paisa, with nothing adjusted', () => {
+    const short = evaluate(values('UNEQUAL', { a: '50', b: '30', c: '19.99' }))
+    expect(short.errors.values).toBe('The amounts come to ₹99.99: ₹0.01 less than the ₹100 total.')
+    expect(short.summary.remainingPaise).toBe(1)
+    expect(short.people).toBeNull()
+    const over = evaluate(values('UNEQUAL', { a: '50', b: '30', c: '20.01' }))
+    expect(over.errors.values).toBe('The amounts come to ₹100.01: ₹0.01 more than the ₹100 total.')
+    expect(over.summary.remainingPaise).toBe(-1)
+  })
+
+  it('exact amounts: every amount must be readable and above zero', () => {
+    const errorFor = (typed: string) => evaluate(values('UNEQUAL', { a: '50', b: '50', c: typed })).errors.person.c
+    expect(errorFor('abc')).toBe('Enter an amount like 250 or 99.50.')
+    expect(errorFor('1.005')).toBe('Use at most two decimal places (paise).')
+    expect(errorFor('0')).toBe('Enter more than zero, or leave them out of the split.')
+    expect(errorFor('100000000.01')).toBe('Keep it under ₹10,00,00,000.')
+  })
+
+  it("only people in the split count: someone left out keeps what was typed, but it isn't used", () => {
+    const d = values('UNEQUAL', { a: '60', b: '40', c: '25' }, { participants: ['a', 'b'] })
+    const result = evaluate(d)
+    expect(result.ok).toBe(true)
+    expect(shareOf(result)).toEqual({ a: 6000, b: 4000 })
+    expect(result.values).toEqual({ a: 6000, b: 4000 })
+    expect(valueText(d, 'UNEQUAL', 'c')).toBe('25')
+    // Back in the split, their amount counts again.
+    expect(evaluate({ ...d, participants: ['a', 'b', 'c'] }).errors.values).toBe('The amounts come to ₹125: ₹25 more than the ₹100 total.')
+  })
+
+  it('percentages: amounts by largest remainder, adding up to the total exactly', () => {
+    const result = evaluate(values('PERCENTAGE', { a: '50', b: '25', c: '25' }))
+    expect(result.ok).toBe(true)
+    expect(shareOf(result)).toEqual({ a: 5000, b: 2500, c: 2500 })
+    expect(result.summary).toEqual(summary({ totalPaise: 10_000, allocatedPaise: 10_000, remainingPaise: 0, allocatedBasisPoints: 10_000, remainingBasisPoints: 0 }))
+    expect(result.people!.map((p) => p.value)).toEqual([5000, 2500, 2500])
+    // ₹100.01 at a third each: one leftover paisa, to the largest remainder (Chitra's 33.34%).
+    const thirds = evaluate(values('PERCENTAGE', { a: '33.33', b: '33.33', c: '33.34' }, { amount: '100.01' }))
+    expect(shareOf(thirds)).toEqual({ a: 3333, b: 3333, c: 3335 })
+  })
+
+  it("percentages must make exactly 100%: what's left, or how far over, is shown", () => {
+    const short = evaluate(values('PERCENTAGE', { a: '50', b: '25', c: '20' }))
+    expect(short.errors.values).toBe('The percentages add up to 95%: 5% short of 100%.')
+    expect(short.summary).toMatchObject({ allocatedBasisPoints: 9500, remainingBasisPoints: 500, allocatedPaise: 0, remainingPaise: 10_000 })
+    expect(short.people).toBeNull()
+    expect(evaluate(values('PERCENTAGE', { a: '50', b: '25', c: '25.01' })).errors.values).toBe('The percentages add up to 100.01%: 0.01% over 100%.')
+    // Typed so far, before everyone has one.
+    expect(evaluate(values('PERCENTAGE', { a: '60' })).summary).toMatchObject({ allocatedBasisPoints: 6000, remainingBasisPoints: 4000 })
+  })
+
+  it('percentages: each between 0.01% and 100%, with at most two decimal places', () => {
+    const errorFor = (typed: string) => evaluate(values('PERCENTAGE', { a: '50', b: '50', c: typed })).errors.person.c
+    expect(errorFor('')).toBe('Enter their percentage.')
+    expect(errorFor('0')).toBe('Enter more than 0%, or leave them out of the split.')
+    expect(errorFor('100.01')).toBe("A percentage can't be more than 100%.")
+    expect(errorFor('33.333')).toBe('Use at most two decimal places.')
+    expect(errorFor('a lot')).toBe('Enter a percentage like 25 or 33.33.')
+  })
+
+  it("percentages or shares on an amount too small for them: says who'd owe nothing", () => {
+    const result = evaluate(values('PERCENTAGE', { a: '99.99', b: '0.01' }, { amount: '1', participants: ['a', 'b'] }))
+    expect(result.ok).toBe(false)
+    expect(result.errors.amount).toBe('₹1 is too small to split this way: Bilal would owe nothing.')
+    expect(result.people).toBeNull()
+    expect(evaluate(values('SHARES', { a: '998', b: '1', c: '1' }, { amount: '1' })).errors.amount).toBe(
+      '₹1 is too small to split this way: Bilal and Chitra would owe nothing.',
+    )
+  })
+
+  it('shares: one each unless changed, so it starts out equal', () => {
+    const d = draft({ splitType: 'SHARES' })
+    expect(valueText(d, 'SHARES', 'a')).toBe('1')
+    const result = evaluate(d)
+    expect(shareOf(result)).toEqual({ a: 3334, b: 3333, c: 3333 })
+    expect(result.summary.totalShares).toBe(3)
+  })
+
+  it('shares: proportional amounts (2, 1, 1 is a half and two quarters)', () => {
+    const result = evaluate(values('SHARES', { a: '2', b: '1', c: '1' }))
+    expect(shareOf(result)).toEqual({ a: 5000, b: 2500, c: 2500 })
+    expect(result.summary).toEqual(summary({ totalPaise: 10_000, allocatedPaise: 10_000, remainingPaise: 0, totalShares: 4 }))
+    // ₹100 in 3, 3 and 1 shares (7): 42.857…, 42.857…, 14.285…; the leftover paisa goes by remainder, then member id.
+    expect(shareOf(evaluate(values('SHARES', { a: '3', b: '3', c: '1' })))).toEqual({ a: 4286, b: 4286, c: 1428 })
+  })
+
+  it('shares: whole numbers from 1 to 999', () => {
+    const errorFor = (typed: string) => evaluate(values('SHARES', { a: '1', b: '1', c: typed })).errors.person.c
+    expect(errorFor('')).toBe('Enter their shares.')
+    expect(errorFor('0')).toBe('Give them at least one share, or leave them out of the split.')
+    expect(errorFor('1.5')).toBe('Shares are whole numbers.')
+    expect(errorFor('1000')).toBe('Up to 999 shares each.')
+  })
+
+  it('switching method keeps what was typed for each; choosing another group clears it', () => {
+    let d = draft({ splitType: 'UNEQUAL' })
+    d = setValueText(d, 'UNEQUAL', 'a', '70')
+    d = setValueText(d, 'PERCENTAGE', 'a', '70')
+    d = setValueText(d, 'SHARES', 'a', '7')
+    expect([valueText(d, 'UNEQUAL', 'a'), valueText(d, 'PERCENTAGE', 'a'), valueText(d, 'SHARES', 'a')]).toEqual(['70', '70', '7'])
+    expect(evaluate({ ...d, splitType: 'SPLIT' }).ok).toBe(true)
+    expect(evaluate({ ...d, splitType: 'SHARES' }).summary.totalShares).toBe(9)
+    const moved = draftForMembers(d, [A, B], 'user-a')
+    expect([moved.amounts, moved.percentages, moved.shares]).toEqual([{}, {}, {}])
+  })
+})
+
 describe('what is sent to the create-group-expense function', () => {
   it('a Split: tidied title, the amount in paise, participants in group order, no items, no empty note, no shares', () => {
     const d = draft({ title: '  Cab   to the airport ', participants: ['c', 'a', 'b'], note: '  \n ' })
@@ -245,8 +410,35 @@ describe('what is sent to the create-group-expense function', () => {
       method: 'SPLIT',
       totalPaise: 10_000,
       participants: ['a', 'b', 'c'],
+      values: null,
       items: null,
     })
+  })
+
+  it('exact amounts, percentages and shares: what was entered for each person in the split, in paise, basis points or shares, never their shares', () => {
+    const typed = { amounts: { a: '50', b: '30.5', c: '19.50', e: '99' }, percentages: { a: '50', b: '33.33', c: '16.67' }, shares: { a: '2', c: '3' } }
+    const request = (splitType: ExpenseDraft['splitType']) => {
+      const d = draft({ ...typed, splitType, participants: ['c', 'b', 'a'] })
+      return toCreateExpenseRequest('g1', 'req-1', d, evaluate(d))
+    }
+    expect(request('UNEQUAL')).toMatchObject({ method: 'UNEQUAL', totalPaise: 10_000, participants: ['a', 'b', 'c'], items: null })
+    expect(request('UNEQUAL').values).toEqual([
+      { participantId: 'a', value: 5000 },
+      { participantId: 'b', value: 3050 },
+      { participantId: 'c', value: 1950 },
+    ])
+    expect(request('PERCENTAGE').values).toEqual([
+      { participantId: 'a', value: 5000 },
+      { participantId: 'b', value: 3333 },
+      { participantId: 'c', value: 1667 },
+    ])
+    // Bilal has no shares typed: one, as shown.
+    expect(request('SHARES').values).toEqual([
+      { participantId: 'a', value: 2 },
+      { participantId: 'b', value: 1 },
+      { participantId: 'c', value: 3 },
+    ])
+    expect(JSON.stringify(request('PERCENTAGE'))).not.toMatch(/share/i)
   })
 
   it('a Dutch expense: each item with its price in paise and who had it, in split order', () => {
@@ -293,6 +485,9 @@ describe('what is sent to the create-group-expense function', () => {
           item({ name: 'Beer', price: '150', quantity: '8', split: 'units', units: { [a]: 3, [b]: 4, [c]: 1 } }),
         ],
       }),
+      draft({ amount: '1000', paidBy: a, participants: [a, b, c], splitType: 'UNEQUAL', amounts: { [a]: '333.33', [b]: '333.33', [c]: '333.34' } }),
+      draft({ amount: '1000.01', paidBy: c, participants: [a, b, c], splitType: 'PERCENTAGE', percentages: { [a]: '33.33', [b]: '33.33', [c]: '33.34' } }),
+      draft({ amount: '999.99', paidBy: a, participants: [c, b], splitType: 'SHARES', shares: { [a]: '5', [b]: '2', [c]: '1' } }),
     ]
     for (const d of drafts) {
       const preview = evaluate(d, members)
@@ -304,7 +499,14 @@ describe('what is sent to the create-group-expense function', () => {
         save: async (args) => (saved.push(args), { ok: true, id: 'e1' }),
       })
       expect(result.status).toBe(200)
-      expect(saved[0]!.p_participants).toEqual(preview.people!.map((p) => ({ member_id: p.memberId, share_paise: p.amountPaise })))
+      expect(saved[0]!.p_participants).toEqual(
+        preview.people!.map((p) => ({
+          member_id: p.memberId,
+          share_paise: p.amountPaise,
+          ...(d.splitType === 'PERCENTAGE' ? { percentage_basis_points: p.value } : {}),
+          ...(d.splitType === 'SHARES' ? { share_count: p.value } : {}),
+        })),
+      )
       if (d.splitType === 'DUTCH') {
         expect(saved[0]!.p_items!.map((i) => i.consumers.map((x) => x.share_paise))).toEqual(
           d.items.map((i) => [...preview.items[i.key]!.shares.values()]),
@@ -396,6 +598,11 @@ describe('the feed card', () => {
       split: 'Dutch, item by item · 1 person',
       category: null,
     })
+    const split = (split_type: string) => expenseCardFacts({ details: { split_type, participant_count: 2 }, subjectId: null, subjectName: 'Esha' }, 'u1').split
+    expect(split('UNEQUAL')).toBe('Split by exact amounts · 2 people')
+    expect(split('PERCENTAGE')).toBe('Split by percentage · 2 people')
+    expect(split('SHARES')).toBe('Split by shares · 2 people')
+    expect(split('toString')).toBeNull()
     expect(expenseCardFacts({ details: {}, subjectId: null, subjectName: null }, 'u1')).toEqual({ paidBy: null, split: null, category: null })
   })
 

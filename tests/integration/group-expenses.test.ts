@@ -4,7 +4,8 @@
  * app's own code (evaluateDraft, toCreateExpenseRequest, createGroupExpense), so this checks end to
  * end that what the form shows (the expense splitting engine in the browser) is exactly what the
  * server calculates and the database stores, paisa for paisa, including for a batch of generated
- * bills. Also: the server never trusts shares from the client, only it can save expenses, who can
+ * bills, for all five methods (equally, exact amounts, percentages, shares, Dutch). Also: the server
+ * never trusts shares from the client, only it can save expenses, who can
  * read and add expenses, the group totals and feed card, and the live signal. The full database
  * rule set is covered in supabase/tests/group_expenses.test.sql.
  */
@@ -101,7 +102,7 @@ const sharesOf = (rows: { member_id: string; share_paise: number }[]) => Object.
 async function stored(expenseId: string) {
   const [expense, participants, items, consumers] = await Promise.all([
     bilal.client.from('expenses').select('id, title, total_amount_paise, split_type, paid_by, created_by, category, description').eq('id', expenseId).single(),
-    bilal.client.from('expense_participants').select('member_id, position, share_paise').eq('expense_id', expenseId).order('position'),
+    bilal.client.from('expense_participants').select('member_id, position, share_paise, percentage_basis_points, share_count').eq('expense_id', expenseId).order('position'),
     bilal.client.from('expense_items').select('id, position, name, unit_price_paise, quantity, amount_paise, split_method').eq('expense_id', expenseId).order('position'),
     bilal.client.from('expense_item_consumers').select('item_id, member_id, units, share_paise').eq('expense_id', expenseId),
   ])
@@ -174,17 +175,66 @@ describe('adding expenses with the app’s code', () => {
     expect(consumers).toHaveLength(5)
   })
 
+  it('exact amounts, percentages and shares: stored as the form showed them, with what each was worked out from', async () => {
+    const unequal = await save(draft({ title: 'Hotel', amount: '1000', splitType: 'UNEQUAL', amounts: { [ma]: '500', [mb]: '300.50', [me]: '199.50' } }))
+    let db = await stored(unequal.id)
+    expect(db.expense.split_type).toBe('UNEQUAL')
+    expect(db.participants.map((p) => [p.member_id, p.share_paise, p.percentage_basis_points, p.share_count])).toEqual([
+      [ma, 50_000, null, null],
+      [mb, 30_050, null, null],
+      [me, 19_950, null, null],
+    ])
+
+    // ₹1,000.01 at 33.33%, 33.33% and 33.34% is ₹333.30333, ₹333.30333 and ₹333.40334: the
+    // leftover paisa goes to the largest remainder (Esha's).
+    const percentage = await save(draft({ title: 'Villa', amount: '1000.01', splitType: 'PERCENTAGE', percentages: { [ma]: '33.33', [mb]: '33.33', [me]: '33.34' } }))
+    db = await stored(percentage.id)
+    expect(db.expense.split_type).toBe('PERCENTAGE')
+    expect(db.participants.map((p) => [p.member_id, p.share_paise, p.percentage_basis_points, p.share_count])).toEqual([
+      [ma, 33_330, 3333, null],
+      [mb, 33_330, 3333, null],
+      [me, 33_341, 3334, null],
+    ])
+    expect(db.participants.map((p) => p.share_paise)).toEqual(percentage.evaluation.people!.map((p) => p.amountPaise))
+
+    const shares = await save(draft({ title: 'Groceries', amount: '100', paidBy: mb, splitType: 'SHARES', shares: { [ma]: '2' } }))
+    db = await stored(shares.id)
+    expect(db.expense.split_type).toBe('SHARES')
+    expect(db.participants.map((p) => [p.member_id, p.share_paise, p.percentage_basis_points, p.share_count])).toEqual([
+      [ma, 5000, null, 2],
+      [mb, 2500, null, 1],
+      [me, 2500, null, 1],
+    ])
+  })
+
   it('the server works out the same shares as the form, paisa for paisa, for generated bills', async () => {
     let seed = 20261207
     const random = () => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31
     const pick = <T,>(list: T[]) => list.filter(() => random() < 0.6)
     const ids = [ma, mb, me]
 
-    for (let n = 0; n < 12; n++) {
+    for (let n = 0; n < 18; n++) {
       let d: ExpenseDraft
-      if (n % 3 === 0) {
-        const chosen = pick(ids)
-        d = draft({ title: `Split ${n}`, amount: toRupees(3 + Math.floor(random() * 5_000_000)), participants: chosen.length ? chosen : [me] })
+      const chosen = pick(ids)
+      const participants = chosen.length ? chosen : [me]
+      if (n % 6 === 0) {
+        d = draft({ title: `Split ${n}`, amount: toRupees(3 + Math.floor(random() * 5_000_000)), participants })
+      } else if (n % 6 === 1) {
+        // Exact amounts that add up to the total.
+        const amounts = Object.fromEntries(participants.map((id) => [id, 1 + Math.floor(random() * 2_000_000)]))
+        const total = Object.values(amounts).reduce((a, b) => a + b, 0)
+        d = draft({ title: `Exact ${n}`, splitType: 'UNEQUAL', amount: toRupees(total), participants, amounts: Object.fromEntries(Object.entries(amounts).map(([id, p]) => [id, toRupees(p)])) })
+      } else if (n % 6 === 2) {
+        // Percentages to two decimal places that make exactly 100%.
+        const cuts = participants.slice(1).map(() => 1 + Math.floor(random() * 9_998)).sort((a, b) => a - b)
+        const edges = [0, ...cuts, 10_000]
+        const basisPoints = participants.map((_, i) => edges[i + 1]! - edges[i]!)
+        if (basisPoints.some((bp) => bp < 1)) continue
+        const percentages = Object.fromEntries(participants.map((id, i) => [id, `${Math.floor(basisPoints[i]! / 100)}.${String(basisPoints[i]! % 100).padStart(2, '0')}`]))
+        d = draft({ title: `Percent ${n}`, splitType: 'PERCENTAGE', amount: toRupees(10_000 + Math.floor(random() * 5_000_000)), participants, percentages })
+      } else if (n % 6 === 3) {
+        const shares = Object.fromEntries(participants.map((id) => [id, String(1 + Math.floor(random() * 20))]))
+        d = draft({ title: `Shares ${n}`, splitType: 'SHARES', amount: toRupees(100 + Math.floor(random() * 5_000_000)), participants, shares })
       } else {
         const items = Array.from({ length: 1 + Math.floor(random() * 5) }, (_, k) => {
           const quantity = 1 + Math.floor(random() * 4)
@@ -212,6 +262,11 @@ describe('adding expenses with the app’s code', () => {
       const db = await stored(id)
       expect(db.expense.total_amount_paise).toBe(evaluation.summary.totalPaise)
       expect(db.participants.map((p) => [p.member_id, p.share_paise])).toEqual(evaluation.people!.map((p) => [p.memberId, p.amountPaise]))
+      expect(db.expense.split_type).toBe(d.splitType)
+      if (d.splitType === 'PERCENTAGE' || d.splitType === 'SHARES') {
+        const column = d.splitType === 'PERCENTAGE' ? 'percentage_basis_points' : 'share_count'
+        expect(db.participants.map((p) => p[column])).toEqual(evaluation.people!.map((p) => p.value))
+      }
       d.items.forEach((it, k) => {
         if (d.splitType !== 'DUTCH') return
         const dbItem = db.items[k]!
@@ -238,7 +293,8 @@ describe('adding expenses with the app’s code', () => {
     const forBilal = (await listMyGroups(bilal.client)).find((g) => g.id === goa)!
     expect(forAsha).toMatchObject({ totalSpentPaise: total, myPaidPaise: paid(ma) })
     expect(forBilal).toMatchObject({ totalSpentPaise: total, myPaidPaise: paid(mb) })
-    expect(paid(mb)).toBe(90_000)
+    // Bilal paid for the dinner (₹900) and the groceries (₹100).
+    expect(paid(mb)).toBe(100_000)
   })
 
   it('the feed card says what it was, who paid and how it was split', async () => {
@@ -248,6 +304,12 @@ describe('adding expenses with the app’s code', () => {
     expect(expenseCardFacts(dinner, bilal.userId)).toMatchObject({ paidBy: 'Paid by you', split: 'Dutch, item by item · 3 people' })
     const cab = feed.find((a) => a.kind === 'expense_created' && a.details.title === 'Cab')!
     expect(expenseCardFacts(cab, bilal.userId)).toMatchObject({ paidBy: 'Paid by Asha', split: 'Split equally · 3 people', category: { emoji: '🛺' } })
+    const splitOf = (title: string) => expenseCardFacts(feed.find((a) => a.kind === 'expense_created' && a.details.title === title)!, bilal.userId).split
+    expect([splitOf('Hotel'), splitOf('Villa'), splitOf('Groceries')]).toEqual([
+      'Split by exact amounts · 3 people',
+      'Split by percentage · 3 people',
+      'Split by shares · 3 people',
+    ])
   })
 })
 
@@ -308,6 +370,34 @@ describe('who can add and read expenses', () => {
     expect(await callFunction({ ...request(draft({ amount: '10' })), method: 'PERCENT' }, token)).toMatchObject({ status: 400, json: { error: { code: '22023' } } })
     const tooSmall = await callFunction({ ...request(draft({ amount: '10' })), totalPaise: 2 }, token)
     expect(tooSmall).toMatchObject({ status: 422, json: { error: { code: '22023', issues: [{ code: 'total_too_small' }] } } })
+  })
+
+  it("refuses exact amounts that don't add up and percentages that don't make 100%, with the difference", async () => {
+    const token = await tokenOf(asha)
+    const base = request(draft({ amount: '100' }))
+    const amounts = await callFunction(
+      { ...base, method: 'UNEQUAL', values: [{ participantId: ma, value: 5000 }, { participantId: mb, value: 3000 }, { participantId: me, value: 1999 }] },
+      token,
+    )
+    expect(amounts).toMatchObject({ status: 422, json: { error: { code: 'PKY15', issues: [{ code: 'amounts_total_mismatch', differencePaise: -1 }] } } })
+    const percentages = await callFunction(
+      { ...base, method: 'PERCENTAGE', values: [{ participantId: ma, value: 5000 }, { participantId: mb, value: 3000 }, { participantId: me, value: 2001 }] },
+      token,
+    )
+    expect(percentages).toMatchObject({ status: 422, json: { error: { code: 'PKY15', issues: [{ code: 'percentages_total_mismatch', differenceBasisPoints: 1 }] } } })
+    await expect(
+      createGroupExpense(asha.client, { ...base, requestId: randomUUID(), method: 'PERCENTAGE', values: [{ participantId: ma, value: 9999 }, { participantId: mb, value: 1 }, { participantId: me, value: 0 }] }),
+    ).rejects.toMatchObject({ code: '22023' })
+    // Someone missing a value, or a value for someone outside the split.
+    const missing = await callFunction({ ...base, method: 'SHARES', values: [{ participantId: ma, value: 2 }, { participantId: mb, value: 1 }] }, token)
+    expect(missing).toMatchObject({ status: 422, json: { error: { code: '22023', issues: [{ code: 'value_missing' }] } } })
+    const stranger = await callFunction(
+      { ...base, method: 'SHARES', participants: [ma, mb], values: [{ participantId: ma, value: 1 }, { participantId: mb, value: 1 }, { participantId: me, value: 1 }] },
+      token,
+    )
+    expect(stranger).toMatchObject({ status: 422, json: { error: { code: '22023', issues: [{ code: 'value_not_participant' }] } } })
+    const { count } = await bilal.client.from('expenses').select('id', { count: 'exact', head: true }).eq('group_id', goa).eq('title', 'Expense').in('split_type', ['UNEQUAL', 'PERCENTAGE', 'SHARES'])
+    expect(count).toBe(0)
   })
 
   it('members read expenses but never write them directly, nor see the retry keys', async () => {

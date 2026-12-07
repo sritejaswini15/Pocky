@@ -271,6 +271,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       const sum = (xs: number[]) => xs.reduce((t, x) => t + x, 0)
       if (sum(a.p_participants.map((p) => p.share_paise)) !== a.p_total_paise) return fail('PKY15')
       if (a.p_items && sum(a.p_items.map((i) => i.unit_price_paise * i.quantity)) !== a.p_total_paise) return fail('PKY15')
+      if (a.p_split_type === 'PERCENTAGE' && sum(a.p_participants.map((p) => p.percentage_basis_points ?? 0)) !== 10_000) return fail('PKY15')
       const expense: FakeExpense = { id: fakeExpenseId(), group_id: g.id, total_paise: a.p_total_paise, paid_by: payer.member_id, args: structuredClone(a) }
       expenses.push(expense)
       expenseRequests.set(a.p_request_id, expense.id)

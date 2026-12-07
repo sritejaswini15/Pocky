@@ -1,16 +1,37 @@
 import type { ReactNode } from 'react'
-import { EXPENSE_CATEGORIES, formatShare, type DraftEvaluation, type ExpenseDraft, type ExpenseMember } from '../../lib/expenses'
+import {
+  EXPENSE_CATEGORIES,
+  formatBasisPoints,
+  formatShare,
+  SPLIT_TYPES,
+  type DraftEvaluation,
+  type ExpenseDraft,
+  type ExpenseMember,
+} from '../../lib/expenses'
 import { formatPaise } from '../../lib/money'
 import { CheckIcon } from '../icons'
 import { cx } from '../ui'
 import { PersonAvatar, personLabel } from './fields'
 
 const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
+const shareCount = (n: number) => `${n} ${n === 1 ? 'share' : 'shares'}`
+
+function Row({ label, testId, children, warn }: { label: string; testId: string; children: ReactNode; warn?: boolean }) {
+  return (
+    <div className="flex justify-between gap-2">
+      <dt className="text-mute">{label}</dt>
+      <dd className={cx('m-0 font-extrabold tabular-nums', warn && 'text-badi')} data-testid={testId}>
+        {children}
+      </dd>
+    </div>
+  )
+}
 
 /**
  * The live breakdown beside (or, on phones, below) the form, straight from the expense splitting
- * engine: the total, what is shared out and what is left, whether it adds up, and each person's
- * amount (with their items, for Dutch). Amounts appear only once the whole expense calculates, so
+ * engine: the total, what is shared out and what is left (in rupees, or for percentages in
+ * percent), whether it adds up, and each person's percentage of the total and amount (with their
+ * percentage or shares as entered, or their items for Dutch). Amounts appear only once the whole expense calculates, so
  * a half-finished expense never shows numbers that wouldn't be saved. `footer` holds the save button.
  */
 export function Breakdown({
@@ -34,14 +55,18 @@ export function Breakdown({
   const category = EXPENSE_CATEGORIES[draft.category]
   const { summary, people: allocations } = evaluation
   const totalPaise = summary.totalPaise
-  const dutch = draft.splitType === 'DUTCH'
+  const splitType = draft.splitType
+  const dutch = splitType === 'DUTCH'
   const balanced = allocations !== null
   const amounts = new Map(allocations?.map((p) => [p.memberId, p]) ?? [])
   const remaining = summary.remainingPaise
+  const remainingPercent = summary.remainingBasisPoints
 
   const method = dutch
     ? `Dutch · ${draft.items.length} ${draft.items.length === 1 ? 'item' : 'items'}`
-    : `Split equally · ${people(evaluation.participants.length)}`
+    : `${SPLIT_TYPES[splitType].summary} · ${people(evaluation.participants.length)}`
+  // Exact amounts, percentages and shares: someone's value is missing or can't be used.
+  const valueError = evaluation.participants.map((id) => evaluation.errors.person[id]).find(Boolean)
 
   let status: ReactNode
   if (balanced) {
@@ -57,8 +82,14 @@ export function Breakdown({
     status = gap < 0 ? `Items are ${formatPaise(-gap)} short of the total` : `Items are ${formatPaise(gap)} over the total`
   } else if (dutch) {
     status = 'Finish the items and say who had them'
+  } else if (evaluation.errors.participants) {
+    status = evaluation.errors.participants
+  } else if (splitType === 'UNEQUAL' && remaining !== null && remaining !== 0 && summary.allocatedPaise > 0) {
+    status = remaining > 0 ? `${formatPaise(remaining)} left to assign` : `${formatPaise(-remaining)} over the total`
+  } else if (splitType === 'PERCENTAGE' && remainingPercent !== null && remainingPercent !== 0 && (summary.allocatedBasisPoints ?? 0) > 0) {
+    status = remainingPercent > 0 ? `${formatBasisPoints(remainingPercent)} left to assign` : `${formatBasisPoints(-remainingPercent)} over 100%`
   } else {
-    status = evaluation.errors.amount ?? evaluation.errors.participants ?? "Choose who's in the split"
+    status = evaluation.errors.amount ?? valueError ?? "Choose who's in the split"
   }
 
   return (
@@ -91,26 +122,32 @@ export function Breakdown({
       <div className="px-4 py-3">
         <dl aria-label="Totals" className="m-0 mb-3 grid gap-1 text-sm">
           {dutch && (
-            <div className="flex justify-between gap-2">
-              <dt className="text-mute">Items total</dt>
-              <dd className="m-0 font-extrabold tabular-nums" data-testid="items-total">
-                {summary.itemsTotalPaise !== null ? formatPaise(summary.itemsTotalPaise) : '—'}
-              </dd>
-            </div>
+            <Row label="Items total" testId="items-total">
+              {summary.itemsTotalPaise !== null ? formatPaise(summary.itemsTotalPaise) : '—'}
+            </Row>
           )}
-          <div className="flex justify-between gap-2">
-            <dt className="text-mute">Allocated</dt>
-            <dd className="m-0 font-extrabold tabular-nums" data-testid="allocated">
-              {formatPaise(summary.allocatedPaise)}
-            </dd>
-          </div>
-          {dutch && (
-            <div className="flex justify-between gap-2">
-              <dt className="text-mute">{remaining !== null && remaining < 0 ? 'Over the total' : 'Remaining'}</dt>
-              <dd className={cx('m-0 font-extrabold tabular-nums', remaining !== null && remaining !== 0 && 'text-badi')} data-testid="remaining">
-                {remaining !== null ? formatPaise(Math.abs(remaining)) : '—'}
-              </dd>
-            </div>
+          {splitType === 'PERCENTAGE' && (
+            <>
+              <Row label="Percentages" testId="percent-allocated">
+                {formatBasisPoints(summary.allocatedBasisPoints ?? 0)}
+              </Row>
+              <Row label={remainingPercent !== null && remainingPercent < 0 ? 'Over 100%' : 'Unassigned'} testId="percent-remaining" warn={!!remainingPercent}>
+                {formatBasisPoints(Math.abs(remainingPercent ?? 0))}
+              </Row>
+            </>
+          )}
+          {splitType === 'SHARES' && (
+            <Row label="Shares" testId="total-shares">
+              {shareCount(summary.totalShares ?? 0)}
+            </Row>
+          )}
+          <Row label="Allocated" testId="allocated">
+            {formatPaise(summary.allocatedPaise)}
+          </Row>
+          {(dutch || splitType === 'UNEQUAL') && (
+            <Row label={remaining !== null && remaining < 0 ? 'Over the total' : 'Remaining'} testId="remaining" warn={remaining !== null && remaining !== 0}>
+              {remaining !== null ? formatPaise(Math.abs(remaining)) : '—'}
+            </Row>
           )}
         </dl>
 
@@ -122,6 +159,15 @@ export function Breakdown({
               const person = byId.get(memberId)
               if (!person) return null
               const allocation = amounts.get(memberId)
+              // Their share of the total: for percentages, exactly as entered; otherwise worked out
+              // from their amount (display only, to a tenth of a percent).
+              const percent = allocation
+                ? splitType === 'PERCENTAGE' && allocation.value !== null
+                  ? formatBasisPoints(allocation.value)
+                  : totalPaise !== null
+                    ? formatShare(allocation.amountPaise, totalPaise)
+                    : null
+                : null
               return (
                 <li key={memberId} className="grid gap-1">
                   <div className="flex items-center gap-2.5">
@@ -129,10 +175,11 @@ export function Breakdown({
                     <span className="min-w-0 flex-1 truncate text-sm font-bold">
                       {personLabel(person, meId)}
                       {memberId === draft.paidBy && <span className="font-semibold text-mute"> · paid</span>}
+                      {splitType === 'SHARES' && allocation?.value != null && (
+                        <span className="font-semibold text-mute"> · {shareCount(allocation.value)}</span>
+                      )}
                     </span>
-                    {allocation && totalPaise !== null && (
-                      <span className="text-[13px] font-bold text-mute tabular-nums">{formatShare(allocation.amountPaise, totalPaise)}</span>
-                    )}
+                    {percent && <span className="text-[13px] font-bold text-mute tabular-nums">{percent}</span>}
                     <b className={cx('font-black tabular-nums', !allocation && 'text-mute')}>
                       {allocation ? formatPaise(allocation.amountPaise) : '—'}
                     </b>
