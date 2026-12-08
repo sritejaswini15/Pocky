@@ -587,6 +587,11 @@ isOneToOne: false
 "leave_group":
 { Args: { "p_group_id": string }; Returns: undefined
                            },
+"list_my_group_balances":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "avatar_emoji": string,"avatar_url": string,"balance_paise": number,"group_id": string,"member_id": string,"name": string,"status": string,"user_id": string
+            }[]
+                           },
 "list_my_groups":
 { Args: Record<PropertyKey, never>; Returns: {
               "archived_at": string,"can_add_members": boolean,"created_at": string,"created_by": string,"description": string,"emoji": string,"id": string,"joined_at": string,"last_activity": Json,"member_count": number,"members_can_add": boolean,"my_balance_paise": number,"my_paid_paise": number,"my_role": string,"name": string,"pending_count": number,"status": string,"theme": string,"total_spent_paise": number,"updated_at": string

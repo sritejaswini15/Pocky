@@ -82,14 +82,14 @@ test('every member can open the books and follow how their balance was worked ou
 
   const members = page.getByRole('region', { name: 'Members' }).getByRole('table')
   await expect(rows(members)).toHaveText([
-    'MemberPaidShareBalance',
-    '🦊You₹900₹300+₹600',
-    '🐼Rahul Shah₹0₹300−₹300',
-    'PPriyainvited₹0₹300−₹300',
-    'Total₹900₹900₹0',
+    'MemberPaidShareOwesIs owedBalance',
+    '🦊You₹900₹300₹0₹600+₹600',
+    '🐼Rahul Shah₹0₹300₹300₹0−₹300',
+    'PPriyainvited₹0₹300₹300₹0−₹300',
+    'Total₹900₹900₹600₹600₹0',
   ])
-  const settlements = page.getByRole('region', { name: 'Outstanding settlements' })
-  // (Equal debts are listed in membership id order, which the database chose.)
+  const settlements = page.getByRole('region', { name: 'Who owes whom' })
+  // (Equal payments are listed in membership id order, which the database chose.)
   await expect(settlements.locator('summary')).toHaveCount(2)
   await expect(settlements.locator('summary').filter({ hasText: 'Rahul Shah' })).toHaveText('Rahul Shah owes you₹300')
   await expect(settlements.locator('summary').filter({ hasText: 'Priya' })).toHaveText('Priya owes you₹300')
@@ -149,10 +149,12 @@ test('every member can open the books and follow how their balance was worked ou
   await expect(rahul.getByTestId('balance-equation')).toHaveText('₹0 paid − ₹300 in shares = −₹300 · owed ₹0 − owing ₹300 = −₹300')
   const statement = rahul.getByRole('region', { name: 'Statement' }).getByRole('table')
   await expect(rows(statement)).toHaveText(['DateEntryPaidShareBalance', 'Opening balance₹0', /^.+DinnerEntry #\d+−₹300−₹300$/, 'Current balance−₹300'])
-  const rahulOwes = rahul.getByRole('region', { name: 'You owe' })
-  await expect(rahulOwes.locator('summary')).toHaveText(['You owe Hari Menon₹300'])
-  await rahulOwes.locator('summary').click()
-  await expect(rahulOwes).toContainText('Your share of what Hari Menon paid')
+  const rahulSettles = rahul.getByRole('region', { name: 'Settling up' })
+  await expect(rahulSettles.locator('summary')).toHaveText(['You owe Hari Menon₹300'])
+  const rahulPairs = rahul.getByRole('region', { name: 'Person to person' })
+  await expect(rahulPairs.locator('summary')).toHaveText(['You owe Hari Menon₹300'])
+  await rahulPairs.locator('summary').click()
+  await expect(rahulPairs).toContainText('Your share of what Hari Menon paid')
   await expect(rahul.getByRole('region', { name: 'Settlements' })).toContainText('No payments yet')
 
   // A correction from Studio: Rahul had less, Priya more. Nothing is rewritten: the entry is
@@ -166,12 +168,13 @@ test('every member can open the books and follow how their balance was worked ou
     [groupId],
   )
   await expect(rows(members)).toHaveText([
-    'MemberPaidShareBalance',
-    '🦊You₹900₹300+₹600',
-    '🐼Rahul Shah₹0₹200−₹200',
-    'PPriyainvited₹0₹400−₹400',
-    'Total₹900₹900₹0',
+    'MemberPaidShareOwesIs owedBalance',
+    '🦊You₹900₹300₹0₹600+₹600',
+    '🐼Rahul Shah₹0₹200₹200₹0−₹200',
+    'PPriyainvited₹0₹400₹400₹0−₹400',
+    'Total₹900₹900₹600₹600₹0',
   ])
+  await expect(settlements.locator('summary')).toHaveText(['Priya owes you₹400', 'Rahul Shah owes you₹200'])
   await expect(rows(statement)).toHaveText([
     'DateEntryPaidShareBalance',
     'Opening balance₹0',
@@ -220,7 +223,7 @@ test('every member can open the books and follow how their balance was worked ou
   await pending.locator('summary').click()
   await expect(pending).toContainText("Not posted: this expense is waiting for approval, so it doesn't count towards anyone's balance yet.")
   await expect(page.getByRole('region', { name: 'Transaction history' }).getByText('Cab')).toHaveCount(0)
-  await expect(rows(members).nth(2)).toHaveText('🐼Rahul Shah₹0₹200−₹200')
+  await expect(rows(members).nth(2)).toHaveText('🐼Rahul Shah₹0₹200₹200₹0−₹200')
   expect(await balances()).toEqual([
     { name: 'Hari Menon', balance: 60_000 },
     { name: 'Priya', balance: -40_000 },

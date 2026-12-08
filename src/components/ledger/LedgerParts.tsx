@@ -20,6 +20,7 @@ import {
   type LedgerMember,
   type LedgerSettlement,
   type PostingKind,
+  type Transfer,
 } from '../../lib/ledger'
 import { formatPaise } from '../../lib/money'
 import { ChevronRightIcon } from '../icons'
@@ -290,6 +291,12 @@ function historyText(ledger: GroupLedger, entry: JournalEntry): string {
   return `${posted}: posted ${formatPaise(total)}${inForce ? ' (in force)' : ''}`
 }
 
+/** "Rahul paid you, waiting for you to confirm": a payment that isn't in any balance yet. */
+export function paymentWaitingText(settlement: Pick<LedgerSettlement, 'fromId' | 'toId'>, nameOf: (memberId: string) => string): string {
+  const to = nameOf(settlement.toId)
+  return `${paymentTitle(settlement, nameOf)}, waiting for ${to === 'You' ? 'you' : to} to confirm`
+}
+
 /** How each kind of posting reads in a journal entry. */
 export const POSTING_LABELS: Record<PostingKind, string> = {
   paid: 'Paid the bill (credit)',
@@ -483,6 +490,87 @@ export function DebtRow({
             </Link>
           )}
           {action && <div className="mt-2 flex flex-wrap gap-2">{action}</div>}
+        </div>
+      </details>
+    </li>
+  )
+}
+
+/** "₹600 to Hari and ₹100 to Dev", "₹500 from Rahul, ₹200 from Dev and ₹100 from you". */
+function amountsList(items: { amountPaise: number; name: string }[], word: 'to' | 'from'): string {
+  const parts = items.map((i) => `${formatPaise(i.amountPaise)} ${word} ${i.name === 'You' ? 'you' : i.name}`)
+  return parts.length <= 1 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+}
+
+/**
+ * One payment in a group's settlement plan, as a statement ("Rahul owes Hari"), opening to show
+ * where it fits: what the payer owes in all and whom they pay, what the receiver is owed in all and
+ * who pays them, any payments between them still waiting to be confirmed, and links to both
+ * members' ledgers, where every entry behind their balances is listed.
+ */
+export function PlanRow({
+  transfer,
+  plan,
+  nameOf,
+  groupId,
+  pending = [],
+  action,
+}: {
+  transfer: Transfer
+  /** The whole plan this payment is part of. */
+  plan: Transfer[]
+  nameOf: (memberId: string) => string
+  groupId: string
+  /** Payments from the payer to the receiver that are waiting to be confirmed. */
+  pending?: LedgerSettlement[]
+  /** e.g. recording the payment. */
+  action?: ReactNode
+}) {
+  const from = nameOf(transfer.fromId)
+  const to = nameOf(transfer.toId)
+  const subject = (name: string) => (name === 'You' ? 'you' : name)
+  const possessive = (name: string) => (name === 'You' ? 'your' : `${name}'s`)
+  const pays = plan.filter((t) => t.fromId === transfer.fromId)
+  const gets = plan.filter((t) => t.toId === transfer.toId)
+  const owes = pays.reduce((s, t) => s + t.amountPaise, 0)
+  const owed = gets.reduce((s, t) => s + t.amountPaise, 0)
+  const waiting = pending.reduce((s, x) => s + x.amountPaise, 0)
+  const headline = `${from} ${from === 'You' ? 'owe' : 'owes'} ${subject(to)}`
+  const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+  return (
+    <li>
+      <details className="group rounded-xl border border-line bg-bg" data-transfer={`${transfer.fromId}>${transfer.toId}`}>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 rounded-xl px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bar [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0 flex-1">
+            <span className="block font-extrabold">{headline}</span>
+            {waiting > 0 && <span className="block text-[12px] font-bold text-mute">{formatPaise(waiting)} waiting to be confirmed</span>}
+          </span>
+          <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(transfer.amountPaise)}</b>
+          <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-mute transition-transform group-open:rotate-90" />
+        </summary>
+        <div className="grid gap-1.5 border-t border-line px-3 py-2.5 text-sm">
+          <p className="m-0">
+            {capital(from === 'You' ? 'you owe' : `${from} owes`)} {formatPaise(owes)} in all
+            {pays.length === 1 ? `, all of it to ${subject(to)}.` : `: ${amountsList(pays.map((t) => ({ amountPaise: t.amountPaise, name: nameOf(t.toId) })), 'to')}.`}
+          </p>
+          <p className="m-0">
+            {capital(to === 'You' ? 'you are' : `${to} is`)} owed {formatPaise(owed)} in all
+            {gets.length === 1 ? `, all of it by ${subject(from)}.` : `: ${amountsList(gets.map((t) => ({ amountPaise: t.amountPaise, name: nameOf(t.fromId) })), 'from')}.`}
+          </p>
+          {waiting > 0 && (
+            <p className="m-0 text-mute">
+              {from === 'You' ? 'You have' : `${from} has`} recorded paying {subject(to)} {formatPaise(waiting)}, waiting for {subject(to)} to confirm it. It isn't in
+              the balances until then.
+            </p>
+          )}
+          <p className="m-0 flex flex-wrap gap-x-4">
+            {[transfer.fromId, transfer.toId].map((id) => (
+              <Link key={id} to={memberLedgerPath(groupId, id)} className="inline-flex min-h-9 items-center font-extrabold underline underline-offset-2">
+                Open {possessive(nameOf(id))} ledger
+              </Link>
+            ))}
+          </p>
+          {action && <div className="flex flex-wrap gap-2">{action}</div>}
         </div>
       </details>
     </li>

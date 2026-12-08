@@ -1,5 +1,6 @@
 import { GroupActionError, listMyGroups, type Group } from '../lib/groups'
-import { fetchGroupLedger, type GroupLedger } from '../lib/ledger'
+import { DebtSimplificationError } from '../lib/debtSimplification'
+import { fetchGroupBalances, fetchGroupLedger, groupPlans, type GroupLedger, type GroupPlan } from '../lib/ledger'
 import { EXPENSE_CATEGORIES } from '../lib/expenses'
 import { chronologically, DIRECTIONS, fetchPersonalLedger, personalTransactions, totals, TRANSACTION_TYPES, type PersonalBooks, type Transaction } from '../lib/personalLedger'
 import type { ActivityItem } from './dashboard'
@@ -49,6 +50,26 @@ export const ledgerGroupsSource: Source<Group[]> = remote('ledger:groups', ({ cl
   withFriendlyErrors(async () => {
     const groups = await listMyGroups(client, signal)
     return [...groups.filter((g) => g.status === 'active'), ...groups.filter((g) => g.status !== 'active')]
+  }),
+)
+
+/**
+ * Every group's settlement plan: each member's balance in each of your groups (the sums of their
+ * postings), simplified into who pays whom.
+ */
+export const groupPlansSource: Source<GroupPlan[]> = remote('ledger:plans', ({ client, signal }) =>
+  withFriendlyErrors(async () => {
+    const balances = await fetchGroupBalances(client, signal).catch((err: unknown) => {
+      if (err instanceof GroupActionError) throw err
+      throw new SourceError("We couldn't read your groups' balances. Please try again.")
+    })
+    try {
+      return groupPlans(balances)
+    } catch (err) {
+      // Balances that don't add up can't be settled: say so rather than show a wrong plan.
+      if (err instanceof DebtSimplificationError) throw new SourceError("Your groups' balances don't add up right now. Please try again.")
+      throw err
+    }
   }),
 )
 

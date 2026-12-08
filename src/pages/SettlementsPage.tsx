@@ -7,19 +7,26 @@ import { groupView } from '../components/ledger/PersonalLedgerParts'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import { Button } from '../components/ui'
-import { personalLedgerSource } from '../data/ledger'
+import { groupPlansSource, personalLedgerSource } from '../data/ledger'
 import { useSource } from '../data/source'
+import type { GroupPlan } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
-import { myDebts, personalNamer, type PersonalBooks, type PersonalGroup } from '../lib/personalLedger'
+import { mySettlementPlan, personalNamer, type PersonalBooks, type PersonalGroup } from '../lib/personalLedger'
 import { usePageTitle } from '../lib/usePageTitle'
 
 /**
  * Settling up, across all your groups: payments waiting for you to confirm, who you owe and who owes
- * you (person to person, from the entries between you), and every payment you've made or received.
+ * you (your part in each group's settlement plan, worked out from everyone's balances), and every
+ * payment you've made or received.
  */
 export function SettlementsPage() {
   usePageTitle('Settlements')
   const books = useSource(personalLedgerSource)
+  const plans = useSource(groupPlansSource)
+  const refresh = () => {
+    books.refresh()
+    plans.refresh()
+  }
   return (
     <>
       <PageHeader kicker="Getting even" title="Settlements">
@@ -27,26 +34,33 @@ export function SettlementsPage() {
           Who you owe and who owes you in each group, and the payments between you. A payment counts once whoever received it confirms it.
         </p>
       </PageHeader>
-      {books.status === 'loading' && <Skeleton className="h-72 rounded-2xl" />}
+      {(books.status === 'loading' || (books.status === 'ready' && plans.status === 'loading')) && <Skeleton className="h-72 rounded-2xl" />}
       {books.status === 'error' && <SectionError message={books.message} onRetry={books.retry} />}
-      {books.status === 'ready' && books.data && <Settlements books={books.data} refresh={books.refresh} />}
+      {books.status === 'ready' && plans.status === 'error' && <SectionError message={plans.message} onRetry={plans.retry} />}
+      {books.status === 'ready' && books.data && plans.status === 'ready' && <Settlements books={books.data} plans={plans.data} refresh={refresh} />}
     </>
   )
 }
 
-function Settlements({ books, refresh }: { books: PersonalBooks; refresh: () => void }) {
+function Settlements({ books, plans, refresh }: { books: PersonalBooks; plans: GroupPlan[]; refresh: () => void }) {
   const { user } = useAuth()
   const me = user?.id ?? null
-  const nameOf = useMemo(() => personalNamer(books, me), [books, me])
+  // Everyone in your books, and everyone with a balance in your groups (whom the plan may ask you to pay).
+  const people = useMemo(() => {
+    const byId = new Map(books.members.map((m) => [m.memberId, m]))
+    for (const p of plans) for (const m of p.members) if (!byId.has(m.memberId)) byId.set(m.memberId, m)
+    return [...byId.values()]
+  }, [books, plans])
+  const nameOf = useMemo(() => personalNamer({ members: people }, me), [people, me])
   const groups = new Map(books.groups.map((g) => [g.groupId, g]))
-  const debts = useMemo(() => myDebts(books), [books])
+  const owing = useMemo(() => mySettlementPlan(books, plans), [books, plans])
   const mine = new Set(books.groups.map((g) => g.memberId))
   const waitingForYou = books.settlements.filter((s) => s.status === 'pending' && mine.has(s.toId))
   const waitingForOthers = books.settlements.filter((s) => s.status === 'pending' && !mine.has(s.toId))
   const history = books.settlements.filter((s) => s.status !== 'pending')
   const [paying, setPaying] = useState<{ group: PersonalGroup; initial: { direction: 'paid' | 'received'; otherId: string; amountPaise: number } } | null>(null)
   const peopleIn = (group: PersonalGroup): PaymentPerson[] =>
-    books.members
+    people
       .filter((m) => m.groupId === group.groupId && (m.status === 'active' || m.status === 'pending') && m.memberId !== group.memberId)
       .map((m) => ({ memberId: m.memberId, name: nameOf(m.memberId), invited: m.status === 'pending' }))
   const row = (s: (typeof books.settlements)[number]) => {
@@ -75,26 +89,34 @@ function Settlements({ books, refresh }: { books: PersonalBooks; refresh: () => 
         {waitingForYou.length === 0 ? <EmptyState emoji="📭" title="Nothing to confirm" compact /> : <ul className="m-0 grid list-none gap-3 p-0">{waitingForYou.map(row)}</ul>}
       </SectionCard>
 
-      <SectionCard id="settlements-debts" title="Who you owe, and who owes you" subtitle="Person to person in each group, from the expenses, payments and refunds between you">
-        {debts.length === 0 ? (
+      <SectionCard
+        id="settlements-debts"
+        title="Who you owe, and who owes you"
+        subtitle="Your part in each group's settlement plan: worked out from everyone's balances and simplified into as few payments as it takes"
+      >
+        {owing.length === 0 ? (
           <EmptyState emoji="🤝" title="You're settled up with everyone" compact />
         ) : (
           <ul className="m-0 grid list-none gap-2 p-0">
-            {debts.map(({ group, debt }) => {
-              const youOwe = debt.fromId === group.memberId
-              const other = youOwe ? debt.toId : debt.fromId
+            {owing.map(({ group, transfer }) => {
+              const youOwe = transfer.fromId === group.memberId
+              const other = youOwe ? transfer.toId : transfer.fromId
+              const waiting = books.settlements
+                .filter((x) => x.status === 'pending' && x.fromId === transfer.fromId && x.toId === transfer.toId)
+                .reduce((sum, x) => sum + x.amountPaise, 0)
               return (
-                <li key={`${group.groupId}-${debt.fromId}-${debt.toId}`} className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-bg px-3 py-2.5">
+                <li key={`${group.groupId}-${transfer.fromId}-${transfer.toId}`} className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-bg px-3 py-2.5">
                   <span className="min-w-0 flex-1">
                     <span className="block font-extrabold">{youOwe ? `You owe ${nameOf(other)}` : `${nameOf(other)} owes you`}</span>
                     <Link to={ledgerPath(group.groupId)} className="text-[13px] text-mute underline-offset-2 hover:underline">
                       {group.name}
                     </Link>
+                    {waiting > 0 && <span className="block text-[12px] font-bold text-mute">{formatPaise(waiting)} waiting to be confirmed</span>}
                   </span>
-                  <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(debt.amountPaise)}</b>
+                  <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(transfer.amountPaise)}</b>
                   {group.groupStatus === 'active' && group.membershipStatus === 'active' && (
                     <Button
-                      onClick={() => setPaying({ group, initial: { direction: youOwe ? 'paid' : 'received', otherId: other, amountPaise: debt.amountPaise } })}
+                      onClick={() => setPaying({ group, initial: { direction: youOwe ? 'paid' : 'received', otherId: other, amountPaise: transfer.amountPaise } })}
                       className="min-h-9 px-3 text-sm"
                     >
                       {youOwe ? 'Record paying' : 'Record their payment'}
@@ -105,6 +127,10 @@ function Settlements({ books, refresh }: { books: PersonalBooks; refresh: () => 
             })}
           </ul>
         )}
+        <p className="mt-3 mb-0 text-[13px] text-mute">
+          In each group, whoever owes the most pays whoever is owed the most, then the next, until everyone is even. You may be asked to pay
+          someone you didn't share an expense with: only each person's balance matters. Open a group's ledger to see the whole plan.
+        </p>
       </SectionCard>
 
       {waitingForOthers.length > 0 && (

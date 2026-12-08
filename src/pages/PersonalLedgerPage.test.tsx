@@ -343,7 +343,7 @@ describe('Payments and refunds in a group’s ledger', () => {
     stubAuthSettings()
   })
 
-  it('records a payment from a debt: Rahul owes Hari, Hari records receiving it, and it counts at once', async () => {
+  it('records a payment from the settlement plan: Rahul owes Hari, Hari records receiving it, and it counts at once', async () => {
     const user = userEvent.setup()
     const fake = createFakeSupabase({ session: makeSession(), profile: makeProfile({ full_name: 'Hari', onboarding_completed: true }) })
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [HARI, RAHUL, PRIYA] })
@@ -359,7 +359,7 @@ describe('Payments and refunds in a group’s ledger', () => {
       ],
     })
     renderApp(`/app/groups/${g.id}/ledger`, fake)
-    const owed = await screen.findByRole('region', { name: 'Outstanding settlements' })
+    const owed = await screen.findByRole('region', { name: 'Who owes whom' })
     const rahul = [...owed.querySelectorAll('li > details')].find((d) => d.textContent!.includes('Rahul owes you'))!
     await user.click(rahul.querySelector('summary')!)
     await user.click(within(rahul as HTMLElement).getByRole('button', { name: "Record Rahul's payment" }))
@@ -373,17 +373,18 @@ describe('Payments and refunds in a group’s ledger', () => {
     expect(await screen.findByText("🤝 Rahul's payment of ₹300 recorded")).toBeInTheDocument()
     expect(fake.groups.settlements).toMatchObject([{ from_member_id: RAHUL.member_id, to_member_id: HARI.member_id, amount_paise: 30000, status: 'confirmed' }])
 
-    await waitFor(() => expect([...region('Outstanding settlements').querySelectorAll('summary')].map((s) => s.textContent)).toEqual(['Priya owes you₹300']))
+    await waitFor(() => expect([...region('Who owes whom').querySelectorAll('summary')].map((s) => s.textContent)).toEqual(['Priya owes you₹300']))
     const payments = region('Payments')
     expect(payments.querySelector('summary')).toHaveTextContent('Rahul paid you')
     expect(payments.querySelector('summary')).toHaveTextContent('₹300Confirmed')
     expect(within(region('Members')).getAllByRole('row').map((r) => r.textContent)).toEqual([
-      'MemberPaidShareSettledBalance',
-      '🦊You₹900₹300−₹300+₹300',
-      '😎Rahul₹0₹300+₹300₹0',
-      '🌸Priya₹0₹300₹0−₹300',
-      'Total₹900₹900₹0₹0',
+      'MemberPaidShareSettledOwesIs owedBalance',
+      '🦊You₹900₹300−₹300₹0₹300+₹300',
+      '😎Rahul₹0₹300+₹300₹0₹0₹0',
+      '🌸Priya₹0₹300₹0₹300₹0−₹300',
+      'Total₹900₹900₹0₹300₹300₹0',
     ])
+    expect(region('Balances')).toHaveTextContent('Settled up: Rahul.')
   })
 
   it('a payment Hari makes waits for whoever received it; he can cancel it', async () => {
@@ -391,7 +392,7 @@ describe('Payments and refunds in a group’s ledger', () => {
     const fake = createFakeSupabase({ session: makeSession(), profile: makeProfile({ full_name: 'Hari', onboarding_completed: true }) })
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [HARI, RAHUL] })
     renderApp(`/app/groups/${g.id}/ledger`, fake)
-    await user.click(await within(await screen.findByRole('region', { name: 'Outstanding settlements' })).findByRole('button', { name: 'Record a payment' }))
+    await user.click(await within(await screen.findByRole('region', { name: 'Who owes whom' })).findByRole('button', { name: 'Record a payment' }))
     const dialog = screen.getByRole('dialog', { name: 'Record a payment' })
     await user.click(within(dialog).getByRole('button', { name: 'Record payment' }))
     expect(within(dialog).getByText('Enter the amount.')).toBeInTheDocument()
@@ -400,6 +401,10 @@ describe('Payments and refunds in a group’s ledger', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Record payment' }))
     expect(await screen.findByText('🤝 Payment of ₹120 to Rahul recorded: waiting for them to confirm')).toBeInTheDocument()
 
+    // Not in any balance yet: listed with the group's balances as pending.
+    const waiting = await within(region('Balances')).findByRole('list', { name: 'Pending settlements' })
+    expect(within(waiting).getAllByRole('listitem').map((li) => li.textContent)).toEqual(["You paid Rahul, waiting for Rahul to confirmNot in these balances until it's confirmed₹120"])
+    expect(stat('Group overview', 'Outstanding settlements')).toHaveTextContent('₹0Everyone is settled up · 1 payment awaiting confirmation')
     const payment = await within(region('Payments')).findByText('You paid Rahul')
     const row = payment.closest('details')!
     expect(row.querySelector('summary')).toHaveTextContent('Waiting to be confirmed')
@@ -409,6 +414,7 @@ describe('Payments and refunds in a group’s ledger', () => {
     await user.click(within(screen.getByRole('dialog', { name: 'Cancel this payment?' })).getByRole('button', { name: 'Cancel payment' }))
     await waitFor(() => expect(region('Payments').querySelector('summary')).toHaveTextContent('Cancelled'))
     expect(fake.groups.entries).toEqual([])
+    expect(within(region('Balances')).getByText('No payments waiting to be confirmed.')).toBeInTheDocument()
   })
 
   it('records a refund with a live preview of each person’s part, worked out again by the server', async () => {
@@ -450,12 +456,68 @@ describe('Payments and refunds in a group’s ledger', () => {
 
     await waitFor(() => expect(within(region('Transaction history')).getByText('Dinner').closest('details')!.querySelector('summary')).toHaveTextContent('₹100 back'))
     expect(within(region('Members')).getAllByRole('row').map((r) => r.textContent)).toEqual([
-      'MemberPaidShareBalance',
-      '🦊You₹800₹300+₹500',
-      '😎Rahul₹0₹200−₹200',
-      '🌸Priya₹0₹300−₹300',
-      'Total₹800₹800₹0',
+      'MemberPaidShareOwesIs owedBalance',
+      '🦊You₹800₹300₹0₹500+₹500',
+      '😎Rahul₹0₹200₹200₹0−₹200',
+      '🌸Priya₹0₹300₹300₹0−₹300',
+      'Total₹800₹800₹500₹500₹0',
     ])
     expect(stat('Group overview', 'Approved spending')).toHaveTextContent('₹8001 approved expense · ₹100 refunded')
+  })
+})
+
+describe('SettlementsPage', () => {
+  beforeEach(() => {
+    stubAuthSettings()
+  })
+
+  /**
+   * Hari's month in Goa (Priya owes him ₹150, which she says she has paid), and a flat where Priya
+   * paid ₹500 for Rahul and Rahul paid ₹300 for Hari. In the flat's plan Hari pays Priya, whom he
+   * never shared an expense with: only balances count.
+   */
+  function twoGroups() {
+    const { fake } = haris()
+    const me = makeMemberRow({ user_id: TEST_USER_ID, full_name: 'Hari', avatar_emoji: '🦊', role: 'admin' })
+    const rahul = makeMemberRow({ user_id: RAHUL.user_id, full_name: 'Rahul', avatar_emoji: '😎' })
+    const priya = makeMemberRow({ user_id: PRIYA.user_id, full_name: 'Priya', avatar_emoji: '🌸' })
+    const flat = fake.groups.seed(makeGroupRow({ name: 'Flat', emoji: '🏠' }), { members: [me, rahul, priya] })
+    fake.groups.seedExpense(flat.id, { title: 'Groceries', totalPaise: 50000, paidBy: priya.member_id, shares: [[rahul.member_id, 50000]] })
+    fake.groups.seedExpense(flat.id, { title: 'Internet', totalPaise: 30000, paidBy: rahul.member_id, shares: [[me.member_id, 30000]] })
+    return { fake, flat, priya }
+  }
+
+  it('lists your part in each group’s settlement plan, with payments waiting to be confirmed', async () => {
+    const user = userEvent.setup()
+    const { fake, priya } = twoGroups()
+    renderApp('/app/settlements', fake)
+    const section = await screen.findByRole('region', { name: 'Who you owe, and who owes you' })
+    expect(within(section).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Priya owes youGoa Trip₹150 waiting to be confirmed₹150Record their payment',
+      'You owe PriyaFlat₹300Record paying',
+    ])
+
+    // Paying Priya, from the flat's plan: she's preselected, with what Hari owes her.
+    await user.click(within(section).getByRole('button', { name: 'Record paying' }))
+    const dialog = screen.getByRole('dialog', { name: 'Record a payment' })
+    expect(within(dialog).getByLabelText('Who did you pay?')).toHaveValue(priya.member_id)
+    expect(within(dialog).getByLabelText('Amount')).toHaveValue('300')
+    await user.click(within(dialog).getByRole('button', { name: 'Record payment' }))
+    expect(await screen.findByText('🤝 Payment of ₹300 to Priya recorded: waiting for them to confirm')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(within(region('Who you owe, and who owes you')).getAllByRole('listitem')[1]).toHaveTextContent('You owe PriyaFlat₹300 waiting to be confirmed₹300Record paying'),
+    )
+    expect(within(region('Waiting for others')).getByText('You paid Priya')).toBeInTheDocument()
+  })
+
+  it('settled up everywhere, or balances that fail to load, say so', async () => {
+    const user = userEvent.setup()
+    const fake = createFakeSupabase({ session: makeSession(), profile: makeProfile({ full_name: 'Hari', onboarding_completed: true }) })
+    fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [HARI, RAHUL] })
+    fake.groups.failNext('list_my_group_balances', { code: 'XX000', message: 'boom' })
+    renderApp('/app/settlements', fake)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again')
+    await user.click(screen.getByRole('button', { name: /try again/i }))
+    expect(await within(await screen.findByRole('region', { name: 'Who you owe, and who owes you' })).findByText("You're settled up with everyone")).toBeInTheDocument()
   })
 })

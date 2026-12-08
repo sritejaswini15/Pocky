@@ -605,6 +605,19 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       return { data: g && myRow(g.id) ? ledgerOf(g) : null, error: null }
     },
     get_personal_ledger: () => ({ data: personalLedger(), error: null }),
+    // Every non-zero balance (the sum of postings) in each group you're an active member of.
+    list_my_group_balances: () => ({
+      data: groups
+        .filter((g) => myRow(g.id))
+        .flatMap((g) => {
+          const totals = new Map<string, number>()
+          for (const p of postingsOf(g.id)) totals.set(p.member_id, (totals.get(p.member_id) ?? 0) + p.amount_paise)
+          return listOf(g.id)
+            .filter((m) => (totals.get(m.member_id) ?? 0) !== 0)
+            .map((m) => ({ ...memberJson(m), group_id: g.id, balance_paise: totals.get(m.member_id)! }))
+        }),
+      error: null,
+    }),
     save_personal_expense: (args) => {
       const id = args.p_expense_id as string | null
       if (!id) {

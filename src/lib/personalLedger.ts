@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { EXPENSE_CATEGORIES, type ExpenseCategory } from './expenses'
 import { describeGroupError } from './groups'
 import {
-  debts,
   entryLabel,
   entrySource,
   entrySchema,
@@ -15,12 +14,13 @@ import {
   toMember,
   toRefund,
   toSettlement,
-  type Debt,
+  type GroupPlan,
   type JournalEntry,
   type LedgerExpense,
   type LedgerMember,
   type LedgerRefund,
   type LedgerSettlement,
+  type Transfer,
 } from './ledger'
 import type { PockyClient } from './supabase'
 
@@ -578,12 +578,14 @@ export function standing(books: PersonalBooks): Standing {
   }
 }
 
-/** Who you owe and who owes you, person to person in each group (from the entries you're in). */
-export function myDebts(books: PersonalBooks): { group: PersonalGroup; debt: Debt }[] {
+/**
+ * Your part in each group's settlement plan: whom you should pay and who should pay you, in the
+ * order of your groups, each group's largest payments first.
+ */
+export function mySettlementPlan(books: Pick<PersonalBooks, 'groups'>, plans: GroupPlan[]): { group: PersonalGroup; transfer: Transfer }[] {
+  const byGroup = new Map(plans.map((p) => [p.groupId, p.plan]))
   return books.groups.flatMap((group) =>
-    debts({ entries: books.entries.filter((e) => e.groupId === group.groupId), expenses: books.expenses.filter((e) => e.groupId === group.groupId) })
-      .filter((d) => d.fromId === group.memberId || d.toId === group.memberId)
-      .map((debt) => ({ group, debt })),
+    (byGroup.get(group.groupId) ?? []).filter((t) => t.fromId === group.memberId || t.toId === group.memberId).map((transfer) => ({ group, transfer })),
   )
 }
 

@@ -9,11 +9,13 @@ import {
   expenseHistory,
   fetchGroupLedger,
   formatSigned,
+  groupBalances,
   ledgerName,
   ledgerTotals,
   memberLedger,
   memberStatusNote,
   parseGroupLedger,
+  pendingPayments,
   positions,
   type GroupLedger,
   type JournalEntry,
@@ -118,6 +120,26 @@ class Books {
     const next = { ...this.expenses[i]!, ...patch }
     this.expenses[i] = next
     this.sync(next)
+    return this
+  }
+  /** A confirmed payment: the payer credited, the receiver debited. */
+  pay(fromId: string, toId: string, amountPaise: number) {
+    const id = `pay-${this.nextId}`
+    this.entries.push({
+      id: this.nextId++,
+      kind: 'settlement',
+      expenseId: null,
+      settlementId: id,
+      refundId: null,
+      reversesEntryId: null,
+      description: 'Payment',
+      entryDate: '2026-12-08',
+      postedAt: '2026-12-08T10:00:00Z',
+      postings: [
+        { memberId: fromId, kind: 'payment_sent', amountPaise },
+        { memberId: toId, kind: 'payment_received', amountPaise: -amountPaise },
+      ],
+    })
     return this
   }
   get ledger(): GroupLedger {
@@ -280,6 +302,107 @@ describe('debts between two people', () => {
   })
 })
 
+/* ---------- Who owes whom: balances and the settlement plan ---------- */
+
+describe('groupBalances', () => {
+  it('the ₹900 dinner: Rahul and Priya owe ₹300 each, Hari is owed ₹600, and each pays Hari', () => {
+    const ledger = new Books([HARI, RAHUL, PRIYA]).add(dinner()).ledger
+    expect(groupBalances(ledger)).toEqual({
+      owing: [
+        { memberId: 'r', amountPaise: 30000 },
+        { memberId: 'p', amountPaise: 30000 },
+      ],
+      owed: [{ memberId: 'h', amountPaise: 60000 }],
+      settled: [],
+      outstandingPaise: 60000,
+      // Equal amounts: the lower member id first.
+      plan: [
+        { fromId: 'p', toId: 'h', amountPaise: 30000 },
+        { fromId: 'r', toId: 'h', amountPaise: 30000 },
+      ],
+    })
+  })
+
+  it('the spec example: Rahul owes ₹500 and Priya ₹300, Hari is owed ₹800', () => {
+    const ledger = new Books([HARI, RAHUL, PRIYA]).add(expense('x', 'Concert', 80000, 'h', [share('r', 50000), share('p', 30000)], { splitType: 'UNEQUAL' })).ledger
+    const b = groupBalances(ledger)
+    expect(b.owing).toEqual([
+      { memberId: 'r', amountPaise: 50000 },
+      { memberId: 'p', amountPaise: 30000 },
+    ])
+    expect(b.owed).toEqual([{ memberId: 'h', amountPaise: 80000 }])
+    expect(b.plan).toEqual([
+      { fromId: 'r', toId: 'h', amountPaise: 50000 },
+      { fromId: 'p', toId: 'h', amountPaise: 30000 },
+    ])
+  })
+
+  // Hari pays ₹900 for dinner for three; Rahul pays ₹600 for a cab for Rahul and Priya.
+  const chain = () =>
+    new Books([HARI, RAHUL, PRIYA]).add(dinner()).add(expense('cab', 'Cab', 60000, 'r', [share('r', 30000), share('p', 30000)], { expenseDate: '2026-12-02' }))
+
+  it('simplifies a chain: three debts person to person, one payment in the plan', () => {
+    const ledger = chain().ledger
+    expect(debts(ledger).map((d) => [d.fromId, d.toId, d.amountPaise])).toEqual([
+      ['p', 'h', 30000],
+      ['p', 'r', 30000],
+      ['r', 'h', 30000],
+    ])
+    const b = groupBalances(ledger)
+    expect(b.settled).toEqual(['r'])
+    expect(b.plan).toEqual([{ fromId: 'p', toId: 'h', amountPaise: 60000 }])
+    expect(b.outstandingPaise).toBe(60000)
+  })
+
+  it('once the plan is paid, everyone is settled, even though pairs are left uneven', () => {
+    const ledger = chain().pay('p', 'h', 60000).ledger
+    const b = groupBalances(ledger)
+    expect(b).toMatchObject({ owing: [], owed: [], outstandingPaise: 0, plan: [] })
+    expect(b.settled.sort()).toEqual(['h', 'p', 'r'])
+    // Pair by pair, Priya's payment to Hari covered what she owed Rahul and what Rahul owed Hari.
+    expect(debts(ledger).map((d) => [d.fromId, d.toId, d.amountPaise])).toEqual([
+      ['h', 'p', 30000],
+      ['p', 'r', 30000],
+      ['r', 'h', 30000],
+    ])
+  })
+
+  it('a partial payment leaves the rest in the plan', () => {
+    const b = groupBalances(chain().pay('p', 'h', 20000).ledger)
+    expect(b.plan).toEqual([{ fromId: 'p', toId: 'h', amountPaise: 40000 }])
+  })
+
+  it('nothing posted: everyone settled, no plan', () => {
+    const b = groupBalances(new Books([HARI, RAHUL]).ledger)
+    expect(b).toEqual({ owing: [], owed: [], settled: ['h', 'r'], outstandingPaise: 0, plan: [] })
+  })
+
+  it("a member's part of the plan", () => {
+    const ledger = new Books([HARI, RAHUL, PRIYA]).add(dinner()).ledger
+    expect(memberLedger(ledger, 'h')).toMatchObject({
+      toPay: [],
+      toReceive: [
+        { fromId: 'p', toId: 'h', amountPaise: 30000 },
+        { fromId: 'r', toId: 'h', amountPaise: 30000 },
+      ],
+      toPayPaise: 0,
+      toReceivePaise: 60000,
+    })
+    expect(memberLedger(ledger, 'r')).toMatchObject({ toPay: [{ fromId: 'r', toId: 'h', amountPaise: 30000 }], toPayPaise: 30000, toReceivePaise: 0 })
+  })
+
+  it('pendingPayments: only payments waiting to be confirmed, between those two, that way round', () => {
+    const base = { note: null, recordedBy: null, recordedByName: null, createdAt: '', resolvedAt: null, resolvedBy: null, resolvedByName: null, date: '2026-12-08' }
+    const settlements = [
+      { ...base, id: 's1', fromId: 'r', toId: 'h', amountPaise: 100, status: 'pending' as const },
+      { ...base, id: 's2', fromId: 'r', toId: 'h', amountPaise: 200, status: 'confirmed' as const },
+      { ...base, id: 's3', fromId: 'h', toId: 'r', amountPaise: 300, status: 'pending' as const },
+      { ...base, id: 's4', fromId: 'r', toId: 'p', amountPaise: 400, status: 'pending' as const },
+    ]
+    expect(pendingPayments({ settlements }, 'r', 'h').map((s) => s.id)).toEqual(['s1'])
+  })
+})
+
 /* ---------- Every balance adds up ---------- */
 
 const ids = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5']
@@ -367,6 +490,29 @@ describe('balanced books (property)', () => {
           const m = memberLedger(ledger, id, all)
           expect(m.owedToThemPaise - m.theyOwePaise).toBe(m.position.balancePaise)
           expect(m.statement.at(-1)?.balancePaise ?? 0).toBe(m.position.balancePaise)
+        }
+      }),
+    )
+  })
+
+  it('the settlement plan settles every balance; what each person pays or gets is their balance', () => {
+    fc.assert(
+      fc.property(booksArb, (ledger) => {
+        const byMember = positions(ledger)
+        const b = groupBalances(ledger, byMember)
+        const left = new Map([...byMember].map(([id, p]) => [id, p.balancePaise]))
+        for (const t of b.plan) {
+          left.set(t.fromId, left.get(t.fromId)! + t.amountPaise)
+          left.set(t.toId, left.get(t.toId)! - t.amountPaise)
+        }
+        expect([...left.values()].every((v) => v === 0)).toBe(true)
+        expect(b.outstandingPaise).toBe(b.owed.reduce((s, o) => s + o.amountPaise, 0))
+        expect(b.plan.reduce((s, t) => s + t.amountPaise, 0)).toBe(b.outstandingPaise)
+        expect(b.owing.length + b.owed.length + b.settled.length).toBe(byMember.size)
+        for (const id of ids) {
+          const m = memberLedger(ledger, id, undefined, b.plan)
+          expect(m.toReceivePaise - m.toPayPaise).toBe(m.position.balancePaise)
+          expect(m.toPay.length === 0 || m.toReceive.length === 0).toBe(true)
         }
       }),
     )

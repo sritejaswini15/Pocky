@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { SPLIT_METHODS, type SplitMethod } from '../../supabase/functions/_shared/expense-engine.ts'
 import { EXPENSE_CATEGORIES, formatBasisPoints, SPLIT_TYPES, type ExpenseCategory } from './expenses'
+import { simplifyDebts, type Transfer } from './debtSimplification'
 import { describeGroupError, type MemberStatus } from './groups'
 import { formatPaise } from './money'
 import type { PockyClient } from './supabase'
@@ -337,6 +338,46 @@ export async function fetchGroupLedger(client: PockyClient, groupId: string, sig
   return parseGroupLedger(data)
 }
 
+/* ---------- Balances across your groups (list_my_group_balances) ---------- */
+
+/** A member's balance in one of your groups: the sum of their postings, never zero. */
+export type MemberBalance = LedgerMember & { groupId: string; balancePaise: number }
+
+/** One of your groups' balances and the settlement plan worked out from them. */
+export type GroupPlan = { groupId: string; members: MemberBalance[]; plan: Transfer[] }
+
+const memberBalanceSchema = memberSchema.extend({ group_id: z.string(), balance_paise: int })
+
+/** Every non-zero balance in each group you're an active member of (archived groups included). */
+export async function fetchGroupBalances(client: PockyClient, signal?: AbortSignal): Promise<MemberBalance[]> {
+  let query = client.rpc('list_my_group_balances')
+  if (signal) query = query.abortSignal(signal)
+  const { data, error } = await query
+  if (error) throw describeGroupError(error, 'load')
+  return z
+    .array(memberBalanceSchema)
+    .parse(data ?? [])
+    .map((row) => ({ ...toMember(row), groupId: row.group_id, balancePaise: row.balance_paise }))
+}
+
+/**
+ * Each group's settlement plan, from its members' balances. Throws a DebtSimplificationError if a
+ * group's balances don't add up to zero (books that don't balance can't be settled).
+ */
+export function groupPlans(balances: MemberBalance[]): GroupPlan[] {
+  const byGroup = new Map<string, MemberBalance[]>()
+  for (const b of balances) {
+    const members = byGroup.get(b.groupId)
+    if (members) members.push(b)
+    else byGroup.set(b.groupId, [b])
+  }
+  return [...byGroup].map(([groupId, members]) => ({
+    groupId,
+    members,
+    plan: simplifyDebts(members.map((m) => ({ id: m.memberId, balancePaise: m.balancePaise }))),
+  }))
+}
+
 /* ---------- The journal ---------- */
 
 const sum = (values: Iterable<number>) => {
@@ -466,7 +507,54 @@ export function ledgerTotals(ledger: GroupLedger): LedgerTotals {
   }
 }
 
-/* ---------- Who owes whom ---------- */
+/* ---------- Who owes whom: balances, simplified into a settlement plan ---------- */
+
+/** Someone with something to settle: what they owe in all, or what they are owed in all (above zero). */
+export type Outstanding = { memberId: string; amountPaise: number }
+export type { Transfer }
+
+export type GroupBalances = {
+  /** Members whose balance is below zero: what each owes in all, the most first. */
+  owing: Outstanding[]
+  /** Members whose balance is above zero: what each is owed in all, the most first. */
+  owed: Outstanding[]
+  /** Members whose balance is zero. */
+  settled: string[]
+  /** What the people who owe owe in all: always exactly what the people who are owed are owed. */
+  outstandingPaise: number
+  /**
+   * The settlement plan: who pays whom, simplified from the balances (largest debtor to largest
+   * creditor, see debtSimplification.ts), largest first. Following it brings every balance to zero.
+   */
+  plan: Transfer[]
+}
+
+/**
+ * Where everyone stands and who should pay whom, from the balances alone (each the sum of a
+ * member's postings). Nothing is stored: the plan is worked out again whenever the books change.
+ */
+export function groupBalances(ledger: Pick<GroupLedger, 'members' | 'entries'>, byMember: Map<string, Position> = positions(ledger)): GroupBalances {
+  const order = new Map(ledger.members.map((m, i) => [m.memberId, i]))
+  const rank = (id: string) => order.get(id) ?? Number.MAX_SAFE_INTEGER
+  const mostFirst = (a: Outstanding, b: Outstanding) => b.amountPaise - a.amountPaise || rank(a.memberId) - rank(b.memberId) || (a.memberId < b.memberId ? -1 : 1)
+  const all = [...byMember.values()]
+  const owing = all.filter((p) => p.balancePaise < 0).map((p) => ({ memberId: p.memberId, amountPaise: -p.balancePaise }))
+  const owed = all.filter((p) => p.balancePaise > 0).map((p) => ({ memberId: p.memberId, amountPaise: p.balancePaise }))
+  return {
+    owing: owing.sort(mostFirst),
+    owed: owed.sort(mostFirst),
+    settled: all.filter((p) => p.balancePaise === 0).map((p) => p.memberId),
+    outstandingPaise: sum(owing.map((o) => o.amountPaise)),
+    plan: simplifyDebts(all.map((p) => ({ id: p.memberId, balancePaise: p.balancePaise }))),
+  }
+}
+
+/** Payments waiting to be confirmed from one member to another: recorded, but in no balance yet. */
+export function pendingPayments(ledger: Pick<GroupLedger, 'settlements'>, fromId: string, toId: string): LedgerSettlement[] {
+  return ledger.settlements.filter((s) => s.status === 'pending' && s.fromId === fromId && s.toId === toId)
+}
+
+/* ---------- Person to person (before simplifying) ---------- */
 
 /** One entry's part in a debt between two people: an expense, a payment or a refund. */
 export type DebtSource = {
@@ -490,11 +578,16 @@ export type DebtSource = {
 export type Debt = { fromId: string; toId: string; amountPaise: number; sources: DebtSource[] }
 
 /**
- * Who owes whom, person to person, from everything in force: everyone in an expense owes its payer
- * their share; a payment comes off what the payer owed the receiver (or leaves the receiver owing
- * the payer); whoever got a refund owes each person their part of it. What two people owe each
- * other is netted. No debts are simplified or passed on, so each one is explained by the entries
- * between those two people.
+ * What each pair of people owe each other before simplifying, from everything in force: everyone in
+ * an expense owes its payer their share; a payment comes off what the payer owed the receiver (or
+ * leaves the receiver owing the payer); whoever got a refund owes each person their part of it.
+ * What two people owe each other is netted. Nothing is passed on, so each one is explained by the
+ * entries between those two people; together they net to each member's balance.
+ *
+ * This explains where balances come from. Who should pay whom is the settlement plan
+ * (groupBalances), which settles the balances themselves: once people pay by the plan (say Priya
+ * pays Hari what she owed Rahul and Rahul owed Hari), pairs can stay uneven while every balance is
+ * zero.
  */
 export function debts(ledger: Pick<GroupLedger, 'entries' | 'expenses'>): Debt[] {
   const titles = new Map(ledger.expenses.map((e) => [e.id, e.title]))
@@ -578,7 +671,13 @@ export type MemberLedger = {
   refunds: { refund: LedgerRefund; expense: LedgerExpense | null; entry: JournalEntry; receivedPaise: number; partPaise: number }[]
   /** Payments they made or received, whatever their status (newest first), with a confirmed one's entry. */
   payments: { settlement: LedgerSettlement; entry: JournalEntry | null; direction: 'sent' | 'received' }[]
-  /** Debts owed to them, and what they owe. */
+  /** Their part in the group's settlement plan: what they should pay, and be paid (one of the two is empty). */
+  toPay: Transfer[]
+  toReceive: Transfer[]
+  /** What they owe in all, and are owed in all: max(0, −balance) and max(0, balance). */
+  toPayPaise: number
+  toReceivePaise: number
+  /** Person to person, before simplifying: what others owe them, and what they owe others. */
   owedToThem: Debt[]
   theyOwe: Debt[]
   owedToThemPaise: number
@@ -587,7 +686,12 @@ export type MemberLedger = {
   statement: StatementLine[]
 }
 
-export function memberLedger(ledger: GroupLedger, memberId: string, allDebts: Debt[] = debts(ledger)): MemberLedger {
+export function memberLedger(
+  ledger: GroupLedger,
+  memberId: string,
+  allDebts: Debt[] = debts(ledger),
+  plan: Transfer[] = groupBalances(ledger).plan,
+): MemberLedger {
   const expenses = new Map(ledger.expenses.map((e) => [e.id, e]))
   const position = positions(ledger).get(memberId) ?? { memberId, paidPaise: 0, sharePaise: 0, settledPaise: 0, balancePaise: 0 }
   const paid: MemberLedger['paid'] = []
@@ -653,6 +757,8 @@ export function memberLedger(ledger: GroupLedger, memberId: string, allDebts: De
 
   const owedToThem = allDebts.filter((d) => d.toId === memberId)
   const theyOwe = allDebts.filter((d) => d.fromId === memberId)
+  const toPay = plan.filter((t) => t.fromId === memberId)
+  const toReceive = plan.filter((t) => t.toId === memberId)
   return {
     memberId,
     position,
@@ -660,6 +766,10 @@ export function memberLedger(ledger: GroupLedger, memberId: string, allDebts: De
     shares,
     refunds,
     payments,
+    toPay,
+    toReceive,
+    toPayPaise: sum(toPay.map((t) => t.amountPaise)),
+    toReceivePaise: sum(toReceive.map((t) => t.amountPaise)),
     owedToThem,
     theyOwe,
     owedToThemPaise: sum(owedToThem.map((d) => d.amountPaise)),

@@ -1,9 +1,9 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useParams } from 'react-router'
 import { useAuth } from '../auth/context'
-import { DebtRow, ExpenseDetails, ledgerPath, NetPill, PaymentRow, Signed, Stat } from '../components/ledger/LedgerParts'
-import { PaymentActions } from '../components/ledger/PaymentDialog'
-import { Avatar } from '../components/ui'
+import { DebtRow, ExpenseDetails, ledgerPath, NetPill, PaymentRow, PlanRow, Signed, Stat } from '../components/ledger/LedgerParts'
+import { PaymentActions, RecordPaymentDialog, type PaymentPerson } from '../components/ledger/PaymentDialog'
+import { Avatar, Button } from '../components/ui'
 import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import type { Group } from '../lib/groups'
 import {
@@ -11,11 +11,14 @@ import {
   explainExpense,
   formatLedgerDate,
   formatSigned,
+  groupBalances,
   memberLedger,
   memberStatusNote,
   namer,
+  pendingPayments,
   type GroupLedger,
   type LedgerMember,
+  type Transfer,
 } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
 import { usePageTitle } from '../lib/usePageTitle'
@@ -24,7 +27,8 @@ import { useGroupContext } from './groupContext'
 import { useGroupLedger } from './useGroupLedger'
 
 /**
- * One member's ledger: what they paid, their shares, who owes them and whom they owe, and every
+ * One member's ledger: what they paid, their shares, what they owe or are owed and whom they pay or
+ * are paid by in the group's settlement plan, what passed between them and each person, and every
  * journal posting on their account with the running balance, so the balance can be followed from
  * zero to where it is now.
  */
@@ -67,13 +71,22 @@ function MemberLedger({ group, ledger, member, refresh }: { group: Group; ledger
   const { user } = useAuth()
   const me = user?.id ?? null
   const nameOf = useMemo(() => namer(ledger, me), [ledger, me])
-  const m = useMemo(() => memberLedger(ledger, member.memberId), [ledger, member.memberId])
+  const plan = useMemo(() => groupBalances(ledger).plan, [ledger])
+  const m = useMemo(() => memberLedger(ledger, member.memberId, undefined, plan), [ledger, member.memberId, plan])
   const you = member.userId !== null && member.userId === me
   const name = nameOf(member.memberId)
   const their = you ? 'your' : `${name}'s`
   const Their = you ? 'Your' : `${name}'s`
   const p = m.position
   const myMemberId = ledger.members.find((x) => x.userId === me && x.status === 'active')?.memberId ?? null
+  const writable = group.status === 'active' && myMemberId !== null
+  const pairs = [...m.owedToThem, ...m.theyOwe].sort((a, b) => b.amountPaise - a.amountPaise)
+  const payees: PaymentPerson[] = ledger.members
+    .filter((x) => (x.status === 'active' || x.status === 'pending') && x.memberId !== myMemberId)
+    .map((x) => ({ memberId: x.memberId, name: nameOf(x.memberId), invited: x.status === 'pending' }))
+  const [paying, setPaying] = useState<{ direction: 'paid' | 'received'; otherId: string; amountPaise: number } | null>(null)
+  const settleUp = (t: Transfer) =>
+    setPaying({ direction: t.fromId === myMemberId ? 'paid' : 'received', otherId: t.fromId === myMemberId ? t.toId : t.fromId, amountPaise: t.amountPaise })
 
   return (
     <div className="grid gap-[18px]">
@@ -97,11 +110,11 @@ function MemberLedger({ group, ledger, member, refresh }: { group: Group; ledger
           <Stat label={you ? 'Your shares' : 'Their shares'} caption={countLabel(m.shares.length, 'expense')}>
             {formatPaise(p.sharePaise)}
           </Stat>
-          <Stat label={you ? 'Owed to you' : `Owed to ${name}`} caption={countLabel(m.owedToThem.length, 'person', 'people')}>
-            {formatPaise(m.owedToThemPaise)}
+          <Stat label={you ? 'Owed to you' : `Owed to ${name}`} caption={m.toReceive.length ? `From ${countLabel(m.toReceive.length, 'person', 'people')}` : 'Nothing to get back'}>
+            {formatPaise(m.toReceivePaise)}
           </Stat>
-          <Stat label={you ? 'You owe' : `${name} owes`} caption={countLabel(m.theyOwe.length, 'person', 'people')}>
-            {formatPaise(m.theyOwePaise)}
+          <Stat label={you ? 'You owe' : `${name} owes`} caption={m.toPay.length ? `To ${countLabel(m.toPay.length, 'person', 'people')}` : 'Nothing to pay'}>
+            {formatPaise(m.toPayPaise)}
           </Stat>
           {p.settledPaise !== 0 && (
             <Stat label="Settled" caption="Paid to others − paid by others">
@@ -123,9 +136,41 @@ function MemberLedger({ group, ledger, member, refresh }: { group: Group; ledger
           = <b>{formatSigned(p.balancePaise)}</b>
           {' · '}
           <span className="text-mute">
-            owed {formatPaise(m.owedToThemPaise)} − owing {formatPaise(m.theyOwePaise)} = {formatSigned(m.owedToThemPaise - m.theyOwePaise)}
+            owed {formatPaise(m.toReceivePaise)} − owing {formatPaise(m.toPayPaise)} = {formatSigned(m.toReceivePaise - m.toPayPaise)}
           </span>
         </p>
+      </SectionCard>
+
+      <SectionCard
+        id="member-settle"
+        title="Settling up"
+        subtitle={`${Their} part in the group's settlement plan: the simplified list of who pays whom`}
+      >
+        {m.toPay.length + m.toReceive.length === 0 ? (
+          <EmptyState emoji="🙌" title={you ? "You're settled up" : `${name} is settled up`} compact>
+            Nothing to pay and nothing to get back.
+          </EmptyState>
+        ) : (
+          <ul className="m-0 grid list-none gap-2 p-0">
+            {[...m.toPay, ...m.toReceive].map((t) => (
+              <PlanRow
+                key={`${t.fromId}-${t.toId}`}
+                transfer={t}
+                plan={plan}
+                nameOf={nameOf}
+                groupId={group.id}
+                pending={pendingPayments(ledger, t.fromId, t.toId)}
+                action={
+                  writable && (t.fromId === myMemberId || t.toId === myMemberId) ? (
+                    <Button onClick={() => settleUp(t)} className="min-h-9 px-3 text-sm">
+                      {t.fromId === myMemberId ? `Record paying ${nameOf(t.toId)}` : `Record ${nameOf(t.fromId)}'s payment`}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ))}
+          </ul>
+        )}
       </SectionCard>
 
       <SectionCard
@@ -256,28 +301,26 @@ function MemberLedger({ group, ledger, member, refresh }: { group: Group; ledger
           {m.shares.length > 0 && <TotalLine label="Total shares" paise={p.sharePaise} />}
         </SectionCard>
 
-        <SectionCard id="member-owed" title={you ? 'Owed to you' : `Owed to ${name}`} subtitle="Netted person by person, from the expenses between them">
-          {m.owedToThem.length === 0 ? (
-            <EmptyState emoji="🙌" title="Nobody owes anything" compact />
+        <SectionCard
+          id="member-pairs"
+          title="Person to person"
+          subtitle={`Before simplifying: what the expenses, payments and refunds between ${you ? 'you' : name} and each person come to`}
+        >
+          {pairs.length === 0 ? (
+            <EmptyState emoji="✅" title="Even with everyone, pair by pair" compact>
+              Nothing is owed between {you ? 'you' : name} and anyone else.
+            </EmptyState>
           ) : (
             <ul className="m-0 grid list-none gap-2 p-0">
-              {m.owedToThem.map((d) => (
-                <DebtRow key={d.fromId} debt={d} nameOf={nameOf} perspective={member.memberId} groupId={group.id} />
+              {pairs.map((d) => (
+                <DebtRow key={`${d.fromId}-${d.toId}`} debt={d} nameOf={nameOf} perspective={member.memberId} groupId={group.id} />
               ))}
             </ul>
           )}
-        </SectionCard>
-
-        <SectionCard id="member-owes" title={you ? 'You owe' : `${name} owes`} subtitle="Netted person by person, from the expenses between them">
-          {m.theyOwe.length === 0 ? (
-            <EmptyState emoji="✅" title="Owes nobody" compact />
-          ) : (
-            <ul className="m-0 grid list-none gap-2 p-0">
-              {m.theyOwe.map((d) => (
-                <DebtRow key={d.toId} debt={d} nameOf={nameOf} perspective={member.memberId} groupId={group.id} />
-              ))}
-            </ul>
-          )}
+          <p className="mt-3 mb-0 text-[13px] text-mute">
+            Owed {formatPaise(m.owedToThemPaise)} − owing {formatPaise(m.theyOwePaise)} = {formatSigned(m.owedToThemPaise - m.theyOwePaise)}, {their} balance.
+            To settle up, follow the plan above: it settles balances, not pairs, so pairs can stay uneven once everyone is even.
+          </p>
         </SectionCard>
       </div>
 
@@ -335,6 +378,17 @@ function MemberLedger({ group, ledger, member, refresh }: { group: Group; ledger
           )}
         </SectionCard>
       </div>
+      {paying && myMemberId && (
+        <RecordPaymentDialog
+          open
+          onClose={() => setPaying(null)}
+          groupId={group.id}
+          myMemberId={myMemberId}
+          people={payees}
+          initial={paying}
+          onRecorded={refresh}
+        />
+      )}
     </div>
   )
 }

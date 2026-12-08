@@ -49,7 +49,8 @@ describe('GroupInfoPage', () => {
     const admins = within(region('Admins')).getAllByRole('listitem')
     expect(admins).toHaveLength(1)
     expect(admins[0]).toHaveTextContent('Asha Rao (you)')
-    expect(within(region('Invite link')).getByRole('button', { name: 'Create invite link' })).toBeInTheDocument()
+    // The invite link loads on its own request, so wait for it.
+    expect(await within(region('Invite link')).findByRole('button', { name: 'Create invite link' })).toBeInTheDocument()
     expect(within(region('Settings')).getByRole('switch', { name: 'Members can add people' })).toBeChecked()
     const manage = region('Leave or archive')
     for (const name of [/archive group/i, /leave group/i, /delete group/i]) expect(within(manage).getByRole('button', { name })).toBeInTheDocument()

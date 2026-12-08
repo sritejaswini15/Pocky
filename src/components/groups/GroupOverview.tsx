@@ -2,7 +2,7 @@ import type { ComponentType } from 'react'
 import { Link } from 'react-router'
 import type { Resource } from '../../data/source'
 import type { Group } from '../../lib/groups'
-import { debts, ledgerTotals, type GroupLedger } from '../../lib/ledger'
+import { groupBalances, ledgerTotals, type GroupLedger } from '../../lib/ledger'
 import { formatPaise } from '../../lib/money'
 import { ArrowDownLeftIcon, ArrowUpRightIcon, ChevronRightIcon, ClockIcon, ReceiptIcon, SettleIcon, WalletIcon } from '../icons'
 import { Skeleton, SectionCard, TINTS } from '../states'
@@ -18,7 +18,7 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
  * The user's money in this group, all added up from the group's books: spending and what you paid
  * from the approved expenses' postings, what you owe or are owed from your balance (the sum of your
  * postings: the same figure the leave and delete guards check), and what's pending and still to
- * settle from the ledger.
+ * settle (the group's settlement plan) from the ledger.
  */
 function rows(group: Group, ledger: Resource<GroupLedger | null>): Row[] {
   const balance = group.myBalancePaise
@@ -45,8 +45,8 @@ function rows(group: Group, ledger: Resource<GroupLedger | null>): Row[] {
       icon: SettleIcon,
       tint: TINTS.sky,
       figure: fromLedger((l) => {
-        const all = debts(l)
-        return { kind: 'money', paise: all.reduce((s, d) => s + d.amountPaise, 0), caption: all.length ? `${count(all.length, 'payment')} to settle` : 'Everyone is settled up' }
+        const { outstandingPaise, plan } = groupBalances(l)
+        return { kind: 'money', paise: outstandingPaise, caption: plan.length ? `${count(plan.length, 'payment')} to settle` : 'Everyone is settled up' }
       }),
     },
   ]

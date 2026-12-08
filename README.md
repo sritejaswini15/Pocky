@@ -22,10 +22,14 @@ Intelligent group expense manager and personal finance tracker.
 9. Group financial ledger (Phase 5A): double-entry books for every group (accounts, journal
    entries, postings that add up to zero). Every balance is the sum of postings, corrections are
    reversal entries, and each member's ledger shows exactly how their balance was worked out.
+10. Personal financial ledger (Phase 5B): every money event that affects you in one place, with
+    personal expenses, payments to settle up (confirmed by whoever was paid) and refunds.
+11. Debt calculation and who owes whom (Phase 6A): each group's balances (who owes, who is owed,
+    pending payments), each member's breakdown, and a settlement plan simplified from the balances
+    (largest debtor pays largest creditor, in integer paise, every balance preserved).
 
-Settlements (recording payments), expense approvals, bill scanning and insights are later
-phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty states
-for them, never sample data.
+Expense approvals, bill scanning and insights are later phases. They are intentionally not built
+yet: the app shows labelled "coming soon" or empty states for them, never sample data.
 
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS v4, React Router, Zod
 - Backend: Supabase (Auth, Postgres with Row Level Security, Realtime)
@@ -57,7 +61,7 @@ src/
                                PhoneNumberForm, AccountCard, icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, debts, statements, share and refund explanations), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (balances → who pays whom), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
@@ -65,7 +69,7 @@ supabase/
   migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
                                group workspace: messages, group links, live updates; group chat; group expenses;
                                expense splitting engine; split methods; group ledger; personal ledger: settlements,
-                               refunds, personal expenses)
+                               refunds, personal expenses; debt calculation: every balance in your groups)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
     _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
@@ -93,12 +97,12 @@ tests/
 | `/app/groups/:id/info` | signed-in member of that group | Group info: description, members, admins, invite link, settings; edit, archive / restore, leave, delete; add people, invitations, roles, removal |
 | `/join#<token>`  | anyone with an invitation or group link | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
 | `/app/expenses/new?group=<id>` | signed-in | Add an expense to one of your active groups (the group is preselected from the link, or chosen on the page) |
-| `/app/groups/:id/ledger` | signed-in member of that group | The group's ledger: overview, every member's position, outstanding settlements (record a payment), payments (confirm, decline, cancel), pending expenses, and every approved expense with its breakdown, journal entry and refunds (record a refund) |
-| `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, who owes them and whom they owe, payments, refunds, and a statement of every posting with the running balance |
+| `/app/groups/:id/ledger` | signed-in member of that group | The group's ledger: overview, balances (who owes, who is owed, pending payments, the group balancing to ₹0), every member's breakdown, who owes whom as a simplified settlement plan (record a payment), payments (confirm, decline, cancel), pending expenses, and every approved expense with its breakdown, journal entry and refunds (record a refund) |
+| `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, what they owe or are owed and their part in the settlement plan, person to person before simplifying, payments, refunds, and a statement of every posting with the running balance |
 | `/app/ledgers`   | signed-in                            | Your ledger: every money event that affects you, personal and shared, with filters (`?from=&to=&scope=&category=&group=&type=&status=`), pending items apart, each transaction opening to its breakdown; then every group's ledger |
 | `/app/expenses`  | signed-in                            | Your personal expenses (each opens to edit or delete), and buttons to add a personal or a group expense |
 | `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add, change or delete a personal expense |
-| `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, who you owe and who owes you (record a payment), payment history |
+| `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, who you owe and who owes you (your part in each group's settlement plan; record a payment), payment history |
 | `/app/inbox`     | signed-in                            | Placeholder page for a later phase |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
@@ -216,10 +220,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ### Tests
 
 ```bash
-npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, refunds and the personal ledger, with fast-check property tests
+npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, refunds, the personal ledger and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
@@ -1069,7 +1073,8 @@ API. Posting sends a `ledger` signal on the group's live channel, so open pages 
     add up to ₹0. Each opens that member's ledger.
   - *Outstanding settlements:* who owes whom. Everyone in an expense owes its payer their share,
     and what two people owe each other is netted; debts aren't simplified or passed on, so each
-    one opens to the expenses it comes from.
+    one opens to the expenses it comes from. (Since Phase 6A, who owes whom is the settlement plan
+    worked out from the balances; these person-to-person debts explain each member's ledger.)
   - *Transaction history:* every approved expense with its title, total, who paid, the people in
     it, each share, the date and its status. Opened, it shows how each share was worked out (equal
     share, percentage, number of shares, exact amount or item by item, and who got the paise left
@@ -1104,7 +1109,8 @@ API. Posting sends a `ledger` signal on the group's live channel, so open pages 
 **Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changes.
 
 **Not included:** expense approvals, editing or deleting group expenses in the app, and debt
-simplification. (Recording settlements and refunds arrived with Phase 5B.)
+simplification. (Recording settlements and refunds arrived with Phase 5B, debt simplification with
+Phase 6A.)
 
 ## Personal financial ledger (Phase 5B)
 
@@ -1239,4 +1245,92 @@ create-group-expense, it verifies the session itself).
 
 **Not included:** expense approvals (pending expenses are supported throughout, but nothing in the
 app creates them yet), editing or deleting group expenses, refunds of personal expenses (edit the
-expense instead), debt simplification, and receipts.
+expense instead), debt simplification (arrived with Phase 6A), and receipts.
+
+## Debt calculation and who owes whom (Phase 6A)
+
+Who owes whom is **worked out, never stored**. Each member's balance is the sum of the postings on
+their account (approved expenses, confirmed payments and refunds: the same books as Phase 5A and
+5B), and the balances are turned into a **settlement plan**: a short list of payments that brings
+everyone to ₹0. Migration: `supabase/migrations/20261215120000_debt_calculation.sql`.
+
+### Debt simplification
+
+`src/lib/debtSimplification.ts` is one small, reusable function with no imports and no I/O:
+`simplifyDebts(balances)` takes anyone's net balances in integer paise (positive: owed; negative:
+owes) and returns the payments. Greedy, **largest debtor to largest creditor**:
+
+1. whoever owes the most pays whoever is owed the most the smaller of the two amounts, which
+   settles at least one of them;
+2. repeat with what's left until nobody owes anything.
+
+A owes ₹500, B owes ₹300, C is owed ₹800 → A pays C ₹500, B pays C ₹300.
+
+- **Every balance is preserved:** after the payments everyone is at exactly zero, so no money is
+  created or lost. Balances that don't add up to zero, aren't whole paise, or name someone twice
+  are refused (`DebtSimplificationError`) rather than settled wrongly.
+- Payments go only from people who owe to people who are owed, never twice between the same two
+  people, and add up to what's owed in all; at most (debtors + creditors − 1) of them.
+- Ties go to the lower id, so the plan depends only on the balances, not on their order. Two heaps
+  make it n log n (the tests settle a group of 100,000).
+- It isn't guaranteed to find the very fewest payments (that problem is NP-hard), but it is close
+  and each step is easy to explain.
+
+### In the app
+
+- **Group ledger** (`/app/groups/:id/ledger`):
+  - *Balances:* who owes money ("Rahul owes ₹500") and who is owed ("Hari is owed ₹800"), the most
+    first; who is settled up; owing in all, owed in all and the group balance (always ₹0); and
+    **pending settlements**: payments recorded but waiting to be confirmed, which aren't in any
+    balance yet.
+  - *Members:* each person's breakdown: paid, share, settled, **owes** (to others), **is owed**
+    (by others) and net balance.
+  - *Who owes whom:* the settlement plan, as statements ("Rahul owes Hari ₹500"). Each opens to
+    where it fits (what the payer owes in all and whom they pay; what the receiver is owed in all and
+    who pays them), any payment between them still waiting to be confirmed, and links to both
+    members' ledgers, where every entry behind their balances is listed. Record the payment from
+    there. The overview's *Outstanding settlements* is what the plan moves.
+- **Member ledger:** what they owe or are owed comes from the plan; *Settling up* lists their
+  payments in it. *Person to person* keeps Phase 5A's netted debts between each pair, with the
+  entries behind them, labelled as before simplifying: once people pay by the plan (Priya pays
+  Hari what she owed Rahul and Rahul owed Hari), pairs can stay uneven while every balance is zero,
+  so pairs explain balances but the plan says who pays whom.
+- **Settlements** (`/app/settlements`): your part in each group's plan, across groups (archived ones
+  included), with any of your payments waiting to be confirmed, and a button to record each.
+- The group workspace's *Outstanding settlements* tile shows what the plan moves and how many
+  payments it takes.
+
+**Reading balances across groups:** a group's ledger page already adds up every posting itself
+(`get_group_ledger`). The Settlements page needs every member's balance in each of your groups,
+including people you never shared an expense with (the plan can ask you to pay them), so
+`list_my_group_balances()` returns, for each group you're an active member of, every member with a
+non-zero balance: their name (invited people as they were invited), avatar, status and
+`private.member_balance_paise`, the same figure the leave, remove and delete guards use. Each
+group's rows add up to zero. The app works out the plan from them with the same function, so both
+pages agree.
+
+**Tests:**
+- Unit: `src/lib/debtSimplification.test.ts` (the spec example; several debtors and creditors; one
+  owing everyone and everyone owing one; chains; zero balances; ties and order; 10,000 and 100,000
+  members; ₹10 crore and the largest exact amounts; refusing balances that would create or lose
+  money; **fast-check properties**: every balance ends at zero, payments only from debtors to
+  creditors, total moved, the payment-count bound, each step largest-to-largest, largest first,
+  order-independent and equal to a plain sort-every-step version). `ledger.test.ts`
+  (`groupBalances`: the dinner, the spec example, a chain simplified to one payment, settled after
+  paying by the plan though pairs stay uneven, partial payments, each member's part; a property
+  over random books), `personalLedger.test.ts` (`mySettlementPlan`). Pages
+  (`GroupLedgerPage.test.tsx`, `PersonalLedgerPage.test.tsx`): balances, each member's breakdown,
+  the plan and recording a payment from it, pending payments, a chain simplified, settling up, the
+  member ledger's plan and person-to-person sections, and the Settlements page across groups.
+- Database (`debt_calculation.test.sql`): privileges; only non-zero balances, only your active
+  groups, archived groups kept, groups you've left dropped, invited people named, each balance
+  equal to `member_balance_paise`, each group adding up to zero, pending payments not counted.
+- Integration (`debts.test.ts`) and e2e (`debts.spec.ts`, on a phone and on desktop): the spec
+  example and a chain through the real Edge Function and API, the same plan from both ways of
+  reading balances, then following the plan to zero, with the other member's open ledger updating
+  live.
+
+**Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changes.
+
+**Not included:** settling up with UPI or any other payment provider (payments are recorded, not
+made), reminders, and a setting to show person-to-person debts instead of the plan.

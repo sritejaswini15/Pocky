@@ -1,12 +1,12 @@
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExpenseCategory } from './expenses'
-import { debts, positions, type JournalEntry, type LedgerExpense, type LedgerMember, type LedgerRefund, type LedgerSettlement, type Posting } from './ledger'
+import { debts, groupPlans, positions, type JournalEntry, type LedgerExpense, type LedgerMember, type LedgerRefund, type LedgerSettlement, type Posting } from './ledger'
 import {
   activeFilterCount,
   fetchPersonalLedger,
   matches,
-  myDebts,
+  mySettlementPlan,
   NO_FILTERS,
   openingBalance,
   parsePersonalLedger,
@@ -243,14 +243,31 @@ describe('personalTransactions', () => {
   })
 })
 
+/** Each group's plan from these books' balances (as list_my_group_balances gives them: everyone's, non-zero). */
+function plansOf(b: Books) {
+  const p = positions({ members: b.members, entries: b.entries })
+  return groupPlans(b.members.map((m) => ({ ...m, balancePaise: p.get(m.memberId)?.balancePaise ?? 0 })).filter((m) => m.balancePaise !== 0))
+}
+
 describe('where you stand', () => {
-  it('adds up your postings in each group, and who you owe and who owes you person to person', () => {
+  it('adds up your postings in each group, and your part in its settlement plan', () => {
     const { b, rahul, priya } = month()
     const s = standing(b.books)
     expect(s).toMatchObject({ balancePaise: 15000, youOwePaise: 0, owedToYouPaise: 15000 })
-    expect(myDebts(b.books).map(({ debt }) => [debt.fromId, debt.toId, debt.amountPaise])).toEqual([[priya.member, 'goa:me', 15000]])
+    const plan = mySettlementPlan(b.books, plansOf(b))
+    expect(plan.map(({ group, transfer }) => [group.groupId, transfer.fromId, transfer.toId, transfer.amountPaise])).toEqual([['goa', priya.member, 'goa:me', 15000]])
     // Rahul: his ₹300 share − his ₹100 of the refund (Hari got it) − ₹200 he paid = ₹0.
-    expect(myDebts(b.books).some(({ debt }) => debt.fromId === rahul.member)).toBe(false)
+    expect(plan.some(({ transfer }) => transfer.fromId === rahul.member)).toBe(false)
+  })
+
+  it("leaves out other people's payments, and groups without a plan", () => {
+    const { b } = month()
+    const plans = [
+      { groupId: 'goa', members: [], plan: [{ fromId: 'x', toId: 'y', amountPaise: 100 }, { fromId: 'goa:me', toId: 'y', amountPaise: 50 }] },
+      { groupId: 'elsewhere', members: [], plan: [{ fromId: 'goa:me', toId: 'z', amountPaise: 70 }] },
+    ]
+    expect(mySettlementPlan(b.books, plans).map(({ transfer }) => transfer.amountPaise)).toEqual([50])
+    expect(mySettlementPlan(b.books, [])).toEqual([])
   })
 })
 
@@ -364,7 +381,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(fc.array(event, { maxLength: 30 }), (events) => {
         const b = play(events)
-        const net = myDebts(b.books).reduce((s, { debt }) => s + (debt.toId === 'g:me' ? debt.amountPaise : -debt.amountPaise), 0)
+        const net = mySettlementPlan(b.books, plansOf(b)).reduce((s, { transfer: t }) => s + (t.toId === 'g:me' ? t.amountPaise : -t.amountPaise), 0)
         expect(net).toBe(standing(b.books).balancePaise)
         const p = positions({ members: b.members, entries: b.entries })
         expect([...p.values()].reduce((s, x) => s + x.balancePaise, 0)).toBe(0)

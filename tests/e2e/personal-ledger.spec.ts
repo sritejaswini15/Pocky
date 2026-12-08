@@ -98,7 +98,7 @@ test('every money event that touches you, personal and shared, in one ledger', a
 
   // Rahul pays Hari ₹200 of what he owes: it waits for Hari to confirm.
   await rahul.goto(`${groupUrl}/ledger`)
-  const owed = rahul.getByRole('region', { name: 'Outstanding settlements' })
+  const owed = rahul.getByRole('region', { name: 'Who owes whom' })
   const debt = owed.locator('details').filter({ hasText: 'You owe Hari Menon' })
   await expect(debt.locator('summary')).toHaveText('You owe Hari Menon₹200')
   await debt.locator('summary').click()

@@ -47,6 +47,7 @@ const region = (name: string) => screen.getByRole('region', { name })
 const debtsIn = (name: string) => [...region(name).querySelectorAll('li')].filter((li) => li.querySelector(':scope > details > summary'))
 const headline = (li: Element) => li.querySelector('summary')!.textContent
 const location = () => screen.getByTestId('location').textContent
+const stat = (label: string) => within(region('Group overview')).getByText(label).closest('li')!
 
 describe('GroupLedgerPage', () => {
   beforeEach(() => {
@@ -66,19 +67,31 @@ describe('GroupLedgerPage', () => {
     expect(stat('Outstanding settlements')).toHaveTextContent('₹6002 payments to settle')
     expect(stat('Your balance')).toHaveTextContent('You get ₹600')
 
+    // Where everyone stands: who owes, who is owed, and the group balancing to zero.
+    const balances = region('Balances')
+    expect(within(balances).getAllByRole('list', { name: 'Owe money' })[0]!.textContent).toBe('😎Rahul owes ₹300🌸Priya owes ₹300')
+    expect(within(balances).getByRole('list', { name: 'Are owed money' }).textContent).toBe('🦊You are owed ₹600')
+    expect(within(balances).getByRole('link', { name: /Rahul owes ₹300/ })).toHaveAttribute('href', `/app/groups/${g.id}/ledger/${RAHUL.member_id}`)
+    expect(screen.getByTestId('group-balance')).toHaveTextContent('Owing in all ₹600 · owed in all ₹600 · group balance ₹0')
+    expect(balances).toHaveTextContent('No payments waiting to be confirmed.')
+
+    // Each member's breakdown.
     const rows = within(region('Members')).getAllByRole('row')
     expect(rows.map((r) => r.textContent)).toEqual([
-      'MemberPaidShareBalance',
-      '🦊You₹900₹300+₹600',
-      '😎Rahul₹0₹300−₹300',
-      '🌸Priya₹0₹300−₹300',
-      'Total₹900₹900₹0',
+      'MemberPaidShareOwesIs owedBalance',
+      '🦊You₹900₹300₹0₹600+₹600',
+      '😎Rahul₹0₹300₹300₹0−₹300',
+      '🌸Priya₹0₹300₹300₹0−₹300',
+      'Total₹900₹900₹600₹600₹0',
     ])
     expect(within(region('Members')).getByRole('link', { name: "Rahul's ledger" })).toHaveAttribute('href', `/app/groups/${g.id}/ledger/${RAHUL.member_id}`)
 
-    const settlements = debtsIn('Outstanding settlements')
-    expect(settlements.map(headline)).toEqual(['Rahul owes you₹300', 'Priya owes you₹300'])
-    expect(settlements[0]).toHaveTextContent("Dinner · 5 Dec 2026Rahul's share of what you paid+₹300")
+    // Who owes whom: the settlement plan, each payment opening to where it fits.
+    const plan = debtsIn('Who owes whom')
+    expect(plan.map(headline)).toEqual(['Rahul owes you₹300', 'Priya owes you₹300'])
+    expect(plan[0]).toHaveTextContent('Rahul owes ₹300 in all, all of it to you.You are owed ₹600 in all: ₹300 from Rahul and ₹300 from Priya.')
+    expect(within(plan[0] as HTMLElement).getByRole('link', { name: "Open Rahul's ledger" })).toHaveAttribute('href', `/app/groups/${g.id}/ledger/${RAHUL.member_id}`)
+    expect(within(plan[0] as HTMLElement).getByRole('button', { name: "Record Rahul's payment" })).toBeInTheDocument()
 
     // The cab is listed as pending, and isn't in anyone's balance.
     const pending = region('Pending expenses')
@@ -142,10 +155,11 @@ describe('GroupLedgerPage', () => {
       '#2 undid entry #1 (the expense was changed)',
       '#3 posted ₹1,000 (in force)',
     ])
-    expect(within(region('Members')).getAllByRole('row')[1]).toHaveTextContent('🦊You₹1,000₹333.34+₹666.66')
+    expect(within(region('Members')).getAllByRole('row')[1]).toHaveTextContent('🦊You₹1,000₹333.34₹0₹666.66+₹666.66')
+    expect(debtsIn('Who owes whom').map(headline)).toEqual(['Rahul owes you₹333.33', 'Priya owes you₹333.33'])
   })
 
-  it('a member’s ledger lists what they paid, their shares, debts both ways and a statement that ends at their balance', async () => {
+  it('a member’s ledger lists what they paid, their shares, their part in the plan, person to person, and a statement that ends at their balance', async () => {
     const user = userEvent.setup()
     const { fake, g, dinner } = goaTrip()
     // Priya pays for tea for herself and Hari; then the dinner is corrected.
@@ -176,8 +190,8 @@ describe('GroupLedgerPage', () => {
     const stat = (label: string) => within(summary).getByText(label).closest('li')!
     expect(stat('Paid')).toHaveTextContent('₹1001 expense')
     expect(stat('Their shares')).toHaveTextContent('₹4502 expenses')
-    expect(stat('Owed to Priya')).toHaveTextContent('₹00 people')
-    expect(stat('Priya owes')).toHaveTextContent('₹3501 person')
+    expect(stat('Owed to Priya')).toHaveTextContent('₹0Nothing to get back')
+    expect(stat('Priya owes')).toHaveTextContent('₹350To 1 person')
     expect(stat('Net balance')).toHaveTextContent('−₹350')
     expect(screen.getByTestId('balance-equation')).toHaveTextContent('₹100 paid − ₹450 in shares = −₹350 · owed ₹0 − owing ₹350 = −₹350')
 
@@ -192,12 +206,16 @@ describe('GroupLedgerPage', () => {
       'Current balance−₹350',
     ])
 
-    // She owes Hari: ₹400 for dinner less Hari's ₹50 share of her tea.
-    const owes = debtsIn('Priya owes')
-    expect(owes.map(headline)).toEqual(['Priya owes you₹350'])
-    expect(owes[0]).toHaveTextContent("Dinner · 5 Dec 2026Priya's share of what you paid+₹400")
-    expect(owes[0]).toHaveTextContent("Tea · 6 Dec 2026Your share of what Priya paid−₹50")
-    expect(within(region('Owed to Priya')).getByText('Nobody owes anything')).toBeInTheDocument()
+    // In the plan she pays Hari ₹350; Rahul pays Hari the rest of what Hari is owed.
+    const settle = debtsIn('Settling up')
+    expect(settle.map(headline)).toEqual(['Priya owes you₹350'])
+    expect(settle[0]).toHaveTextContent('You are owed ₹550 in all: ₹350 from Priya and ₹200 from Rahul.')
+    // Person to person: ₹400 for dinner less Hari's ₹50 share of her tea.
+    const pairs = debtsIn('Person to person')
+    expect(pairs.map(headline)).toEqual(['Priya owes you₹350'])
+    expect(pairs[0]).toHaveTextContent("Dinner · 5 Dec 2026Priya's share of what you paid+₹400")
+    expect(pairs[0]).toHaveTextContent("Tea · 6 Dec 2026Your share of what Priya paid−₹50")
+    expect(region('Person to person')).toHaveTextContent("Owed ₹0 − owing ₹350 = −₹350, Priya's balance.")
 
     expect(within(region('Expenses Priya paid for')).getByText('Tea')).toBeInTheDocument()
     const shares = region("Priya's shares")
@@ -218,10 +236,77 @@ describe('GroupLedgerPage', () => {
     renderApp(`/app/groups/${g.id}/ledger/${HARI.member_id}`, fake)
     expect(await screen.findByRole('heading', { level: 1, name: 'Your ledger' })).toBeInTheDocument()
     expect(screen.getByText('You get ₹600', { selector: 'header span' })).toBeInTheDocument()
-    const owed = debtsIn('Owed to you')
-    expect(owed.map(headline)).toEqual(['Rahul owes you₹300', 'Priya owes you₹300'])
-    expect(within(owed[0]!).getByRole('link', { name: "Open Rahul's ledger" })).toHaveAttribute('href', `/app/groups/${g.id}/ledger/${RAHUL.member_id}`)
-    expect(within(region('You owe')).getByText('Owes nobody')).toBeInTheDocument()
+    const settle = debtsIn('Settling up')
+    expect(settle.map(headline)).toEqual(['Rahul owes you₹300', 'Priya owes you₹300'])
+    expect(within(settle[0] as HTMLElement).getByRole('link', { name: "Open Rahul's ledger" })).toHaveAttribute('href', `/app/groups/${g.id}/ledger/${RAHUL.member_id}`)
+    expect(within(settle[0] as HTMLElement).getByRole('button', { name: "Record Rahul's payment" })).toBeInTheDocument()
+    expect(debtsIn('Person to person').map(headline)).toEqual(['Rahul owes you₹300', 'Priya owes you₹300'])
+    expect(screen.getByTestId('balance-equation')).toHaveTextContent('₹900 paid − ₹300 in shares = +₹600 · owed ₹600 − owing ₹0 = +₹600')
+  })
+
+  it('the spec example: Rahul owes Hari ₹500, Priya owes Hari ₹300, and Hari is owed ₹800', async () => {
+    const fake = createFakeSupabase({ session: makeSession(), profile: makeProfile({ full_name: 'Hari', onboarding_completed: true }) })
+    const g = fake.groups.seed(makeGroupRow({ name: 'Concert' }), { members: [HARI, RAHUL, PRIYA] })
+    fake.groups.seedExpense(g.id, {
+      title: 'Tickets',
+      totalPaise: 80000,
+      paidBy: HARI.member_id,
+      splitType: 'UNEQUAL',
+      shares: [
+        [RAHUL.member_id, 50000],
+        [PRIYA.member_id, 30000],
+      ],
+    })
+    renderApp(`/app/groups/${g.id}/ledger`, fake)
+    const balances = await screen.findByRole('region', { name: 'Balances' })
+    expect(within(balances).getByRole('list', { name: 'Owe money' }).textContent).toBe('😎Rahul owes ₹500🌸Priya owes ₹300')
+    expect(within(balances).getByRole('list', { name: 'Are owed money' }).textContent).toBe('🦊You are owed ₹800')
+    expect(debtsIn('Who owes whom').map(headline)).toEqual(['Rahul owes you₹500', 'Priya owes you₹300'])
+    expect(stat('Outstanding settlements')).toHaveTextContent('₹8002 payments to settle')
+  })
+
+  it('simplifies a chain: Priya pays Hari once instead of three payments person to person', async () => {
+    const user = userEvent.setup()
+    const { fake, g, cab } = goaTrip()
+    // The cab Rahul paid for Rahul and Priya counts: Rahul is owed ₹300 by Priya and owes Hari ₹300.
+    fake.groups.changeExpense(cab.id, { status: 'approved' })
+    renderApp(`/app/groups/${g.id}/ledger`, fake)
+    const plan = await screen.findByRole('region', { name: 'Who owes whom' })
+    await waitFor(() => expect(debtsIn('Who owes whom').map(headline)).toEqual(['Priya owes you₹600']))
+    expect(plan).toHaveTextContent('Priya owes ₹600 in all, all of it to you.You are owed ₹600 in all, all of it by Priya.')
+    expect(region('Balances')).toHaveTextContent('Settled up: Rahul.')
+    expect(stat('Outstanding settlements')).toHaveTextContent('₹6001 payment to settle')
+
+    // Rahul's ledger: nothing to pay or get, though pair by pair he owes Hari and Priya owes him.
+    await user.click(within(region('Members')).getByRole('link', { name: "Rahul's ledger" }))
+    expect(await screen.findByRole('heading', { level: 1, name: "Rahul's ledger" })).toBeInTheDocument()
+    expect(within(region('Settling up')).getByText('Rahul is settled up')).toBeInTheDocument()
+    expect(debtsIn('Person to person').map(headline)).toEqual(['Priya owes Rahul₹300', 'Rahul owes you₹300'])
+    expect(region('Person to person')).toHaveTextContent("Owed ₹300 − owing ₹300 = ₹0, Rahul's balance.")
+  })
+
+  it('once the plan is paid everyone is settled up, and a payment waiting to be confirmed shows on its row', async () => {
+    const { fake, g, cab } = goaTrip()
+    fake.groups.changeExpense(cab.id, { status: 'approved' })
+    fake.groups.seedSettlement(g.id, { from: PRIYA.member_id, to: HARI.member_id, amountPaise: 40000 })
+    fake.groups.seedSettlement(g.id, { from: PRIYA.member_id, to: HARI.member_id, amountPaise: 20000, status: 'pending' })
+    renderApp(`/app/groups/${g.id}/ledger`, fake)
+    await screen.findByRole('region', { name: 'Who owes whom' })
+    // ₹400 confirmed; the other ₹200 is recorded but not in the balances until Hari confirms it.
+    expect(debtsIn('Who owes whom').map(headline)).toEqual(['Priya owes you₹200 waiting to be confirmed₹200'])
+    expect(debtsIn('Who owes whom')[0]).toHaveTextContent('Priya has recorded paying you ₹200, waiting for you to confirm it.')
+    expect(within(region('Balances')).getByRole('list', { name: 'Pending settlements' }).textContent).toBe(
+      "Priya paid you, waiting for you to confirmNot in these balances until it's confirmed₹200",
+    )
+
+    const payments = region('Payments')
+    const pending = [...payments.querySelectorAll('details')].find((d) => d.textContent!.includes('Waiting to be confirmed'))!
+    await userEvent.setup().click(pending.querySelector('summary')!)
+    await userEvent.setup().click(within(pending as HTMLElement).getByRole('button', { name: 'Confirm I got it' }))
+    await waitFor(() => expect(within(region('Who owes whom')).getByText('Nobody owes anybody')).toBeInTheDocument())
+    expect(region('Who owes whom')).toHaveTextContent('Everyone is settled up.')
+    expect(stat('Outstanding settlements')).toHaveTextContent('₹0Everyone is settled up')
+    expect(within(region('Members')).getAllByRole('row').at(-1)).toHaveTextContent('Total₹1,500₹1,500₹0₹0₹0₹0')
   })
 
   it('follows the books live: an approval elsewhere shows up without reloading', async () => {
@@ -245,7 +330,9 @@ describe('GroupLedgerPage', () => {
     renderApp(`/app/groups/${g.id}/ledger`, fake)
     expect(await within(await screen.findByRole('region', { name: 'Transaction history' })).findByText('No approved expenses yet')).toBeInTheDocument()
     expect(within(region('Transaction history')).getByRole('link', { name: 'Add expense' })).toHaveAttribute('href', `/app/expenses/new?group=${g.id}`)
-    expect(within(region('Outstanding settlements')).getByText('Nobody owes anybody')).toBeInTheDocument()
+    expect(within(region('Who owes whom')).getByText('Nobody owes anybody')).toBeInTheDocument()
+    expect(within(region('Balances')).getByText('Nobody owes anything.')).toBeInTheDocument()
+    expect(within(region('Balances')).getByText('Nobody is owed anything.')).toBeInTheDocument()
     expect(within(region('Pending expenses')).getByText('Arrives with expense approvals.')).toBeInTheDocument()
   })
 
