@@ -526,14 +526,17 @@
     // },
   },
 
-  // Edge Functions (supabase/functions). create-group-expense and record-expense-refund verify the
-  // caller's session themselves, with the Auth server (auth.getUser), so the gateway's JWT check is
+  // Edge Functions (supabase/functions). create-group-expense, record-expense-refund and
+  // finalize-settlement-round verify the caller's session themselves, with the Auth server (auth.getUser), so the gateway's JWT check is
   // off: they work the same with legacy and new API keys.
   "functions": {
     "create-group-expense": {
       "verify_jwt": false
     },
     "record-expense-refund": {
+      "verify_jwt": false
+    },
+    "finalize-settlement-round": {
       "verify_jwt": false
     }
   },

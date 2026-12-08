@@ -97,7 +97,8 @@ select ok(
      from unnest(array['public.get_personal_ledger()',
                        'public.save_personal_expense(uuid, uuid, text, text, text, bigint, date)',
                        'public.delete_personal_expense(uuid)',
-                       'public.record_settlement(uuid, uuid, uuid, uuid, bigint, date, text)',
+                       -- (Phase 6B added how it was paid.)
+                       'public.record_settlement(uuid, uuid, uuid, uuid, bigint, date, text, text)',
                        'public.confirm_settlement(uuid)', 'public.decline_settlement(uuid)', 'public.cancel_settlement(uuid)']) as f)
   and has_function_privilege('service_role', 'public.save_expense_refund(uuid, uuid, uuid, uuid, uuid, bigint, date, text, jsonb)', 'execute')
   and not has_function_privilege('authenticated', 'public.save_expense_refund(uuid, uuid, uuid, uuid, uuid, bigint, date, text, jsonb)', 'execute')

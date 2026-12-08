@@ -99,6 +99,12 @@ export function GroupOverview({ group, ledger }: { group: Group; ledger: Resourc
           </li>
         ))}
       </ul>
+      <Link
+        to="settle"
+        className="mt-3 flex min-h-11 items-center justify-center gap-2 rounded-xl bg-pink px-4 font-extrabold text-pinkink shadow-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bar"
+      >
+        <SettleIcon aria-hidden="true" className="size-4" /> Settle up
+      </Link>
     </SectionCard>
   )
 }

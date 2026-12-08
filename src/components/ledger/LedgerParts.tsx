@@ -23,6 +23,7 @@ import {
   type Transfer,
 } from '../../lib/ledger'
 import { formatPaise } from '../../lib/money'
+import { METHOD_LABELS } from '../../lib/settlementRounds'
 import { ChevronRightIcon } from '../icons'
 import { Avatar, cx } from '../ui'
 
@@ -411,7 +412,11 @@ export function PaymentRow({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate font-extrabold">{paymentTitle(settlement, nameOf)}</span>
-          <span className="block text-[13px] text-mute">{formatLedgerDate(settlement.date)}</span>
+          <span className="block text-[13px] text-mute">
+            {formatLedgerDate(settlement.date)}
+            {settlement.method !== 'manual' && ` · ${METHOD_LABELS[settlement.method]}`}
+            {settlement.roundTransferId && ' · Settle-up round'}
+          </span>
         </span>
         <span className="flex shrink-0 flex-col items-end gap-0.5">
           <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(settlement.amountPaise)}</b>

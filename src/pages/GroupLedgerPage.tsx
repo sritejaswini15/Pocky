@@ -223,6 +223,14 @@ function Ledger({ group, ledger, refresh }: { group: Group; ledger: GroupLedger;
                 ))}
               </ul>
             )}
+            {plan.length > 0 && (
+              <Link
+                to={`/app/groups/${group.id}/settle`}
+                className="mt-3 flex min-h-11 items-center justify-center rounded-xl bg-pink px-4 font-extrabold text-pinkink shadow-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bar"
+              >
+                Settle up by the plan
+              </Link>
+            )}
             <p className="mt-3 mb-0 text-[13px] text-mute">
               Worked out from the balances: whoever owes the most pays whoever is owed the most, as much as one of them needs, then the next,
               until every balance is {formatPaise(0)}. It moves exactly what is owed, so no money is created or lost. You may be asked to pay

@@ -17,7 +17,7 @@ import {
 } from '../../lib/groups'
 import { expenseCardFacts } from '../../lib/expenses'
 import { formatPaise } from '../../lib/money'
-import { ArrowDownIcon, ArrowDownLeftIcon, CheckIcon, FlagIcon, ReceiptIcon, RetryIcon, SendIcon, SettleIcon, WalletIcon } from '../icons'
+import { ArrowDownIcon, ArrowDownLeftIcon, CheckIcon, ClockIcon, FlagIcon, ReceiptIcon, RetryIcon, SendIcon, SettleIcon, WalletIcon } from '../icons'
 import { EmptyState, SectionError, Skeleton, TINTS } from '../states'
 import { Avatar, Button, cx } from '../ui'
 
@@ -382,6 +382,9 @@ const MONEY: Record<MoneyActivityKind, { label: string; icon: ComponentType<{ cl
   payment_recorded: { label: 'Payment recorded', icon: WalletIcon, tint: TINTS.sky, fallbackTitle: 'Payment' },
   settlement_completed: { label: 'Settlement completed', icon: SettleIcon, tint: TINTS.lavender, fallbackTitle: 'Settled up' },
   expense_refunded: { label: 'Refund recorded', icon: ArrowDownLeftIcon, tint: TINTS.mint, fallbackTitle: 'Refund' },
+  settlement_round_finalized: { label: 'Expenses finalized', icon: SettleIcon, tint: TINTS.butter, fallbackTitle: 'Settlement round' },
+  settlement_round_carried_forward: { label: 'Carried forward', icon: ClockIcon, tint: TINTS.butter, fallbackTitle: 'Settlement round' },
+  settlement_round_settled: { label: 'Round settled', icon: CheckIcon, tint: TINTS.mint, fallbackTitle: 'Settlement round' },
 }
 
 function MoneyItem({ item, me }: { item: GroupActivity & { kind: MoneyActivityKind }; me: string | null }) {

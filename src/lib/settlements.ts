@@ -1,5 +1,6 @@
 import { EXPENSE_NOTE_MAX, localDateInput } from './expenses'
 import { describeGroupError, GroupActionError, normalizeMessage } from './groups'
+import type { PaymentMethod } from './ledger'
 import { dateProblem, readAmount } from './personalExpenses'
 import type { PockyClient } from './supabase'
 
@@ -8,6 +9,9 @@ import type { PockyClient } from './supabase'
  * counts at once; recorded by whoever paid, it waits for whoever received it to confirm it (or
  * decline it: "it never arrived"). Whoever recorded a pending payment can cancel it. A confirmed
  * payment is posted to the group's books: the payer credited, the receiver debited.
+ *
+ * Phase 6B: a payment says how it was made (UPI, cash, bank transfer, or "manual": any other way),
+ * and one between two people who pay each other by an open settlement round's plan goes towards it.
  * ---------------------------------------------------------------------------------------------- */
 
 export type PaymentDraft = {
@@ -18,9 +22,11 @@ export type PaymentDraft = {
   amount: string
   date: string
   note: string
+  /** How it was paid (Phase 6B); "manual" when not said. */
+  method?: PaymentMethod
 }
 
-export type PaymentValues = { fromId: string; toId: string; amountPaise: number; date: string; note: string | null }
+export type PaymentValues = { fromId: string; toId: string; amountPaise: number; date: string; note: string | null; method?: PaymentMethod }
 export type PaymentErrors = Partial<Record<'otherId' | 'amount' | 'date' | 'note', string>>
 
 export function validatePayment(
@@ -45,6 +51,7 @@ export function validatePayment(
       amountPaise: amount.paise,
       date: draft.date,
       note: note || null,
+      method: draft.method ?? 'manual',
     },
   }
 }
@@ -98,6 +105,7 @@ export async function recordPayment(client: PockyClient, groupId: string, reques
     p_amount_paise: values.amountPaise,
     p_settled_on: values.date,
     ...(values.note ? { p_note: values.note } : {}),
+    p_method: values.method ?? 'manual',
   })
   if (error) throw describePaymentError(error, 'record')
   if (typeof data !== 'string') throw new GroupActionError(FALLBACK.record)

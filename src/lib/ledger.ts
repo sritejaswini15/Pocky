@@ -31,6 +31,9 @@ export type EntryKind = 'expense' | 'settlement' | 'refund' | 'reversal'
 /** What an entry is for (for a reversal: what the entry it undoes was for). */
 export type EntrySource = 'expense' | 'settlement' | 'refund'
 export type SettlementStatus = 'pending' | 'confirmed' | 'declined' | 'cancelled'
+/** How a payment was made: by UPI, in cash, by bank transfer, or recorded manually (any other way). */
+export const PAYMENT_METHODS = ['upi', 'cash', 'bank_transfer', 'manual'] as const
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number]
 
 export type LedgerMember = {
   memberId: string
@@ -83,6 +86,10 @@ export type LedgerSettlement = {
   date: string
   note: string | null
   status: SettlementStatus
+  method: PaymentMethod
+  /** The payment of a settlement round's plan it goes towards (and that round), if any. */
+  roundTransferId: string | null
+  roundId: string | null
   recordedBy: string | null
   recordedByName: string | null
   createdAt: string
@@ -190,6 +197,9 @@ export const settlementSchema = z.object({
   settled_on: z.string(),
   note: z.string().nullable(),
   status: z.enum(['pending', 'confirmed', 'declined', 'cancelled']),
+  method: z.enum(PAYMENT_METHODS).default('manual'),
+  round_transfer_id: z.string().nullable().default(null),
+  round_id: z.string().nullable().default(null),
   recorded_by: z.string().nullable(),
   recorded_by_name: z.string().nullable(),
   created_at: z.string(),
@@ -282,6 +292,9 @@ export const toSettlement = (s: z.output<typeof settlementSchema>): LedgerSettle
   date: s.settled_on,
   note: s.note,
   status: s.status,
+  method: s.method,
+  roundTransferId: s.round_transfer_id,
+  roundId: s.round_id,
   recordedBy: s.recorded_by,
   recordedByName: s.recorded_by_name,
   createdAt: s.created_at,

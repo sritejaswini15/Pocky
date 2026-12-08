@@ -102,7 +102,7 @@ class Books {
     return null
   }
   settlement(id: string, groupId: string, from: string, to: string, amount: number, { date = '2026-12-07', status = 'confirmed' as LedgerSettlement['status'] } = {}) {
-    this.settlements.push({ id, groupId, fromId: from, toId: to, amountPaise: amount, date, note: null, status, recordedBy: null, recordedByName: null, createdAt: this.at(), resolvedAt: null, resolvedBy: null, resolvedByName: null })
+    this.settlements.push({ id, groupId, fromId: from, toId: to, amountPaise: amount, date, note: null, status, recordedBy: null, recordedByName: null, createdAt: this.at(), resolvedAt: null, resolvedBy: null, resolvedByName: null, method: 'manual' as const, roundTransferId: null, roundId: null })
     if (status === 'confirmed') {
       this.post(groupId, 'settlement', { settlementId: id }, date, [
         { memberId: from, kind: 'payment_sent', amountPaise: amount },

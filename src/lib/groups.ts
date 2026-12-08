@@ -147,7 +147,17 @@ const activitySchema = z
   )
 
 /** Feed kinds about money, shown as cards. Written by the expense, approval and settlement phases. */
-export const MONEY_ACTIVITY_KINDS = ['expense_created', 'expense_approved', 'expense_disputed', 'payment_recorded', 'settlement_completed', 'expense_refunded'] as const
+export const MONEY_ACTIVITY_KINDS = [
+  'expense_created',
+  'expense_approved',
+  'expense_disputed',
+  'payment_recorded',
+  'settlement_completed',
+  'expense_refunded',
+  'settlement_round_finalized',
+  'settlement_round_carried_forward',
+  'settlement_round_settled',
+] as const
 export type MoneyActivityKind = (typeof MONEY_ACTIVITY_KINDS)[number]
 
 export function isMoneyActivity(activity: Pick<GroupActivity, 'kind'>): activity is GroupActivity & { kind: MoneyActivityKind } {
@@ -161,10 +171,15 @@ export function activityAmount(activity: Pick<GroupActivity, 'details'>): number
 }
 
 /** A money event's title (e.g. the expense's description), if any. */
-export function activityTitle(activity: Pick<GroupActivity, 'details'>): string | null {
+export function activityTitle(activity: Pick<GroupActivity, 'details'> & Partial<Pick<GroupActivity, 'kind'>>): string | null {
   const title = activity.details.title
-  return typeof title === 'string' && title.trim() ? title.trim() : null
+  if (typeof title === 'string' && title.trim()) return title.trim()
+  // A settlement round is named by its number.
+  const number = activity.details.number
+  return activity.kind?.startsWith('settlement_round_') && typeof number === 'number' ? `Round ${number}` : null
 }
+
+const PAID_HOW: Record<string, string> = { upi: ' by UPI', cash: ' in cash', bank_transfer: ' by bank transfer' }
 
 /* ---------- Messages ---------- */
 
@@ -771,10 +786,21 @@ export function activityText(activity: GroupActivity, myUserId: string | null): 
     case 'payment_recorded': {
       if (!(activity.subjectId || activity.subjectName)) return `${who} recorded a payment${money ? ` of${money}` : ''}`
       const waiting = activity.details.status === 'pending' ? ', waiting to be confirmed' : ''
+      const how = typeof activity.details.method === 'string' ? (PAID_HOW[activity.details.method] ?? '') : ''
       // Recorded by whoever was paid: the other person (the subject) paid them.
-      if (activity.details.direction === 'received') return `${isMe ? 'You' : whom} paid ${who === 'You' ? 'you' : who}${money}${waiting}`
-      return `${who} paid ${whom}${money}${waiting}`
+      if (activity.details.direction === 'received') return `${isMe ? 'You' : whom} paid ${who === 'You' ? 'you' : who}${money}${how}${waiting}`
+      return `${who} paid ${whom}${money}${how}${waiting}`
     }
+    case 'settlement_round_finalized': {
+      const count = typeof activity.details.payment_count === 'number' ? activity.details.payment_count : null
+      return `${who} finalized the group's expenses${money ? `:${money} to settle` : ''}${count ? ` in ${count} ${count === 1 ? 'payment' : 'payments'}` : ''}`
+    }
+    case 'settlement_round_carried_forward':
+      // Saved carried forward straight away when finalizing (with its payments), or an open round carried forward.
+      if (typeof activity.details.payment_count === 'number') return `${who} saved the balances and carried them forward${money ? ` (${money.trim()})` : ''}`
+      return `${who} carried the round forward${money ? `:${money} still to settle` : ''}`
+    case 'settlement_round_settled':
+      return `Everyone has paid: the round is settled${money ? ` (${money.trim()})` : ''}`
     case 'settlement_completed':
       if (typeof activity.details.settlement_id === 'string' && (activity.subjectId || activity.subjectName)) {
         return `${who} confirmed ${isMe ? 'your' : `${whom}'s`} payment${money ? ` of${money}` : ''}`

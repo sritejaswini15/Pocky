@@ -27,6 +27,11 @@ Intelligent group expense manager and personal finance tracker.
 11. Debt calculation and who owes whom (Phase 6A): each group's balances (who owes, who is owed,
     pending payments), each member's breakdown, and a settlement plan simplified from the balances
     (largest debtor pays largest creditor, in integer paise, every balance preserved).
+12. Finalizing group expenses and settling up (Phase 6B): an admin finalizes a group's expenses
+    into a settlement round (a snapshot of every balance and the plan to settle it, worked out on
+    the server); people pay by the plan by UPI, cash, bank transfer or another way, all at once or
+    in parts, each payment counting once whoever was paid confirms it; rounds are settled or
+    carried forward, and every round stays in the history.
 
 Expense approvals, bill scanning and insights are later phases. They are intentionally not built
 yet: the app shows labelled "coming soon" or empty states for them, never sample data.
@@ -50,18 +55,19 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Personal expense (add / edit), Settlements, Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Personal expense (add / edit), Settlements, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
                                expenses/ (Add expense fields, per-person amounts / percentages / shares,
                                Dutch item editor, live breakdown), ledger/ (expense breakdown, journal
                                entry, debts, payments and their actions, the payment and refund dialogs,
-                               personal ledger transactions and breakdowns), states, OtpInput,
-                               PhoneNumberForm, AccountCard, icons
+                               personal ledger transactions and breakdowns), settle/ (settlement cards,
+                               the pay dialog with UPI), states, OtpInput, PhoneNumberForm, AccountCard,
+                               PaymentDetailsCard (your UPI ID), icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (balances → who pays whom), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
@@ -69,14 +75,18 @@ supabase/
   migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
                                group workspace: messages, group links, live updates; group chat; group expenses;
                                expense splitting engine; split methods; group ledger; personal ledger: settlements,
-                               refunds, personal expenses; debt calculation: every balance in your groups)
+                               refunds, personal expenses; debt calculation: every balance in your groups;
+                               settlement rounds: finalizing, paying by the plan, UPI IDs)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
     _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
     _shared/create-expense.ts  Creating an expense on the server: request checks, engine, save (I/O passed in)
     _shared/record-refund.ts   Recording a refund on the server: request checks, planRefund (engine), save (I/O passed in)
+    _shared/debt-simplification.ts  Balances → who pays whom (app + server)
+    _shared/finalize-round.ts  Finalizing a group's expenses on the server: checks, the plan, save (I/O passed in)
     create-group-expense/      The Edge Function the app saves expenses through
     record-expense-refund/     The Edge Function the app records refunds through
+    finalize-settlement-round/ The Edge Function the app finalizes group expenses through
 tests/
   support/                     Test-only helpers: fake client and fake Realtime (unit), SMS sink, local stack reader
   integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates, expenses, ledgers)
@@ -98,14 +108,15 @@ tests/
 | `/join#<token>`  | anyone with an invitation or group link | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
 | `/app/expenses/new?group=<id>` | signed-in | Add an expense to one of your active groups (the group is preselected from the link, or chosen on the page) |
 | `/app/groups/:id/ledger` | signed-in member of that group | The group's ledger: overview, balances (who owes, who is owed, pending payments, the group balancing to ₹0), every member's breakdown, who owes whom as a simplified settlement plan (record a payment), payments (confirm, decline, cancel), pending expenses, and every approved expense with its breakdown, journal entry and refunds (record a refund) |
+| `/app/groups/:id/settle` | signed-in member of that group | Settle up: finalize the group's expenses (admins; the proposed settlements first), the open round's settlement cards (pay all or part by UPI, cash, bank transfer or another way; confirm or decline what you were paid), carry a round forward (admins), and every past round with its payments |
 | `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, what they owe or are owed and their part in the settlement plan, person to person before simplifying, payments, refunds, and a statement of every posting with the running balance |
 | `/app/ledgers`   | signed-in                            | Your ledger: every money event that affects you, personal and shared, with filters (`?from=&to=&scope=&category=&group=&type=&status=`), pending items apart, each transaction opening to its breakdown; then every group's ledger |
 | `/app/expenses`  | signed-in                            | Your personal expenses (each opens to edit or delete), and buttons to add a personal or a group expense |
 | `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add, change or delete a personal expense |
-| `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, who you owe and who owes you (your part in each group's settlement plan; record a payment), payment history |
+| `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, your payments in open settlement rounds, who you owe and who owes you (your part in each group's settlement plan; record a payment), payment history |
 | `/app/inbox`     | signed-in                            | Placeholder page for a later phase |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
-| `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
+| `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, your UPI ID (payment details), sign out |
 | `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
 | `/legal/terms`, `/legal/privacy` | anyone               | Clearly labelled placeholders. |
 
@@ -222,8 +233,8 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, refunds, the personal ledger and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
@@ -292,16 +303,17 @@ be committed.
    > local-only settings (fictional test OTP numbers, placeholder Twilio values, and the local
    > SMS-sink hook) that must never reach production. Configure hosted Auth in the dashboard.
    Then **deploy the Edge Functions** (expenses are saved through one since Phase 4B, refunds
-   recorded through another since Phase 5B):
+   recorded through another since Phase 5B, group expenses finalized through a third since Phase 6B):
    ```bash
    npx supabase functions deploy create-group-expense --no-verify-jwt
    npx supabase functions deploy record-expense-refund --no-verify-jwt
+   npx supabase functions deploy finalize-settlement-round --no-verify-jwt
    ```
    Each function checks the caller's session itself with the Auth server, so the gateway's JWT
    check is off (`--no-verify-jwt`, as in `config.jsonc`). They use the `SUPABASE_URL` and
    `SUPABASE_SERVICE_ROLE_KEY` secrets every hosted project provides; nothing else to set. Deploy
-   the migrations and the functions together: the app can't add expenses or record refunds until
-   both are live.
+   the migrations and the functions together: the app can't add expenses, record refunds or
+   finalize group expenses until both are live.
 3. **Authentication → URL Configuration**
    - Site URL: your production URL, e.g. `https://pocky.example.com`
    - Redirect URLs: `https://pocky.example.com/auth/callback` (add any preview/staging URLs too)
@@ -1256,7 +1268,9 @@ everyone to ₹0. Migration: `supabase/migrations/20261215120000_debt_calculatio
 
 ### Debt simplification
 
-`src/lib/debtSimplification.ts` is one small, reusable function with no imports and no I/O:
+`src/lib/debtSimplification.ts` is one small, reusable function with no imports and no I/O (since
+Phase 6B it lives in `supabase/functions/_shared/debt-simplification.ts`, re-exported by
+`src/lib/debtSimplification.ts`, so the server uses it too):
 `simplifyDebts(balances)` takes anyone's net balances in integer paise (positive: owed; negative:
 owes) and returns the payments. Greedy, **largest debtor to largest creditor**:
 
@@ -1333,4 +1347,123 @@ pages agree.
 **Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changes.
 
 **Not included:** settling up with UPI or any other payment provider (payments are recorded, not
-made), reminders, and a setting to show person-to-person debts instead of the plan.
+made; Phase 6B adds UPI links and settlement rounds), reminders, and a setting to show
+person-to-person debts instead of the plan.
+
+## Finalizing group expenses and settlements (Phase 6B)
+
+When a group is ready to settle up, an admin **finalizes its expenses**: Pocky saves a
+**settlement round**, a snapshot of every member's balance and the plan that settles them, and the
+group pays by it. Balances are still never stored: they stay the sum of the postings, and a
+payment moves them only once it is confirmed. A round is a decision about the balances at a
+point in time, kept as history. Migration: `supabase/migrations/20261216120000_settlement_rounds.sql`.
+
+### Finalizing
+
+1. *Settle up* (`/app/groups/:id/settle`, from the group's *Your money here* card or the ledger's
+   *Who owes whom*) shows the balances as they stand and the **proposed settlements**: the plan
+   worked out by the same debt simplification as Phase 6A.
+2. An admin presses *Finalize group expenses*, sees the plan again, and confirms (*Finalize and
+   settle up*), or keeps the balances for later (*Carry forward instead*, say for the next trip).
+3. The app calls the **`finalize-settlement-round` Edge Function** with only the group, a request
+   id and the snapshot it showed: the group's latest journal entry (`asOfEntryId`). The function
+   (`supabase/functions/_shared/finalize-round.ts`) checks the session with the Auth server, that
+   the caller is an active admin and the group active, reads the snapshot
+   (`get_settlement_snapshot`, server only), and refuses if the books have moved on since
+   (anything posted since the plan was shown), if a payment is waiting to be confirmed (it would
+   change the balances under the plan), or if a round is still open. It works out the plan itself
+   (the request never carries one) and saves it with `save_settlement_round` (server only), which
+   checks everything again under a lock on the group, including that the plan goes only from
+   people who owe to people who are owed and leaves every balance at exactly zero.
+4. The round is saved: its number, the entry it is "as of", who finalized it and when, every
+   non-zero balance (`settlement_round_balances`) and the plan in order
+   (`settlement_round_transfers`). The feed says so.
+
+**No duplicate rounds:** one open round per group; and the same snapshot can't be finalized twice
+(a unique index on the group and its as-of entry, for rounds not carried forward). Balances that
+were carried forward can be finalized once more to settle them, but not carried forward again.
+Retrying a request (a double click, a lost response) returns the round it already saved.
+
+### Paying by the plan
+
+Each payment in the open round is a **settlement card**: payer, receiver, amount, how much is paid
+(confirmed), waiting to be confirmed and left, a status (*Not paid*, *Partly paid*, *Waiting for
+confirmation*, *Paid*, *Carried forward*), and every payment towards it.
+
+- **Pay** (the payer) or **record their payment** (the receiver), all of what is left or a part:
+  ₹1,000 due, ₹400 paid now, ₹600 left. Each part is a payment of its own
+  (`record_round_payment`), linked to its card, and never more than what is left (confirmed and
+  waiting payments both count against it). A payment recorded the usual way (*Record a payment*)
+  between two people who pay each other in the open round goes towards their card too.
+- **How it was paid:** UPI, cash, bank transfer, or *Other* (recorded manually). Every payment
+  now says how (`settlements.method`), on the ledger and in the feed.
+- **UPI:** add your UPI ID on your profile (*Payment details*). Whoever pays you in an open round
+  sees it on their card and gets an *Open UPI app* link (`upi://pay?pa=…&pn=…&am=…&cu=INR&tn=…`)
+  that opens their UPI app with your UPI ID, the amount and a note filled in. Pocky can't check a
+  UPI ID with your bank: the UPI app shows the name registered to it, so the payer is told to
+  check it's you. Nobody else can read your UPI ID (it is on your own profile row, which only you
+  can read). **Pocky never asks for a UPI PIN:** there is no field for one anywhere; it is only ever
+  entered in the UPI app.
+- **Confirmation:** opening a UPI app proves nothing. The payer marks the payment paid; it waits for
+  the receiver, who confirms (*Confirm I got it*: it is posted to the group's books) or declines
+  it ("it never arrived"). A payment recorded by whoever received it counts at once.
+- When every payment in the round is confirmed in full, the round is **settled** by itself (and
+  the feed says so).
+
+### Carrying forward
+
+An admin can **carry forward** an open round instead of waiting for it to be settled. What was
+still due on each payment (less what was confirmed) is kept on the round; the balances stay as
+they are (carrying forward moves no money), so it is all in the next round: the *Finalize* section
+says so. Payments already confirmed stay; one still waiting counts if it is confirmed later.
+
+### History
+
+*Past rounds* lists every settled or carried-forward round, the latest first: who finalized it and
+when, who closed it, the balances then, the plan, each payment's progress and what was carried
+forward, and every payment towards it (how, when, its status). Rounds are never rewritten or
+deleted: the snapshot and the plan can't change, a closed round stays closed, and only who
+finalized or closed it is forgotten if they delete their account. If the books move on while a
+round is open (a new expense, a refund, a payment outside the plan), the round says so: it still
+settles the balances as they were, and the group finalizes again afterwards for the rest.
+
+**Across groups:** the Settlements page lists your payments in open rounds
+(`list_my_round_transfers`), with a link to pay.
+
+**An invitation that turns out to be someone already in the group:** Pocky moves everything of the
+invited membership to their existing one (Phase 5B), payments included. A round finalized before
+that still names the invited membership in its plan, and payments towards it keep counting; for a
+plan that names them once, an admin carries the round forward and finalizes again.
+
+**Tests:**
+- Unit: `supabase/functions/_shared/finalize-round.test.ts` (the plan, request checks, only
+  admins, every refusal, retries, the database's refusals passed on, the snapshot read);
+  `src/lib/settlementRounds.test.ts` (rounds read, each part tracked on its own, statuses,
+  round progress, the books moving on, what finalizing would save and what blocks it, paying all
+  or part and never more, UPI IDs, amounts and links); `SettleUpPage.test.tsx` (finalizing after
+  the proposed settlements, retries saving one round, pending payments blocking it, members
+  unable to finalize, paying part by UPI, no UPI ID, confirming and recording cash until the round
+  is settled, carrying forward, the books moving on, the Settlements page);
+  `ProfilePage.test.tsx` (adding, checking, tidying and removing a UPI ID; no PIN);
+  `groups.test.ts` (feed text for methods and rounds).
+- Database (`settlement_rounds.test.sql`): privileges (finalizing is server only); nothing to
+  finalize; only admins; stale snapshots and balances refused; plans that would lose money, pay
+  someone owed, or pass money through someone who owes refused; pending payments blocking;
+  retries; the snapshot and plan saved; one round per snapshot, even written directly; UPI IDs
+  shown only to the payer; partial payments capped; methods; payments linked the usual way; the
+  round settled by the last confirmation; carrying forward; finalizing carried-forward balances
+  once; rounds never rewritten or deleted.
+- Integration (`settlement-rounds.test.ts`): the plan saved is the plan the app showed, through
+  the real Edge Function; refusals; retries; UPI IDs; paying in parts by UPI and cash; the usual
+  payment linked; the round settled; carried forward and finalized again; the history.
+- E2E (`settle-up.spec.ts`, on a phone and on desktop): Hari adds his UPI ID and finalizes; Rahul,
+  in his own browser, pays part by UPI and the rest by bank transfer; Hari confirms each and
+  records Priya's cash, both pages updating live until the round is settled; round 2 is carried
+  forward, and the history keeps both.
+
+**Hosted project:** apply the migration with `npx supabase db push`, and deploy the new Edge
+Function with `npx supabase functions deploy finalize-settlement-round --no-verify-jwt` (it
+verifies the session itself, like the other two).
+
+**Not included:** payment providers or checking payments with a bank (payments are recorded and
+confirmed by people), reminders, and QR codes.

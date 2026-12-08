@@ -45,7 +45,7 @@ describe('payment form', () => {
   const draft = { direction: 'paid' as const, otherId: 'rahul', amount: '200', date: TODAY, note: ' UPI ' }
 
   it('turns "I paid them" and "they paid me" into who paid whom', () => {
-    expect(validatePayment(draft, 'me', TODAY)).toEqual({ ok: true, values: { fromId: 'me', toId: 'rahul', amountPaise: 20000, date: TODAY, note: 'UPI' } })
+    expect(validatePayment(draft, 'me', TODAY)).toEqual({ ok: true, values: { fromId: 'me', toId: 'rahul', amountPaise: 20000, date: TODAY, note: 'UPI', method: 'manual' } })
     expect(validatePayment({ ...draft, direction: 'received' }, 'me', TODAY)).toMatchObject({ ok: true, values: { fromId: 'rahul', toId: 'me' } })
   })
 

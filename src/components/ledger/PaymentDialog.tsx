@@ -3,7 +3,8 @@ import { useAuth } from '../../auth/context'
 import { EXPENSE_NOTE_MAX, localDateInput } from '../../lib/expenses'
 import { formatPaise } from '../../lib/money'
 import { recordPayment, resolvePayment, validatePayment, type PaymentDraft, type PaymentErrors } from '../../lib/settlements'
-import type { LedgerSettlement } from '../../lib/ledger'
+import { PAYMENT_METHODS, type LedgerSettlement, type PaymentMethod } from '../../lib/ledger'
+import { METHOD_LABELS } from '../../lib/settlementRounds'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { FieldError, inputClass, labelClass, MoneyInput } from '../expenses/fields'
 import { Modal } from '../Modal'
@@ -11,6 +12,26 @@ import { useToast } from '../Toast'
 import { Button, cx, Notice } from '../ui'
 
 export type PaymentPerson = { memberId: string; name: string; invited: boolean }
+
+/** How a payment was made: UPI, cash, bank transfer, or another way ("manual"). */
+export function MethodPicker({ value, onChange, disabled, legend = 'How was it paid?' }: { value: PaymentMethod; onChange: (method: PaymentMethod) => void; disabled?: boolean; legend?: string }) {
+  const name = useId()
+  return (
+    <fieldset className="m-0 grid gap-1.5 border-0 p-0">
+      <legend className={cx(labelClass, 'mb-1.5 p-0')}>{legend}</legend>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {PAYMENT_METHODS.map((method) => (
+          <label key={method} className="cursor-pointer">
+            <input type="radio" name={name} value={method} checked={value === method} onChange={() => onChange(method)} disabled={disabled} className="peer sr-only" />
+            <span className="flex min-h-11 items-center justify-center rounded-xl border border-line bg-bg px-2 text-center text-sm font-extrabold peer-checked:border-transparent peer-checked:bg-pink peer-checked:text-pinkink peer-focus-visible:ring-2 peer-focus-visible:ring-bar">
+              {METHOD_LABELS[method]}
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  )
+}
 
 /**
  * Records a payment you made or received in a group. Recorded by whoever received the money, it
@@ -44,6 +65,7 @@ export function RecordPaymentDialog({
     amount: initial ? (initial.amountPaise / 100).toFixed(2).replace(/\.00$/, '') : '',
     date: localDateInput(),
     note: '',
+    method: 'manual',
   })
   const [draft, setDraft] = useState<PaymentDraft>(blank)
   const [errors, setErrors] = useState<PaymentErrors>({})
@@ -185,6 +207,8 @@ export function RecordPaymentDialog({
           </div>
         </div>
 
+        <MethodPicker value={draft.method ?? 'manual'} onChange={(method) => update({ method })} disabled={saving} />
+
         <div className="grid gap-1.5">
           <label htmlFor={ids.note} className={labelClass}>
             Note <span className="font-bold text-mute">(optional)</span>
@@ -194,7 +218,7 @@ export function RecordPaymentDialog({
             value={draft.note}
             onChange={(e) => update({ note: e.target.value })}
             maxLength={EXPENSE_NOTE_MAX}
-            placeholder="UPI, cash…"
+            placeholder="What it was for"
             disabled={saving}
             aria-invalid={!!errors.note || undefined}
             aria-describedby={errors.note ? ids.noteError : undefined}

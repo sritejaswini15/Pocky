@@ -459,28 +459,124 @@ isOneToOne: false
                   ]
                 },"profiles": {
                   Row: {
-                    "auth_provider": string,"avatar_emoji": string | null,"avatar_url": string | null,"created_at": string,"email": string | null,"full_name": string | null,"id": string,"onboarding_completed": boolean,"phone_number": string | null,"updated_at": string
+                    "auth_provider": string,"avatar_emoji": string | null,"avatar_url": string | null,"created_at": string,"email": string | null,"full_name": string | null,"id": string,"onboarding_completed": boolean,"phone_number": string | null,"updated_at": string,"upi_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "auth_provider": string,"avatar_emoji"?: string | null,"avatar_url"?: string | null,"created_at"?: string,"email"?: string | null,"full_name"?: string | null,"id": string,"onboarding_completed"?: boolean,"phone_number"?: string | null,"updated_at"?: string
+                    "auth_provider": string,"avatar_emoji"?: string | null,"avatar_url"?: string | null,"created_at"?: string,"email"?: string | null,"full_name"?: string | null,"id": string,"onboarding_completed"?: boolean,"phone_number"?: string | null,"updated_at"?: string,"upi_id"?: string | null
                   }
                   Update: {
-                    "auth_provider"?: string,"avatar_emoji"?: string | null,"avatar_url"?: string | null,"created_at"?: string,"email"?: string | null,"full_name"?: string | null,"id"?: string,"onboarding_completed"?: boolean,"phone_number"?: string | null,"updated_at"?: string
+                    "auth_provider"?: string,"avatar_emoji"?: string | null,"avatar_url"?: string | null,"created_at"?: string,"email"?: string | null,"full_name"?: string | null,"id"?: string,"onboarding_completed"?: boolean,"phone_number"?: string | null,"updated_at"?: string,"upi_id"?: string | null
                   }
                   Relationships: [
                     
                   ]
-                },"settlements": {
+                },"settlement_round_balances": {
                   Row: {
-                    "amount_paise": number,"created_at": string,"creation_request_id": string | null,"from_member_id": string,"group_id": string,"id": string,"note": string | null,"recorded_by": string | null,"resolved_at": string | null,"resolved_by": string | null,"settled_on": string,"status": string,"to_member_id": string
+                    "balance_paise": number,"group_id": string,"member_id": string,"round_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "amount_paise": number,"created_at"?: string,"creation_request_id"?: string | null,"from_member_id": string,"group_id": string,"id"?: string,"note"?: string | null,"recorded_by"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"settled_on": string,"status": string,"to_member_id": string
+                    "balance_paise": number,"group_id": string,"member_id": string,"round_id": string
                   }
                   Update: {
-                    "amount_paise"?: number,"created_at"?: string,"creation_request_id"?: string | null,"from_member_id"?: string,"group_id"?: string,"id"?: string,"note"?: string | null,"recorded_by"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"settled_on"?: string,"status"?: string,"to_member_id"?: string
+                    "balance_paise"?: number,"group_id"?: string,"member_id"?: string,"round_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "settlement_round_balances_member"
+      columns: ["member_id","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "settlement_round_balances_round"
+      columns: ["round_id","group_id"]
+isOneToOne: false
+      referencedRelation: "settlement_rounds"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"settlement_round_transfers": {
+                  Row: {
+                    "amount_paise": number,"carried_forward_paise": number | null,"from_member_id": string,"group_id": string,"id": string,"position": number,"round_id": string,"to_member_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"carried_forward_paise"?: number | null,"from_member_id": string,"group_id": string,"id"?: string,"position": number,"round_id": string,"to_member_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"carried_forward_paise"?: number | null,"from_member_id"?: string,"group_id"?: string,"id"?: string,"position"?: number,"round_id"?: string,"to_member_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "settlement_round_transfers_from"
+      columns: ["from_member_id","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "settlement_round_transfers_round"
+      columns: ["round_id","group_id"]
+isOneToOne: false
+      referencedRelation: "settlement_rounds"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "settlement_round_transfers_to"
+      columns: ["to_member_id","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"settlement_rounds": {
+                  Row: {
+                    "as_of_entry_id": number,"closed_at": string | null,"closed_by": string | null,"creation_request_id": string | null,"finalized_at": string,"finalized_by": string | null,"group_id": string,"id": string,"number": number,"status": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "as_of_entry_id": number,"closed_at"?: string | null,"closed_by"?: string | null,"creation_request_id"?: string | null,"finalized_at"?: string,"finalized_by"?: string | null,"group_id": string,"id"?: string,"number": number,"status": string
+                  }
+                  Update: {
+                    "as_of_entry_id"?: number,"closed_at"?: string | null,"closed_by"?: string | null,"creation_request_id"?: string | null,"finalized_at"?: string,"finalized_by"?: string | null,"group_id"?: string,"id"?: string,"number"?: number,"status"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "settlement_rounds_as_of"
+      columns: ["as_of_entry_id","group_id"]
+isOneToOne: false
+      referencedRelation: "journal_entries"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "settlement_rounds_closed_by_fkey"
+      columns: ["closed_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "settlement_rounds_finalized_by_fkey"
+      columns: ["finalized_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "settlement_rounds_group_id_fkey"
+      columns: ["group_id"]
+isOneToOne: false
+      referencedRelation: "groups"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"settlements": {
+                  Row: {
+                    "amount_paise": number,"created_at": string,"creation_request_id": string | null,"from_member_id": string,"group_id": string,"id": string,"method": string,"note": string | null,"recorded_by": string | null,"resolved_at": string | null,"resolved_by": string | null,"round_transfer_id": string | null,"settled_on": string,"status": string,"to_member_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"created_at"?: string,"creation_request_id"?: string | null,"from_member_id": string,"group_id": string,"id"?: string,"method"?: string,"note"?: string | null,"recorded_by"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"round_transfer_id"?: string | null,"settled_on": string,"status": string,"to_member_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"created_at"?: string,"creation_request_id"?: string | null,"from_member_id"?: string,"group_id"?: string,"id"?: string,"method"?: string,"note"?: string | null,"recorded_by"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"round_transfer_id"?: string | null,"settled_on"?: string,"status"?: string,"to_member_id"?: string
                   }
                   Relationships: [
                     {
@@ -506,6 +602,12 @@ isOneToOne: false
       columns: ["resolved_by"]
 isOneToOne: false
       referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "settlements_round_transfer"
+      columns: ["round_transfer_id"]
+isOneToOne: false
+      referencedRelation: "settlement_round_transfers"
       referencedColumns: ["id"]
     },{
       foreignKeyName: "settlements_to_in_group"
@@ -534,6 +636,9 @@ isOneToOne: false
                            },
 "cancel_settlement":
 { Args: { "p_settlement_id": string }; Returns: undefined
+                           },
+"carry_forward_settlement_round":
+{ Args: { "p_round_id": string }; Returns: undefined
                            },
 "confirm_settlement":
 { Args: { "p_settlement_id": string }; Returns: undefined
@@ -584,6 +689,12 @@ isOneToOne: false
 "get_personal_ledger":
 { Args: Record<PropertyKey, never>; Returns: Json
                            },
+"get_settlement_rounds":
+{ Args: { "p_group_id": string }; Returns: Json
+                           },
+"get_settlement_snapshot":
+{ Args: { "p_group_id": string }; Returns: Json
+                           },
 "leave_group":
 { Args: { "p_group_id": string }; Returns: undefined
                            },
@@ -597,11 +708,19 @@ isOneToOne: false
               "archived_at": string,"can_add_members": boolean,"created_at": string,"created_by": string,"description": string,"emoji": string,"id": string,"joined_at": string,"last_activity": Json,"member_count": number,"members_can_add": boolean,"my_balance_paise": number,"my_paid_paise": number,"my_role": string,"name": string,"pending_count": number,"status": string,"theme": string,"total_spent_paise": number,"updated_at": string
             }[]
                            },
+"list_my_round_transfers":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "amount_paise": number,"from_member_id": string,"group_id": string,"other_avatar_emoji": string,"other_avatar_url": string,"other_member_id": string,"other_name": string,"other_status": string,"other_user_id": string,"paid_paise": number,"pending_paise": number,"round_id": string,"round_number": number,"to_member_id": string,"to_upi_id": string,"transfer_id": string
+            }[]
+                           },
 "post_group_message":
 { Args: { "p_body": string,"p_group_id": string,"p_request_id"?: string }; Returns: number
                            },
+"record_round_payment":
+{ Args: { "p_amount_paise": number,"p_method": string,"p_note"?: string,"p_paid_on": string,"p_request_id": string,"p_transfer_id": string }; Returns: string
+                           },
 "record_settlement":
-{ Args: { "p_amount_paise": number,"p_from_member": string,"p_group_id": string,"p_note"?: string,"p_request_id": string,"p_settled_on": string,"p_to_member": string }; Returns: string
+{ Args: { "p_amount_paise": number,"p_from_member": string,"p_group_id": string,"p_method"?: string,"p_note"?: string,"p_request_id": string,"p_settled_on": string,"p_to_member": string }; Returns: string
                            },
 "remove_group_member":
 { Args: { "p_member_id": string }; Returns: undefined
@@ -619,6 +738,9 @@ isOneToOne: false
                            },
 "save_personal_expense":
 { Args: { "p_amount_paise": number,"p_category": string,"p_description": string,"p_expense_date": string,"p_expense_id": string,"p_request_id": string,"p_title": string }; Returns: string
+                           },
+"save_settlement_round":
+{ Args: { "p_as_of_entry_id": number,"p_balances": Json,"p_carry_forward": boolean,"p_group_id": string,"p_request_id": string,"p_transfers": Json,"p_user_id": string }; Returns: string
                            },
 "set_group_archived":
 { Args: { "p_archived": boolean,"p_group_id": string }; Returns: undefined

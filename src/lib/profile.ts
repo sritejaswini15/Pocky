@@ -12,13 +12,15 @@ export const profileSchema = z.object({
   avatar_emoji: z.string().nullable(),
   auth_provider: z.enum(['google', 'phone', 'email']),
   onboarding_completed: z.boolean(),
+  /** Your UPI ID, if you added one (shown only to people paying you in a settlement round). */
+  upi_id: z.string().nullable().default(null),
   created_at: z.string(),
   updated_at: z.string(),
 })
 export type Profile = z.infer<typeof profileSchema>
 
 export const PROFILE_COLUMNS =
-  'id, full_name, email, phone_number, avatar_url, avatar_emoji, auth_provider, onboarding_completed, created_at, updated_at'
+  'id, full_name, email, phone_number, avatar_url, avatar_emoji, auth_provider, onboarding_completed, upi_id, created_at, updated_at'
 
 /** Client-side mirror of the database CHECK constraint on profiles.full_name. */
 export const fullNameSchema = z
@@ -41,7 +43,7 @@ export const onboardingSchema = z.object({
 export type OnboardingInput = z.input<typeof onboardingSchema>
 
 /** The only columns a signed-in user may change (enforced again by column grants in Postgres). */
-export type ProfileUpdate = Partial<Pick<Profile, 'full_name' | 'avatar_emoji' | 'onboarding_completed'>>
+export type ProfileUpdate = Partial<Pick<Profile, 'full_name' | 'avatar_emoji' | 'onboarding_completed' | 'upi_id'>>
 
 export type ProfileFetch =
   | { status: 'ok'; profile: Profile }

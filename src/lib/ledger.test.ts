@@ -392,7 +392,7 @@ describe('groupBalances', () => {
   })
 
   it('pendingPayments: only payments waiting to be confirmed, between those two, that way round', () => {
-    const base = { note: null, recordedBy: null, recordedByName: null, createdAt: '', resolvedAt: null, resolvedBy: null, resolvedByName: null, date: '2026-12-08' }
+    const base = { note: null, recordedBy: null, recordedByName: null, createdAt: '', resolvedAt: null, resolvedBy: null, resolvedByName: null, method: 'manual' as const, roundTransferId: null, roundId: null, date: '2026-12-08' }
     const settlements = [
       { ...base, id: 's1', fromId: 'r', toId: 'h', amountPaise: 100, status: 'pending' as const },
       { ...base, id: 's2', fromId: 'r', toId: 'h', amountPaise: 200, status: 'confirmed' as const },

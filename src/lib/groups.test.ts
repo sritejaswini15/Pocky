@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   activityAmount,
   activityText,
+  activityTitle,
   describeGroupError,
   isMoneyActivity,
   messageLength,
@@ -269,6 +270,27 @@ describe('the group feed', () => {
       'Rahul recorded ₹300 back on “Dinner”, received by you',
     )
     expect(isMoneyActivity({ kind: 'expense_refunded' })).toBe(true)
+    // Phase 6B: how a payment was made, and settlement rounds.
+    expect(text({ kind: 'payment_recorded', subjectId: RAHUL, subjectName: 'Rahul', details: { amount_paise: 40000, user_id: RAHUL, direction: 'paid', status: 'pending', method: 'upi' } })).toBe(
+      'You paid Rahul ₹400 by UPI, waiting to be confirmed',
+    )
+    expect(text({ kind: 'payment_recorded', subjectId: RAHUL, subjectName: 'Rahul', details: { amount_paise: 40000, user_id: RAHUL, direction: 'received', method: 'cash' } })).toBe(
+      'Rahul paid you ₹400 in cash',
+    )
+    expect(text({ kind: 'payment_recorded', subjectId: RAHUL, subjectName: 'Rahul', details: { amount_paise: 40000, user_id: RAHUL, method: 'manual' } })).toBe('You paid Rahul ₹400')
+    expect(text({ kind: 'settlement_round_finalized', details: { number: 2, amount_paise: 100000, payment_count: 2 } })).toBe(
+      "You finalized the group's expenses: ₹1,000 to settle in 2 payments",
+    )
+    expect(text({ kind: 'settlement_round_carried_forward', actorId: RAHUL, actorName: 'Rahul', details: { number: 2, amount_paise: 80000 } })).toBe(
+      'Rahul carried the round forward: ₹800 still to settle',
+    )
+    expect(text({ kind: 'settlement_round_carried_forward', details: { number: 3, amount_paise: 80000, payment_count: 2 } })).toBe(
+      'You saved the balances and carried them forward (₹800)',
+    )
+    expect(text({ kind: 'settlement_round_settled', details: { number: 2, amount_paise: 100000 } })).toBe('Everyone has paid: the round is settled (₹1,000)')
+    expect(activityTitle(activity({ kind: 'settlement_round_settled', details: { number: 2 } }))).toBe('Round 2')
+    expect(activityTitle(activity({ kind: 'payment_recorded', details: { number: 2 } }))).toBeNull()
+    expect(isMoneyActivity({ kind: 'settlement_round_finalized' })).toBe(true)
     expect(text({ kind: 'invite_link_created', details: { reset: false } })).toBe('You created an invite link')
     expect(text({ kind: 'invite_link_created', details: { reset: true } })).toBe('You reset the invite link')
     expect(text({ kind: 'invite_link_disabled', actorId: RAHUL, actorName: 'Rahul' })).toBe('Rahul turned off the invite link')

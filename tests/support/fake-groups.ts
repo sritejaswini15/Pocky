@@ -6,6 +6,8 @@
  */
 import { handleCreateExpense, type SaveExpenseArgs } from '../../supabase/functions/_shared/create-expense.ts'
 import { handleRecordRefund, type SaveRefundArgs } from '../../supabase/functions/_shared/record-refund.ts'
+import { handleFinalizeRound, type SettlementSnapshot } from '../../supabase/functions/_shared/finalize-round.ts'
+import { simplifyDebts } from '../../supabase/functions/_shared/debt-simplification.ts'
 
 type DbError = { code: string; message: string }
 type Result = { data: unknown; error: DbError | null }
@@ -109,6 +111,27 @@ export type FakeSettlement = {
   resolved_at: string | null
   resolved_by: string | null
   resolved_by_name: string | null
+  /** How it was paid (Phase 6B); 'manual' when not said. */
+  method?: 'upi' | 'cash' | 'bank_transfer' | 'manual'
+  /** The payment of a settlement round's plan it goes towards, if any. */
+  round_transfer_id?: string | null
+}
+
+/** A settlement round (Phase 6B): a snapshot of the group's balances and the plan to settle them. */
+export type FakeRound = {
+  id: string
+  group_id: string
+  number: number
+  as_of_entry_id: number
+  status: 'open' | 'settled' | 'carried_forward'
+  finalized_by: string | null
+  finalized_by_name: string | null
+  finalized_at: string
+  closed_at: string | null
+  closed_by: string | null
+  closed_by_name: string | null
+  balances: { member_id: string; balance_paise: number }[]
+  transfers: { id: string; position: number; from_member_id: string; to_member_id: string; amount_paise: number; carried_forward_paise: number | null }[]
 }
 
 /** A refund, as get_group_ledger returns it (plus its group). */
@@ -251,6 +274,10 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const personalExpenses: FakePersonalExpense[] = []
   const personalEntries: FakePersonalEntry[] = []
   const settlementRequests = new Map<string, string>()
+  const rounds: FakeRound[] = []
+  const roundRequests = new Map<string, string>()
+  /** People's UPI IDs, by user id (their profile's upi_id). */
+  const upiIds = new Map<string, string>()
   const refundRequests = new Map<string, string>()
   const personalRequests = new Map<string, string>()
   let entrySeq = 0
@@ -445,7 +472,106 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const memberNameOf = (m: FakeMemberRow) => m.full_name ?? (m.phone_last4 ? `•••• ${m.phone_last4}` : null)
   const memberJson = (m: FakeMemberRow) => ({ member_id: m.member_id, user_id: m.user_id, name: memberNameOf(m), avatar_emoji: m.avatar_emoji, avatar_url: m.avatar_url, status: m.status })
   const newestExpensesFirst = (a: FakeExpense, b: FakeExpense) => b.args.p_expense_date.localeCompare(a.args.p_expense_date) || b.created_at.localeCompare(a.created_at)
-  const settlementJson = ({ group_id: _g, ...x }: FakeSettlement) => structuredClone(x)
+  const settlementJson = ({ group_id: _g, ...x }: FakeSettlement) => ({
+    ...structuredClone(x),
+    method: x.method ?? 'manual',
+    round_transfer_id: x.round_transfer_id ?? null,
+    round_id: x.round_transfer_id ? (roundOfTransfer(x.round_transfer_id)?.id ?? null) : null,
+  })
+
+  /* ---------- Settlement rounds (Phase 6B), as the database keeps them ---------- */
+
+  /** Every non-zero balance (the sum of each member's postings), by member id. */
+  const balancesOf = (groupId: string) => {
+    const sums = new Map<string, number>()
+    for (const p of postingsOf(groupId)) sums.set(p.member_id, (sums.get(p.member_id) ?? 0) + p.amount_paise)
+    return [...sums]
+      .filter(([, b]) => b !== 0)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([member_id, balance_paise]) => ({ member_id, balance_paise }))
+  }
+  const headOf = (groupId: string) => entries.filter((j) => j.group_id === groupId).reduce<number | null>((max, j) => (max === null || j.id > max ? j.id : max), null)
+  const roundOfTransfer = (transferId: string) => rounds.find((r) => r.transfers.some((t) => t.id === transferId)) ?? null
+  const transferPaid = (transferId: string) => {
+    const towards = settlements.filter((x) => x.round_transfer_id === transferId)
+    const sum = (status: FakeSettlement['status']) => towards.filter((x) => x.status === status).reduce((s, x) => s + x.amount_paise, 0)
+    return { confirmed: sum('confirmed'), pending: sum('pending') }
+  }
+  /** A round is settled once every payment in it is confirmed in full. */
+  function closeIfSettled(round: FakeRound | null) {
+    if (!round || round.status !== 'open') return
+    if (!round.transfers.every((t) => transferPaid(t.id).confirmed >= t.amount_paise)) return
+    Object.assign(round, { status: 'settled', closed_at: now(), closed_by: me.id, closed_by_name: me.name })
+    log(round.group_id, 'settlement_round_settled', { round_id: round.id, number: round.number, amount_paise: round.transfers.reduce((s, t) => s + t.amount_paise, 0) })
+  }
+  const roundJson = (r: FakeRound) => {
+    const byId = new Map(listOf(r.group_id).map((m) => [m.member_id, m]))
+    return {
+      id: r.id,
+      number: r.number,
+      status: r.status,
+      as_of_entry_id: r.as_of_entry_id,
+      finalized_by: r.finalized_by,
+      finalized_by_name: r.finalized_by_name,
+      finalized_at: r.finalized_at,
+      closed_at: r.closed_at,
+      closed_by: r.closed_by,
+      closed_by_name: r.closed_by_name,
+      balances: [...r.balances].sort((a, b) => b.balance_paise - a.balance_paise),
+      transfers: [...r.transfers]
+        .sort((a, b) => a.position - b.position)
+        .map(({ position: _p, ...t }) => {
+          const payer = byId.get(t.from_member_id)
+          const receiver = byId.get(t.to_member_id)
+          const shown = r.status === 'open' && payer?.user_id === me.id && payer.status === 'active' && receiver?.user_id ? (upiIds.get(receiver.user_id) ?? null) : null
+          return { ...t, to_upi_id: shown }
+        }),
+    }
+  }
+  /** Saves a round as save_settlement_round does (the server's checks, then the round). */
+  function saveRound(args: Record<string, unknown>): Result {
+    const key = `${String(args.p_user_id)}:${String(args.p_request_id)}`
+    const repeat = roundRequests.get(key)
+    if (repeat) return { data: repeat, error: null }
+    const g = find(args.p_group_id)
+    const mineRow = g ? myRow(g.id) : undefined
+    if (!g || !mineRow || args.p_user_id !== me.id) return notAllowed
+    if (g.my_role !== 'admin') return { data: null, error: { code: '42501', message: "Only admins can finalize the group's expenses." } }
+    if (g.status === 'archived') return fail('PKY03')
+    const balances = balancesOf(g.id)
+    const head = headOf(g.id)
+    if (head === null || balances.length === 0) return fail('PKY21')
+    if (head !== args.p_as_of_entry_id || JSON.stringify(balances) !== JSON.stringify(args.p_balances)) return fail('PKY20')
+    if (settlements.some((x) => x.group_id === g.id && x.status === 'pending')) return fail('PKY22')
+    const mine = rounds.filter((r) => r.group_id === g.id)
+    const latest = mine.reduce<FakeRound | null>((top, r) => (top === null || r.number > top.number ? r : top), null)
+    if (mine.some((r) => r.status === 'open')) return { data: null, error: { code: 'PKY19', message: `Round ${mine.find((r) => r.status === 'open')!.number} is still open.` } }
+    if (latest && latest.as_of_entry_id === head && (latest.status !== 'carried_forward' || args.p_carry_forward === true)) {
+      return { data: null, error: { code: 'PKY19', message: `These balances were already finalized in round ${latest.number}.` } }
+    }
+    const transfers = args.p_transfers as { from_member_id: string; to_member_id: string; amount_paise: number }[]
+    const carry = args.p_carry_forward === true
+    const round: FakeRound = {
+      id: fakeExpenseId(),
+      group_id: g.id,
+      number: (latest?.number ?? 0) + 1,
+      as_of_entry_id: head,
+      status: carry ? 'carried_forward' : 'open',
+      finalized_by: me.id,
+      finalized_by_name: me.name,
+      finalized_at: now(),
+      closed_at: carry ? now() : null,
+      closed_by: carry ? me.id : null,
+      closed_by_name: carry ? me.name : null,
+      balances,
+      transfers: transfers.map((t, i) => ({ id: fakeExpenseId(), position: i + 1, ...t, carried_forward_paise: carry ? t.amount_paise : null })),
+    }
+    rounds.push(round)
+    roundRequests.set(key, round.id)
+    const total = transfers.reduce((sum, t) => sum + t.amount_paise, 0)
+    log(g.id, carry ? 'settlement_round_carried_forward' : 'settlement_round_finalized', { round_id: round.id, number: round.number, amount_paise: total, payment_count: transfers.length })
+    return { data: round.id, error: null }
+  }
   const refundJson = ({ group_id: _g, ...r }: FakeRefund) => structuredClone(r)
 
   function ledgerOf(g: FakeGroupRow) {
@@ -594,6 +720,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     if (status === 'confirmed') {
       const payer = listOf(g.id).find((m) => m.member_id === x.from_member_id)!
       log(g.id, 'settlement_completed', { settlement_id: x.id, amount_paise: x.amount_paise, ...(payer.user_id ? { user_id: payer.user_id } : { name: payer.full_name }) }, payer.full_name)
+      if (x.round_transfer_id) closeIfSettled(roundOfTransfer(x.round_transfer_id))
     }
     return { data: null, error: null }
   }
@@ -685,18 +812,127 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         resolved_at: confirmed ? now() : null,
         resolved_by: confirmed ? me.id : null,
         resolved_by_name: confirmed ? me.name : null,
+        method: (args.p_method as FakeSettlement['method']) ?? 'manual',
+        round_transfer_id: null,
+      }
+      // Between two people who pay each other by the open round's plan, it goes towards that payment.
+      const open = rounds.find((r) => r.group_id === g.id && r.status === 'open')
+      const towards = open?.transfers.find((t) => t.from_member_id === from && t.to_member_id === to)
+      if (towards) {
+        const paid = transferPaid(towards.id)
+        if (amount <= towards.amount_paise - paid.confirmed - paid.pending) x.round_transfer_id = towards.id
       }
       settlements.push(x)
       settlementRequests.set(args.p_request_id as string, x.id)
       syncSettlement(x)
+      if (x.round_transfer_id) closeIfSettled(roundOfTransfer(x.round_transfer_id))
       const other = listOf(g.id).find((m) => m.member_id === (confirmed ? from : to))!
       log(
         g.id,
         'payment_recorded',
-        { settlement_id: x.id, amount_paise: amount, direction: confirmed ? 'received' : 'paid', status: x.status, member_id: other.member_id, ...(other.user_id ? { user_id: other.user_id } : { name: other.full_name }) },
+        { settlement_id: x.id, amount_paise: amount, direction: confirmed ? 'received' : 'paid', status: x.status, method: x.method, member_id: other.member_id, ...(other.user_id ? { user_id: other.user_id } : { name: other.full_name }) },
         other.full_name,
       )
       return { data: x.id, error: null }
+    },
+    get_settlement_rounds: (args) => {
+      const g = find(args.p_group_id)
+      if (!g || !myRow(g.id)) return { data: [], error: null }
+      return { data: rounds.filter((r) => r.group_id === g.id).sort((a, b) => b.number - a.number).map(roundJson), error: null }
+    },
+    // Callable only by the finalize-settlement-round function (see invoke below), like the real one.
+    save_settlement_round: (args) => saveRound(args),
+    carry_forward_settlement_round: (args) => {
+      const round = rounds.find((r) => r.id === args.p_round_id)
+      const g = round ? find(round.group_id) : undefined
+      if (!round || !g || !myRow(g.id) || g.my_role !== 'admin') return notAllowed
+      if (g.status === 'archived') return fail('PKY03')
+      if (round.status !== 'open') return fail('PKY24')
+      for (const t of round.transfers) t.carried_forward_paise = Math.max(0, t.amount_paise - transferPaid(t.id).confirmed)
+      Object.assign(round, { status: 'carried_forward', closed_at: now(), closed_by: me.id, closed_by_name: me.name })
+      const carried = round.transfers.reduce((sum, t) => sum + (t.carried_forward_paise ?? 0), 0)
+      log(g.id, 'settlement_round_carried_forward', { round_id: round.id, number: round.number, ...(carried > 0 ? { amount_paise: carried } : {}) })
+      return { data: null, error: null }
+    },
+    record_round_payment: (args) => {
+      const repeat = settlementRequests.get(args.p_request_id as string)
+      if (repeat) return { data: repeat, error: null }
+      const round = roundOfTransfer(args.p_transfer_id as string)
+      const t = round?.transfers.find((x) => x.id === args.p_transfer_id)
+      const g = round ? find(round.group_id) : undefined
+      const mineRow = g ? myRow(g.id) : undefined
+      if (!round || !t || !g || !mineRow) return notAllowed
+      if (mineRow.member_id !== t.from_member_id && mineRow.member_id !== t.to_member_id) return notAllowed
+      if (g.status === 'archived') return fail('PKY03')
+      if (round.status !== 'open') return fail('PKY24')
+      const amount = args.p_amount_paise as number
+      const method = args.p_method as FakeSettlement['method']
+      if (!Number.isSafeInteger(amount) || amount < 1 || !['upi', 'cash', 'bank_transfer', 'manual'].includes(method as string)) return fail('22023')
+      const paid = transferPaid(t.id)
+      if (amount > t.amount_paise - paid.confirmed - paid.pending) return fail('PKY23')
+      const confirmed = mineRow.member_id === t.to_member_id
+      const x: FakeSettlement = {
+        id: fakeExpenseId(),
+        group_id: g.id,
+        from_member_id: t.from_member_id,
+        to_member_id: t.to_member_id,
+        amount_paise: amount,
+        settled_on: args.p_paid_on as string,
+        note: (args.p_note as string | undefined) ?? null,
+        status: confirmed ? 'confirmed' : 'pending',
+        recorded_by: me.id,
+        recorded_by_name: me.name,
+        created_at: now(),
+        resolved_at: confirmed ? now() : null,
+        resolved_by: confirmed ? me.id : null,
+        resolved_by_name: confirmed ? me.name : null,
+        method,
+        round_transfer_id: t.id,
+      }
+      settlements.push(x)
+      settlementRequests.set(args.p_request_id as string, x.id)
+      syncSettlement(x)
+      const other = listOf(g.id).find((m) => m.member_id === (confirmed ? t.from_member_id : t.to_member_id))!
+      log(
+        g.id,
+        'payment_recorded',
+        { settlement_id: x.id, amount_paise: amount, direction: confirmed ? 'received' : 'paid', status: x.status, method, member_id: other.member_id, ...(other.user_id ? { user_id: other.user_id } : { name: other.full_name }) },
+        other.full_name,
+      )
+      closeIfSettled(round)
+      return { data: x.id, error: null }
+    },
+    list_my_round_transfers: () => {
+      const rows = []
+      for (const round of rounds.filter((r) => r.status === 'open')) {
+        const mineRow = myRow(round.group_id)
+        if (!mineRow) continue
+        const json = roundJson(round)
+        for (const t of json.transfers) {
+          if (t.from_member_id !== mineRow.member_id && t.to_member_id !== mineRow.member_id) continue
+          const other = listOf(round.group_id).find((m) => m.member_id === (t.from_member_id === mineRow.member_id ? t.to_member_id : t.from_member_id))!
+          const paid = transferPaid(t.id)
+          rows.push({
+            group_id: round.group_id,
+            round_id: round.id,
+            round_number: round.number,
+            transfer_id: t.id,
+            from_member_id: t.from_member_id,
+            to_member_id: t.to_member_id,
+            amount_paise: t.amount_paise,
+            paid_paise: paid.confirmed,
+            pending_paise: paid.pending,
+            to_upi_id: t.to_upi_id,
+            other_member_id: other.member_id,
+            other_user_id: other.user_id,
+            other_name: memberNameOf(other),
+            other_avatar_emoji: other.avatar_emoji,
+            other_avatar_url: other.avatar_url,
+            other_status: other.status,
+          })
+        }
+      }
+      return { data: rows, error: null }
     },
     confirm_settlement: (args) => resolveSettlement(args.p_settlement_id, 'confirmed'),
     decline_settlement: (args) => resolveSettlement(args.p_settlement_id, 'declined'),
@@ -1059,6 +1295,32 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       })
       return refund.status === 200 ? { data: refund.body, error: null } : httpError(refund.status, (refund.body as { error: unknown }).error)
     }
+    if (name === 'finalize-settlement-round') {
+      const round = await handleFinalizeRound(body, {
+        authenticate: async () => me.id,
+        loadSnapshot: async (groupId, userId, requestId): Promise<SettlementSnapshot | null> => {
+          const g = find(groupId)
+          if (!g) return null
+          const open = rounds.find((r) => r.group_id === g.id && r.status === 'open')
+          return {
+            groupStatus: g.status === 'archived' ? 'archived' : 'active',
+            members: listOf(g.id)
+              .filter((m) => m.status === 'active' || m.status === 'pending')
+              .map((m) => ({ id: m.member_id, userId: m.user_id, status: m.status as 'active' | 'pending', role: m.user_id === me.id ? g.my_role : m.role })),
+            asOfEntryId: headOf(g.id),
+            balances: balancesOf(g.id).map((b) => ({ memberId: b.member_id, balancePaise: b.balance_paise })),
+            pendingPayments: settlements.filter((x) => x.group_id === g.id && x.status === 'pending').length,
+            openRound: open?.number ?? null,
+            savedRoundId: roundRequests.get(`${userId}:${requestId}`) ?? null,
+          }
+        },
+        save: async (args) => {
+          const saved = saveRound({ ...args })
+          return saved.error ? { ok: false, code: saved.error.code ?? null, message: saved.error.message } : { ok: true, id: saved.data as string }
+        },
+      })
+      return round.status === 200 ? { data: round.body, error: null } : httpError(round.status, (round.body as { error: unknown }).error)
+    }
     if (name !== 'create-group-expense') return httpError(404, { code: 'not_found', message: `unknown function ${name}` })
     const result = await handleCreateExpense(body, {
       authenticate: async () => me.id,
@@ -1228,7 +1490,18 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     /** A payment someone recorded earlier (confirmed unless `status` says otherwise), posted once confirmed. */
     seedSettlement(
       groupId: string,
-      seed: { from: string; to: string; amountPaise: number; status?: FakeSettlement['status']; date?: string; note?: string | null; recordedBy?: string; recordedByName?: string },
+      seed: {
+        from: string
+        to: string
+        amountPaise: number
+        status?: FakeSettlement['status']
+        date?: string
+        note?: string | null
+        recordedBy?: string
+        recordedByName?: string
+        method?: FakeSettlement['method']
+        roundTransferId?: string
+      },
     ) {
       const status = seed.status ?? 'confirmed'
       const x: FakeSettlement = {
@@ -1246,6 +1519,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         resolved_at: status === 'pending' ? null : now(),
         resolved_by: status === 'pending' ? null : (listOf(groupId).find((m) => m.member_id === seed.to)?.user_id ?? null),
         resolved_by_name: status === 'pending' ? null : (listOf(groupId).find((m) => m.member_id === seed.to)?.full_name ?? null),
+        method: seed.method ?? 'manual',
+        round_transfer_id: seed.roundTransferId ?? null,
       }
       settlements.push(x)
       syncSettlement(x)
@@ -1287,6 +1562,50 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       personalExpenses.push(e)
       syncPersonal(e)
       return e
+    },
+    /** Someone's UPI ID, as their profile has it. */
+    seedUpiId(userId: string, upiId: string | null) {
+      if (upiId) upiIds.set(userId, upiId)
+      else upiIds.delete(userId)
+    },
+    /**
+     * A round finalized earlier from the group's books as they stand: the snapshot and the plan the
+     * server would save (`status` 'carried_forward' keeps it all outstanding).
+     */
+    seedRound(groupId: string, { status = 'open' as FakeRound['status'], finalizedBy = me.id, finalizedByName = me.name } = {}) {
+      const balances = balancesOf(groupId)
+      const head = headOf(groupId)
+      if (head === null || balances.length === 0) throw new Error('Nothing to finalize')
+      const plan = simplifyDebts(balances.map((b) => ({ id: b.member_id, balancePaise: b.balance_paise })))
+      const number = rounds.filter((r) => r.group_id === groupId).reduce((n, r) => Math.max(n, r.number), 0) + 1
+      const closed = status !== 'open'
+      const round: FakeRound = {
+        id: fakeExpenseId(),
+        group_id: groupId,
+        number,
+        as_of_entry_id: head,
+        status,
+        finalized_by: finalizedBy,
+        finalized_by_name: finalizedByName,
+        finalized_at: now(),
+        closed_at: closed ? now() : null,
+        closed_by: closed ? finalizedBy : null,
+        closed_by_name: closed ? finalizedByName : null,
+        balances,
+        transfers: plan.map((t, i) => ({
+          id: fakeExpenseId(),
+          position: i + 1,
+          from_member_id: t.fromId,
+          to_member_id: t.toId,
+          amount_paise: t.amountPaise,
+          carried_forward_paise: status === 'carried_forward' ? t.amountPaise : null,
+        })),
+      }
+      rounds.push(round)
+      return round
+    },
+    get rounds() {
+      return rounds
     },
     get settlements() {
       return settlements

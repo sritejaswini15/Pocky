@@ -54,6 +54,7 @@ export function makeProfile(overrides: Partial<Profile> = {}): Profile {
     avatar_emoji: null,
     auth_provider: 'phone',
     onboarding_completed: false,
+    upi_id: null,
     created_at: '2026-12-01T10:00:00Z',
     updated_at: '2026-12-01T10:00:00Z',
     ...overrides,

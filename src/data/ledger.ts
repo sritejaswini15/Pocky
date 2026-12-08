@@ -2,6 +2,7 @@ import { GroupActionError, listMyGroups, type Group } from '../lib/groups'
 import { DebtSimplificationError } from '../lib/debtSimplification'
 import { fetchGroupBalances, fetchGroupLedger, groupPlans, type GroupLedger, type GroupPlan } from '../lib/ledger'
 import { EXPENSE_CATEGORIES } from '../lib/expenses'
+import { fetchMyRoundTransfers, fetchSettlementRounds, type MyRoundTransfer, type SettlementRound } from '../lib/settlementRounds'
 import { chronologically, DIRECTIONS, fetchPersonalLedger, personalTransactions, totals, TRANSACTION_TYPES, type PersonalBooks, type Transaction } from '../lib/personalLedger'
 import type { ActivityItem } from './dashboard'
 import { remote, SourceError, type Source } from './source'
@@ -29,6 +30,32 @@ export function groupLedgerSource(groupId: string): Source<GroupLedger | null> {
     }),
   )
 }
+
+/** A group's settlement rounds, the latest first (none if it isn't one of the user's groups). */
+export function settlementRoundsSource(groupId: string): Source<SettlementRound[]> {
+  return remote(`rounds:${groupId}`, ({ client, signal }) =>
+    withFriendlyErrors(async () => {
+      try {
+        return await fetchSettlementRounds(client, groupId, signal)
+      } catch (err) {
+        if (err instanceof GroupActionError) throw err
+        throw new SourceError("We couldn't read this group's settlement rounds. Please try again.")
+      }
+    }),
+  )
+}
+
+/** Your payments in open settlement rounds, across your groups: what you pay, and what you're paid. */
+export const myRoundTransfersSource: Source<MyRoundTransfer[]> = remote('rounds:mine', ({ client, signal }) =>
+  withFriendlyErrors(async () => {
+    try {
+      return await fetchMyRoundTransfers(client, signal)
+    } catch (err) {
+      if (err instanceof GroupActionError) throw err
+      throw new SourceError("We couldn't read your settlement rounds. Please try again.")
+    }
+  }),
+)
 
 /**
  * Your balance across every group you're in, archived ones included (what you owe is still owed

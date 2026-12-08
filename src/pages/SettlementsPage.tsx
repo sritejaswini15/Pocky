@@ -7,11 +7,12 @@ import { groupView } from '../components/ledger/PersonalLedgerParts'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import { Button } from '../components/ui'
-import { groupPlansSource, personalLedgerSource } from '../data/ledger'
+import { groupPlansSource, myRoundTransfersSource, personalLedgerSource } from '../data/ledger'
 import { useSource } from '../data/source'
 import type { GroupPlan } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
 import { mySettlementPlan, personalNamer, type PersonalBooks, type PersonalGroup } from '../lib/personalLedger'
+import type { MyRoundTransfer } from '../lib/settlementRounds'
 import { usePageTitle } from '../lib/usePageTitle'
 
 /**
@@ -23,9 +24,11 @@ export function SettlementsPage() {
   usePageTitle('Settlements')
   const books = useSource(personalLedgerSource)
   const plans = useSource(groupPlansSource)
+  const rounds = useSource(myRoundTransfersSource)
   const refresh = () => {
     books.refresh()
     plans.refresh()
+    rounds.refresh()
   }
   return (
     <>
@@ -37,12 +40,14 @@ export function SettlementsPage() {
       {(books.status === 'loading' || (books.status === 'ready' && plans.status === 'loading')) && <Skeleton className="h-72 rounded-2xl" />}
       {books.status === 'error' && <SectionError message={books.message} onRetry={books.retry} />}
       {books.status === 'ready' && plans.status === 'error' && <SectionError message={plans.message} onRetry={plans.retry} />}
-      {books.status === 'ready' && books.data && plans.status === 'ready' && <Settlements books={books.data} plans={plans.data} refresh={refresh} />}
+      {books.status === 'ready' && books.data && plans.status === 'ready' && (
+        <Settlements books={books.data} plans={plans.data} rounds={rounds.status === 'ready' ? rounds.data : null} refresh={refresh} />
+      )}
     </>
   )
 }
 
-function Settlements({ books, plans, refresh }: { books: PersonalBooks; plans: GroupPlan[]; refresh: () => void }) {
+function Settlements({ books, plans, rounds, refresh }: { books: PersonalBooks; plans: GroupPlan[]; rounds: MyRoundTransfer[] | null; refresh: () => void }) {
   const { user } = useAuth()
   const me = user?.id ?? null
   // Everyone in your books, and everyone with a balance in your groups (whom the plan may ask you to pay).
@@ -88,6 +93,37 @@ function Settlements({ books, plans, refresh }: { books: PersonalBooks; plans: G
       <SectionCard id="settlements-waiting" title="Waiting for you" subtitle="Payments people say they made you: confirm the ones you got">
         {waitingForYou.length === 0 ? <EmptyState emoji="📭" title="Nothing to confirm" compact /> : <ul className="m-0 grid list-none gap-3 p-0">{waitingForYou.map(row)}</ul>}
       </SectionCard>
+
+      {rounds && rounds.length > 0 && (
+        <SectionCard id="settlements-rounds" title="Settle-up rounds" subtitle="Your payments in groups that have finalized their expenses: pay by the plan">
+          <ul className="m-0 grid list-none gap-2 p-0">
+            {rounds.map((t) => {
+              const group = groups.get(t.groupId)
+              const youPay = group ? t.fromId === group.memberId : false
+              const other = t.other.name ?? (youPay ? 'them' : 'Someone')
+              const left = Math.max(0, t.amountPaise - t.paidPaise - t.pendingPaise)
+              return (
+                <li key={t.transferId} className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-bg px-3 py-2.5" data-round-transfer={t.transferId}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-extrabold">{youPay ? `You pay ${other}` : `${other} pays you`}</span>
+                    <span className="block text-[13px] text-mute">
+                      {group?.name ?? 'A group'} · round {t.roundNumber} · {formatPaise(t.paidPaise)} of {formatPaise(t.amountPaise)} paid
+                      {t.pendingPaise > 0 ? ` · ${formatPaise(t.pendingPaise)} waiting to be confirmed` : ''}
+                    </span>
+                  </span>
+                  <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(left)}</b>
+                  <Link
+                    to={`/app/groups/${t.groupId}/settle`}
+                    className="inline-flex min-h-9 items-center rounded-xl border border-line bg-chip px-3 text-sm font-extrabold shadow-soft"
+                  >
+                    {youPay && left > 0 ? 'Pay' : 'Open'}
+                  </Link>
+                </li>
+              )
+            })}
+          </ul>
+        </SectionCard>
+      )}
 
       <SectionCard
         id="settlements-debts"

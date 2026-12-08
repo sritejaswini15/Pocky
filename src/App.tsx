@@ -13,6 +13,7 @@ import { GroupLayout } from './pages/GroupLayout'
 import { GroupLedgerPage } from './pages/GroupLedgerPage'
 import { LedgersPage } from './pages/LedgersPage'
 import { MemberLedgerPage } from './pages/MemberLedgerPage'
+import { SettleUpPage } from './pages/SettleUpPage'
 import { GroupPage } from './pages/GroupPage'
 import { GroupsPage } from './pages/GroupsPage'
 import { JoinPage } from './pages/JoinPage'
@@ -69,6 +70,7 @@ export function AppRoutes() {
           <Route path="info" element={<GroupInfoPage />} />
           <Route path="ledger" element={<GroupLedgerPage />} />
           <Route path="ledger/:memberId" element={<MemberLedgerPage />} />
+          <Route path="settle" element={<SettleUpPage />} />
         </Route>
         <Route path="expenses" element={<ExpensesPage />} />
         {/* Add an expense to a group (?group=<id> preselects it). */}
