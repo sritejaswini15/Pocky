@@ -1,5 +1,8 @@
 import { GroupActionError, listMyGroups, type Group } from '../lib/groups'
 import { fetchGroupLedger, type GroupLedger } from '../lib/ledger'
+import { EXPENSE_CATEGORIES } from '../lib/expenses'
+import { chronologically, DIRECTIONS, fetchPersonalLedger, personalTransactions, totals, TRANSACTION_TYPES, type PersonalBooks, type Transaction } from '../lib/personalLedger'
+import type { ActivityItem } from './dashboard'
 import { remote, SourceError, type Source } from './source'
 
 async function withFriendlyErrors<T>(load: () => Promise<T>): Promise<T> {
@@ -46,5 +49,64 @@ export const ledgerGroupsSource: Source<Group[]> = remote('ledger:groups', ({ cl
   withFriendlyErrors(async () => {
     const groups = await listMyGroups(client, signal)
     return [...groups.filter((g) => g.status === 'active'), ...groups.filter((g) => g.status !== 'active')]
+  }),
+)
+
+/** Your personal ledger: your postings in every group you're in or were in, and your own books. */
+export const personalLedgerSource: Source<PersonalBooks | null> = remote('ledger:personal', ({ client, signal }) =>
+  withFriendlyErrors(async () => {
+    try {
+      return await fetchPersonalLedger(client, signal)
+    } catch (err) {
+      if (err instanceof GroupActionError) throw err
+      throw new SourceError("We couldn't read your ledger. Please try again.")
+    }
+  }),
+)
+
+/** What you've spent: your personal expenses and your shares of group expenses, less refunds on them. */
+export const personalSpendingSource: Source<number> = remote('ledger:spent', ({ client, userId, signal }) =>
+  withFriendlyErrors(async () => {
+    const books = await fetchPersonalLedger(client, signal)
+    return books ? totals(personalTransactions(books, userId).confirmed).spentPaise : 0
+  }),
+)
+
+function activityItem(t: Transaction, books: PersonalBooks): ActivityItem {
+  const mine = new Set(books.groups.map((g) => g.memberId))
+  // Only a payment waiting for you to confirm it needs your action.
+  const forYou = t.status === 'pending' && !!t.settlementId && books.settlements.some((s) => s.id === t.settlementId && mine.has(s.toId))
+  return {
+    id: t.key,
+    kind: forYou ? 'pending' : t.source === 'settlement' ? 'settlement' : t.scope === 'personal' ? 'personal-expense' : 'group-expense',
+    title: t.title,
+    detail: [t.group?.name ?? 'Personal', t.type === 'adjustment' ? 'Correction' : DIRECTIONS[t.direction], t.status === 'pending' ? 'not counted yet' : null]
+      .filter(Boolean)
+      .join(' · '),
+    amountPaise: t.amountPaise,
+    at: t.postedAt,
+    emoji:
+      t.type === 'adjustment'
+        ? TRANSACTION_TYPES.adjustment.emoji
+        : t.source === 'settlement'
+          ? TRANSACTION_TYPES.settlement_paid.emoji
+          : t.source === 'refund'
+            ? TRANSACTION_TYPES.refund.emoji
+            : t.category
+              ? EXPENSE_CATEGORIES[t.category].emoji
+              : TRANSACTION_TYPES[t.type].emoji,
+  }
+}
+
+/** The latest things in your ledger, pending ones included, most recently recorded first. */
+export const recentActivitySource: Source<ActivityItem[]> = remote('ledger:recent', ({ client, userId, signal }) =>
+  withFriendlyErrors(async () => {
+    const books = await fetchPersonalLedger(client, signal)
+    if (!books) return []
+    const { confirmed, pending } = personalTransactions(books, userId)
+    return [...pending, ...confirmed]
+      .sort((a, b) => b.postedAt.localeCompare(a.postedAt) || chronologically(b, a))
+      .slice(0, 20)
+      .map((t) => activityItem(t, books))
   }),
 )

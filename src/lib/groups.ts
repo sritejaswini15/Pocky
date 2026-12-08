@@ -147,7 +147,7 @@ const activitySchema = z
   )
 
 /** Feed kinds about money, shown as cards. Written by the expense, approval and settlement phases. */
-export const MONEY_ACTIVITY_KINDS = ['expense_created', 'expense_approved', 'expense_disputed', 'payment_recorded', 'settlement_completed'] as const
+export const MONEY_ACTIVITY_KINDS = ['expense_created', 'expense_approved', 'expense_disputed', 'payment_recorded', 'settlement_completed', 'expense_refunded'] as const
 export type MoneyActivityKind = (typeof MONEY_ACTIVITY_KINDS)[number]
 
 export function isMoneyActivity(activity: Pick<GroupActivity, 'kind'>): activity is GroupActivity & { kind: MoneyActivityKind } {
@@ -768,10 +768,20 @@ export function activityText(activity: GroupActivity, myUserId: string | null): 
       return `${who} approved an expense${money ? ` of${money}` : ''}${forTitle}`
     case 'expense_disputed':
       return `${who} disputed an expense${money ? ` of${money}` : ''}${forTitle}`
-    case 'payment_recorded':
-      return activity.subjectId || activity.subjectName ? `${who} paid ${whom}${money}` : `${who} recorded a payment${money ? ` of${money}` : ''}`
+    case 'payment_recorded': {
+      if (!(activity.subjectId || activity.subjectName)) return `${who} recorded a payment${money ? ` of${money}` : ''}`
+      const waiting = activity.details.status === 'pending' ? ', waiting to be confirmed' : ''
+      // Recorded by whoever was paid: the other person (the subject) paid them.
+      if (activity.details.direction === 'received') return `${isMe ? 'You' : whom} paid ${who === 'You' ? 'you' : who}${money}${waiting}`
+      return `${who} paid ${whom}${money}${waiting}`
+    }
     case 'settlement_completed':
+      if (typeof activity.details.settlement_id === 'string' && (activity.subjectId || activity.subjectName)) {
+        return `${who} confirmed ${isMe ? 'your' : `${whom}'s`} payment${money ? ` of${money}` : ''}`
+      }
       return activity.subjectId || activity.subjectName ? `${who} settled up with ${whom}${money ? ` (${money.trim()})` : ''}` : `${who} settled up${money ? ` (${money.trim()})` : ''}`
+    case 'expense_refunded':
+      return `${who} recorded${money || ' a refund'} back${title ? ` on “${title}”` : ''}${activity.subjectId || activity.subjectName ? `, received by ${whom}` : ''}`
     case 'invite_link_created':
       return activity.details.reset === true ? `${who} reset the invite link` : `${who} created an invite link`
     case 'invite_link_disabled':

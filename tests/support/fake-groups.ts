@@ -5,6 +5,7 @@
  * tests/integration. It must never be imported by app code.
  */
 import { handleCreateExpense, type SaveExpenseArgs } from '../../supabase/functions/_shared/create-expense.ts'
+import { handleRecordRefund, type SaveRefundArgs } from '../../supabase/functions/_shared/record-refund.ts'
 
 type DbError = { code: string; message: string }
 type Result = { data: unknown; error: DbError | null }
@@ -75,17 +76,78 @@ export type FakeExpense = {
   args: SaveExpenseArgs
 }
 
+type PostingKind = 'paid' | 'share' | 'payment_sent' | 'payment_received' | 'refund_received' | 'refund_share'
+
 /** A journal entry, as get_group_ledger returns it (plus its group). */
 export type FakeEntry = {
   id: number
   group_id: string
-  kind: 'expense' | 'reversal'
-  expense_id: string
+  kind: 'expense' | 'settlement' | 'refund' | 'reversal'
+  expense_id: string | null
+  settlement_id: string | null
+  refund_id: string | null
   reverses_entry_id: number | null
   description: string
   entry_date: string
   posted_at: string
-  postings: { member_id: string; kind: 'paid' | 'share'; amount_paise: number }[]
+  postings: { member_id: string; kind: PostingKind; amount_paise: number }[]
+}
+
+/** A payment to settle up, as get_group_ledger returns it (plus its group). */
+export type FakeSettlement = {
+  id: string
+  group_id: string
+  from_member_id: string
+  to_member_id: string
+  amount_paise: number
+  settled_on: string
+  note: string | null
+  status: 'pending' | 'confirmed' | 'declined' | 'cancelled'
+  recorded_by: string | null
+  recorded_by_name: string | null
+  created_at: string
+  resolved_at: string | null
+  resolved_by: string | null
+  resolved_by_name: string | null
+}
+
+/** A refund, as get_group_ledger returns it (plus its group). */
+export type FakeRefund = {
+  id: string
+  group_id: string
+  expense_id: string
+  received_by: string
+  amount_paise: number
+  refund_date: string
+  note: string | null
+  recorded_by: string | null
+  recorded_by_name: string | null
+  created_at: string
+  shares: { member_id: string; amount_paise: number }[]
+}
+
+export type FakePersonalExpense = {
+  id: string
+  title: string
+  description: string | null
+  category: string
+  amount_paise: number
+  expense_date: string
+  status: 'recorded' | 'deleted'
+  created_at: string
+  updated_at: string
+  deleted_at: string | null
+}
+
+export type FakePersonalEntry = {
+  id: number
+  kind: 'expense' | 'reversal'
+  personal_expense_id: string
+  reverses_entry_id: number | null
+  description: string
+  entry_date: string
+  posted_at: string
+  postings: { account: 'spending' | 'wallet'; amount_paise: number }[]
 }
 
 /** An expense to seed: who paid, and each share (member id → paise). */
@@ -184,7 +246,15 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const messageRequests = new Map<string, number>()
   const expenses: FakeExpense[] = []
   const entries: FakeEntry[] = []
+  const settlements: FakeSettlement[] = []
+  const refunds: FakeRefund[] = []
+  const personalExpenses: FakePersonalExpense[] = []
+  const personalEntries: FakePersonalEntry[] = []
+  const settlementRequests = new Map<string, string>()
+  const refundRequests = new Map<string, string>()
+  const personalRequests = new Map<string, string>()
   let entrySeq = 0
+  let personalSeq = 0
   const expenseRequests = new Map<string, string>()
   const holds = new Map<string, Promise<void>>()
   const calls: { fn: string; args: Record<string, unknown> }[] = []
@@ -230,15 +300,27 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     return (activity.get(groupId) ?? []).filter((a) => typeof before !== 'number' || a.id < before).slice(0, size)
   }
 
-  /* The group's books, as the database keeps them: an approved expense posts one balanced entry;
-     changing it posts a reversal and, if still approved, a new entry. */
+  /* The group's books, as the database keeps them: an approved expense, a confirmed payment and a
+     refund of an approved expense each post one balanced entry; a change posts a reversal and, if
+     it still counts, a new entry. */
   const postingsOf = (groupId: string) => entries.filter((j) => j.group_id === groupId).flatMap((j) => j.postings)
-  const inForce = (expenseId: string) => {
+  const inForceOf = (kind: 'expense' | 'settlement' | 'refund', id: string) => {
     const reversed = new Set(entries.map((j) => j.reverses_entry_id))
-    return entries.find((j) => j.expense_id === expenseId && j.kind === 'expense' && !reversed.has(j.id)) ?? null
+    return (
+      entries.find(
+        (j) => j.kind === kind && (kind === 'expense' ? j.expense_id : kind === 'settlement' ? j.settlement_id : j.refund_id) === id && !reversed.has(j.id),
+      ) ?? null
+    )
   }
-  function syncLedger(e: FakeExpense) {
-    const current = inForce(e.id)
+  const canonical = (ps: FakeEntry['postings']) => JSON.stringify([...ps].sort((a, b) => (a.member_id + a.kind).localeCompare(b.member_id + b.kind)))
+  function sync(
+    kind: 'expense' | 'settlement' | 'refund',
+    id: string,
+    wanted: { group_id: string; expense_id: string | null; description: string; date: string; postings: FakeEntry['postings'] } | null,
+  ) {
+    const current = inForceOf(kind, id)
+    if (current && wanted && canonical(current.postings) === canonical(wanted.postings) && current.entry_date === wanted.date) return
+    if (!current && !wanted) return
     if (current) {
       entries.push({
         ...structuredClone(current),
@@ -249,19 +331,107 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         postings: current.postings.map((p) => ({ ...p, amount_paise: -p.amount_paise })),
       })
     }
-    if (e.status === 'approved') {
+    if (wanted) {
       entries.push({
         id: ++entrySeq,
-        group_id: e.group_id,
-        kind: 'expense',
-        expense_id: e.id,
+        group_id: wanted.group_id,
+        kind,
+        expense_id: wanted.expense_id,
+        settlement_id: kind === 'settlement' ? id : null,
+        refund_id: kind === 'refund' ? id : null,
         reverses_entry_id: null,
-        description: e.args.p_title,
-        entry_date: e.args.p_expense_date,
+        description: wanted.description,
+        entry_date: wanted.date,
+        posted_at: now(),
+        postings: wanted.postings,
+      })
+    }
+  }
+  function syncRefund(r: FakeRefund) {
+    const e = expenses.find((x) => x.id === r.expense_id)
+    sync(
+      'refund',
+      r.id,
+      e && e.status === 'approved'
+        ? {
+            group_id: r.group_id,
+            expense_id: r.expense_id,
+            description: `Refund: ${e.args.p_title}`,
+            date: r.refund_date,
+            postings: [
+              { member_id: r.received_by, kind: 'refund_received', amount_paise: -r.amount_paise },
+              ...r.shares.map((x) => ({ member_id: x.member_id, kind: 'refund_share' as const, amount_paise: x.amount_paise })),
+            ],
+          }
+        : null,
+    )
+  }
+  function syncLedger(e: FakeExpense) {
+    sync(
+      'expense',
+      e.id,
+      e.status === 'approved'
+        ? {
+            group_id: e.group_id,
+            expense_id: e.id,
+            description: e.args.p_title,
+            date: e.args.p_expense_date,
+            postings: [
+              { member_id: e.paid_by, kind: 'paid', amount_paise: e.total_paise },
+              ...e.args.p_participants.map((p) => ({ member_id: p.member_id, kind: 'share' as const, amount_paise: -p.share_paise })),
+            ],
+          }
+        : null,
+    )
+    for (const r of refunds.filter((x) => x.expense_id === e.id)) syncRefund(r)
+  }
+  function syncSettlement(x: FakeSettlement) {
+    sync(
+      'settlement',
+      x.id,
+      x.status === 'confirmed'
+        ? {
+            group_id: x.group_id,
+            expense_id: null,
+            description: 'Payment',
+            date: x.settled_on,
+            postings: [
+              { member_id: x.from_member_id, kind: 'payment_sent', amount_paise: x.amount_paise },
+              { member_id: x.to_member_id, kind: 'payment_received', amount_paise: -x.amount_paise },
+            ],
+          }
+        : null,
+    )
+  }
+  /** Your own books: a recorded expense posts spending +, wallet −; changes and deletions are reversals. */
+  function syncPersonal(e: FakePersonalExpense) {
+    const reversed = new Set(personalEntries.map((j) => j.reverses_entry_id))
+    const current = personalEntries.find((j) => j.personal_expense_id === e.id && j.kind === 'expense' && !reversed.has(j.id))
+    const want = e.status === 'recorded'
+    if (current && want && current.postings[0]!.amount_paise === e.amount_paise && current.entry_date === e.expense_date) return
+    if (!current && !want) return
+    if (current) {
+      personalEntries.push({
+        ...structuredClone(current),
+        id: ++personalSeq,
+        kind: 'reversal',
+        reverses_entry_id: current.id,
+        posted_at: now(),
+        postings: current.postings.map((p) => ({ ...p, amount_paise: -p.amount_paise })),
+      })
+    }
+    if (want) {
+      personalEntries.push({
+        id: ++personalSeq,
+        kind: 'expense',
+        personal_expense_id: e.id,
+        reverses_entry_id: null,
+        description: e.title,
+        entry_date: e.expense_date,
         posted_at: now(),
         postings: [
-          { member_id: e.paid_by, kind: 'paid', amount_paise: e.total_paise },
-          ...e.args.p_participants.map((p) => ({ member_id: p.member_id, kind: 'share' as const, amount_paise: -p.share_paise })),
+          { account: 'spending', amount_paise: e.amount_paise },
+          { account: 'wallet', amount_paise: -e.amount_paise },
         ],
       })
     }
@@ -272,25 +442,38 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     return g.my_balance_paise + postingsOf(g.id).filter((p) => p.member_id === mine).reduce((sum, p) => sum + p.amount_paise, 0)
   }
 
+  const memberNameOf = (m: FakeMemberRow) => m.full_name ?? (m.phone_last4 ? `•••• ${m.phone_last4}` : null)
+  const memberJson = (m: FakeMemberRow) => ({ member_id: m.member_id, user_id: m.user_id, name: memberNameOf(m), avatar_emoji: m.avatar_emoji, avatar_url: m.avatar_url, status: m.status })
+  const newestExpensesFirst = (a: FakeExpense, b: FakeExpense) => b.args.p_expense_date.localeCompare(a.args.p_expense_date) || b.created_at.localeCompare(a.created_at)
+  const settlementJson = ({ group_id: _g, ...x }: FakeSettlement) => structuredClone(x)
+  const refundJson = ({ group_id: _g, ...r }: FakeRefund) => structuredClone(r)
+
   function ledgerOf(g: FakeGroupRow) {
     const list = listOf(g.id)
     const groupExpenses = expenses.filter((e) => e.group_id === g.id)
     const groupEntries = entries.filter((j) => j.group_id === g.id)
+    const groupSettlements = settlements.filter((x) => x.group_id === g.id)
+    const groupRefunds = refunds.filter((r) => r.group_id === g.id)
     const referenced = new Set([
       ...groupExpenses.flatMap((e) => [e.paid_by, ...e.args.p_participants.map((p) => p.member_id)]),
       ...groupEntries.flatMap((j) => j.postings.map((p) => p.member_id)),
+      ...groupSettlements.flatMap((x) => [x.from_member_id, x.to_member_id]),
     ])
     const order = { active: 0, pending: 1, left: 2, removed: 2 } as const
-    const nameOf = (m: FakeMemberRow) => m.full_name ?? (m.phone_last4 ? `•••• ${m.phone_last4}` : null)
     return {
       members: list
         .filter((m) => m.status === 'active' || m.status === 'pending' || referenced.has(m.member_id))
         .sort((a, b) => order[a.status] - order[b.status])
-        .map((m) => ({ member_id: m.member_id, user_id: m.user_id, name: nameOf(m), avatar_emoji: m.avatar_emoji, avatar_url: m.avatar_url, status: m.status })),
-      expenses: [...groupExpenses]
-        .sort((a, b) => b.args.p_expense_date.localeCompare(a.args.p_expense_date) || b.created_at.localeCompare(a.created_at))
-        .map((e) => {
-          const creator = list.find((m) => m.user_id === e.args.p_user_id)
+        .map(memberJson),
+      expenses: [...groupExpenses].sort(newestExpensesFirst).map(expenseJson),
+      settlements: [...groupSettlements].reverse().map(settlementJson),
+      refunds: [...groupRefunds].reverse().map(refundJson),
+      entries: groupEntries.map(({ group_id: _group, ...j }) => structuredClone(j)),
+    }
+  }
+
+  function expenseJson(e: FakeExpense) {
+          const creator = listOf(e.group_id).find((m) => m.user_id === e.args.p_user_id)
           return {
             id: e.id,
             title: e.args.p_title,
@@ -319,15 +502,45 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
               consumers: i.consumers,
             })),
           }
-        }),
-      entries: groupEntries.map(({ group_id: _group, ...j }) => structuredClone(j)),
+  }
+
+  /** get_personal_ledger for the signed-in user. */
+  function personalLedger() {
+    const mine = groups.flatMap((g) => {
+      const row = listOf(g.id).find((m) => m.user_id === me.id && m.status !== 'pending')
+      return row ? [{ g, row }] : []
+    })
+    const myIds = new Set(mine.map((x) => x.row.member_id))
+    const myEntries = entries.filter((j) => j.postings.some((p) => myIds.has(p.member_id)))
+    const myExpenses = expenses.filter((e) => myIds.has(e.paid_by) || e.args.p_participants.some((p) => myIds.has(p.member_id)))
+    const myRefunds = refunds.filter((r) => myExpenses.some((e) => e.id === r.expense_id) || myIds.has(r.received_by))
+    const mySettlements = settlements.filter((x) => myIds.has(x.from_member_id) || myIds.has(x.to_member_id))
+    return {
+      groups: mine.map(({ g, row }) => ({
+        group_id: g.id,
+        member_id: row.member_id,
+        membership_status: row.status,
+        name: g.name,
+        emoji: g.emoji,
+        theme: g.theme,
+        group_status: g.status,
+      })),
+      members: mine.flatMap(({ g }) => listOf(g.id).map((m) => ({ ...memberJson(m), group_id: g.id }))),
+      entries: myEntries.map((j) => structuredClone(j)),
+      expenses: [...myExpenses].sort(newestExpensesFirst).map((e) => ({ ...expenseJson(e), group_id: e.group_id })),
+      refunds: [...myRefunds].reverse().map((r) => structuredClone(r)),
+      settlements: [...mySettlements].reverse().map((x) => structuredClone(x)),
+      personal_expenses: [...personalExpenses]
+        .sort((a, b) => b.expense_date.localeCompare(a.expense_date) || b.created_at.localeCompare(a.created_at))
+        .map((e) => structuredClone(e)),
+      personal_entries: personalEntries.map((j) => structuredClone(j)),
     }
   }
 
   function listRow(g: FakeGroupRow) {
     const list = listOf(g.id)
     const mine = myRow(g.id)?.member_id
-    const paid = postingsOf(g.id).filter((p) => p.kind === 'paid')
+    const paid = postingsOf(g.id).filter((p) => p.kind === 'paid' || p.kind === 'refund_received')
     return {
       ...g,
       my_balance_paise: myBalance(g),
@@ -367,11 +580,144 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     return { data: row.member_id, error: null }
   }
 
+  /** Confirm or decline (whoever was paid), or cancel (whoever recorded it) a pending payment. */
+  function resolveSettlement(id: unknown, status: 'confirmed' | 'declined' | 'cancelled'): Result {
+    const x = settlements.find((s) => s.id === id)
+    const g = x ? find(x.group_id) : undefined
+    const mineRow = g ? myRow(g.id) : undefined
+    if (!x || !g || !mineRow) return notAllowed
+    if (status === 'cancelled' ? x.recorded_by !== me.id : x.to_member_id !== mineRow.member_id) return notAllowed
+    if (g.status === 'archived') return fail('PKY03')
+    if (x.status !== 'pending') return fail('PKY18')
+    Object.assign(x, { status, resolved_at: now(), resolved_by: me.id, resolved_by_name: me.name })
+    syncSettlement(x)
+    if (status === 'confirmed') {
+      const payer = listOf(g.id).find((m) => m.member_id === x.from_member_id)!
+      log(g.id, 'settlement_completed', { settlement_id: x.id, amount_paise: x.amount_paise, ...(payer.user_id ? { user_id: payer.user_id } : { name: payer.full_name }) }, payer.full_name)
+    }
+    return { data: null, error: null }
+  }
+
   const handlers: Record<string, (args: Record<string, unknown>) => Result> = {
     list_my_groups: () => ({ data: groups.map(listRow), error: null }),
     get_group_ledger: (args) => {
       const g = find(args.p_group_id)
       return { data: g && myRow(g.id) ? ledgerOf(g) : null, error: null }
+    },
+    get_personal_ledger: () => ({ data: personalLedger(), error: null }),
+    save_personal_expense: (args) => {
+      const id = args.p_expense_id as string | null
+      if (!id) {
+        const repeat = personalRequests.get(args.p_request_id as string)
+        if (repeat) return { data: repeat, error: null }
+      }
+      const title = String(args.p_title ?? '').replace(/\s+/g, ' ').trim()
+      const amount = args.p_amount_paise as number
+      if (!title || [...title].length > 60 || !Number.isSafeInteger(amount) || amount < 1) return fail('22023')
+      const fields = {
+        title,
+        description: (args.p_description as string | null) || null,
+        category: args.p_category as string,
+        amount_paise: amount,
+        expense_date: args.p_expense_date as string,
+      }
+      let e = id ? personalExpenses.find((x) => x.id === id) : undefined
+      if (id && !e) return notAllowed
+      if (e?.status === 'deleted') return fail('PKY18')
+      if (e) Object.assign(e, fields, { updated_at: now() })
+      else {
+        e = { id: fakeExpenseId(), ...fields, status: 'recorded', created_at: now(), updated_at: now(), deleted_at: null }
+        personalExpenses.push(e)
+        personalRequests.set(args.p_request_id as string, e.id)
+      }
+      syncPersonal(e)
+      return { data: e.id, error: null }
+    },
+    delete_personal_expense: (args) => {
+      const e = personalExpenses.find((x) => x.id === args.p_expense_id)
+      if (!e) return notAllowed
+      if (e.status === 'recorded') {
+        Object.assign(e, { status: 'deleted', deleted_at: now() })
+        syncPersonal(e)
+      }
+      return { data: null, error: null }
+    },
+    record_settlement: (args) => {
+      const repeat = settlementRequests.get(args.p_request_id as string)
+      if (repeat) return { data: repeat, error: null }
+      const g = find(args.p_group_id)
+      const mineRow = g ? myRow(g.id) : undefined
+      if (!g || !mineRow) return notAllowed
+      if (g.status === 'archived') return fail('PKY03')
+      const from = args.p_from_member as string
+      const to = args.p_to_member as string
+      const amount = args.p_amount_paise as number
+      if (!from || !to || from === to || !Number.isSafeInteger(amount) || amount < 1) return fail('22023')
+      if (mineRow.member_id !== from && mineRow.member_id !== to) return notAllowed
+      const inGroup = (id: string) => listOf(g.id).find((m) => m.member_id === id && (m.status === 'active' || m.status === 'pending'))
+      if (!inGroup(from) || !inGroup(to)) return fail('PKY14')
+      const confirmed = mineRow.member_id === to
+      const x: FakeSettlement = {
+        id: fakeExpenseId(),
+        group_id: g.id,
+        from_member_id: from,
+        to_member_id: to,
+        amount_paise: amount,
+        settled_on: args.p_settled_on as string,
+        note: (args.p_note as string | undefined) ?? null,
+        status: confirmed ? 'confirmed' : 'pending',
+        recorded_by: me.id,
+        recorded_by_name: me.name,
+        created_at: now(),
+        resolved_at: confirmed ? now() : null,
+        resolved_by: confirmed ? me.id : null,
+        resolved_by_name: confirmed ? me.name : null,
+      }
+      settlements.push(x)
+      settlementRequests.set(args.p_request_id as string, x.id)
+      syncSettlement(x)
+      const other = listOf(g.id).find((m) => m.member_id === (confirmed ? from : to))!
+      log(
+        g.id,
+        'payment_recorded',
+        { settlement_id: x.id, amount_paise: amount, direction: confirmed ? 'received' : 'paid', status: x.status, member_id: other.member_id, ...(other.user_id ? { user_id: other.user_id } : { name: other.full_name }) },
+        other.full_name,
+      )
+      return { data: x.id, error: null }
+    },
+    confirm_settlement: (args) => resolveSettlement(args.p_settlement_id, 'confirmed'),
+    decline_settlement: (args) => resolveSettlement(args.p_settlement_id, 'declined'),
+    cancel_settlement: (args) => resolveSettlement(args.p_settlement_id, 'cancelled'),
+    // Callable only by the record-expense-refund function (see invoke below), like the real one.
+    save_expense_refund: (args) => {
+      const a = args as unknown as SaveRefundArgs
+      const repeat = refundRequests.get(a.p_request_id)
+      if (repeat) return { data: repeat, error: null }
+      const g = find(a.p_group_id)
+      if (!g || !myRow(g.id)) return notAllowed
+      if (g.status === 'archived') return fail('PKY03')
+      const e = expenses.find((x) => x.id === a.p_expense_id && x.group_id === g.id)
+      if (!e) return fail('22023')
+      if (e.status !== 'approved') return fail('PKY18')
+      if (a.p_shares.reduce((t, x) => t + x.amount_paise, 0) !== a.p_amount_paise) return fail('PKY15')
+      const r: FakeRefund = {
+        id: fakeExpenseId(),
+        group_id: g.id,
+        expense_id: e.id,
+        received_by: a.p_received_by,
+        amount_paise: a.p_amount_paise,
+        refund_date: a.p_refund_date,
+        note: a.p_note,
+        recorded_by: me.id,
+        recorded_by_name: me.name,
+        created_at: now(),
+        shares: a.p_shares.map((x) => ({ ...x })),
+      }
+      refunds.push(r)
+      refundRequests.set(a.p_request_id, r.id)
+      syncRefund(r)
+      log(g.id, 'expense_refunded', { expense_id: e.id, refund_id: r.id, title: e.args.p_title, category: e.args.p_category, amount_paise: r.amount_paise, member_id: r.received_by })
+      return { data: r.id, error: null }
     },
     get_group_members: (args) => ({
       data: find(args.p_group_id) ? structuredClone(listOf(args.p_group_id as string).filter((m) => !(m.status === 'removed' && m.user_id === null))) : [],
@@ -623,7 +969,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         return { data: null, error: failure }
       }
       // Only the server (the create-group-expense function) may save expenses.
-      if (fn === 'save_group_expense') return { data: null, error: { code: '42501', message: 'permission denied for function save_group_expense' } }
+      if (fn === 'save_group_expense' || fn === 'save_expense_refund') return { data: null, error: { code: '42501', message: `permission denied for function ${fn}` } }
       const handler = handlers[fn]
       if (!handler) return { data: null, error: { code: 'PGRST202', message: `unknown function ${fn}` } }
       const result = handler(args)
@@ -671,6 +1017,34 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       failures.delete(name)
       if (!failure.code) return { data: null, error: Object.assign(new Error(failure.message), { name: 'FunctionsFetchError' }) }
       return httpError(failure.code === '42501' ? 403 : 422, failure)
+    }
+    if (name === 'record-expense-refund') {
+      const refund = await handleRecordRefund(body, {
+        authenticate: async () => me.id,
+        loadExpense: async (groupId, expenseId) => {
+          const g = find(groupId)
+          if (!g) return null
+          const e = expenses.find((x) => x.id === expenseId && x.group_id === groupId)
+          return {
+            groupStatus: g.status === 'archived' ? 'archived' : 'active',
+            members: listOf(g.id)
+              .filter((m) => m.status === 'active' || m.status === 'pending')
+              .map((m) => ({ id: m.member_id, userId: m.user_id, status: m.status as 'active' | 'pending' })),
+            expense: e
+              ? {
+                  status: e.status,
+                  participants: e.args.p_participants.map((p) => ({ memberId: p.member_id, sharePaise: p.share_paise })),
+                  refunded: refunds.filter((r) => r.expense_id === e.id).flatMap((r) => r.shares.map((x) => ({ memberId: x.member_id, amountPaise: x.amount_paise }))),
+                }
+              : null,
+          }
+        },
+        save: async (args) => {
+          const saved = handlers.save_expense_refund!({ ...args })
+          return saved.error ? { ok: false, code: saved.error.code ?? null, message: saved.error.message } : { ok: true, id: saved.data as string }
+        },
+      })
+      return refund.status === 200 ? { data: refund.body, error: null } : httpError(refund.status, (refund.body as { error: unknown }).error)
     }
     if (name !== 'create-group-expense') return httpError(404, { code: 'not_found', message: `unknown function ${name}` })
     const result = await handleCreateExpense(body, {
@@ -837,6 +1211,81 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       expenses.push(expense)
       syncLedger(expense)
       return expense
+    },
+    /** A payment someone recorded earlier (confirmed unless `status` says otherwise), posted once confirmed. */
+    seedSettlement(
+      groupId: string,
+      seed: { from: string; to: string; amountPaise: number; status?: FakeSettlement['status']; date?: string; note?: string | null; recordedBy?: string; recordedByName?: string },
+    ) {
+      const status = seed.status ?? 'confirmed'
+      const x: FakeSettlement = {
+        id: fakeExpenseId(),
+        group_id: groupId,
+        from_member_id: seed.from,
+        to_member_id: seed.to,
+        amount_paise: seed.amountPaise,
+        settled_on: seed.date ?? '2026-12-06',
+        note: seed.note ?? null,
+        status,
+        recorded_by: seed.recordedBy ?? listOf(groupId).find((m) => m.member_id === seed.from)?.user_id ?? null,
+        recorded_by_name: seed.recordedByName ?? listOf(groupId).find((m) => m.member_id === seed.from)?.full_name ?? null,
+        created_at: now(),
+        resolved_at: status === 'pending' ? null : now(),
+        resolved_by: status === 'pending' ? null : (listOf(groupId).find((m) => m.member_id === seed.to)?.user_id ?? null),
+        resolved_by_name: status === 'pending' ? null : (listOf(groupId).find((m) => m.member_id === seed.to)?.full_name ?? null),
+      }
+      settlements.push(x)
+      syncSettlement(x)
+      return x
+    },
+    /** Money back on an expense, with each person's part (member id → paise). */
+    seedRefund(groupId: string, seed: { expenseId: string; receivedBy: string; amountPaise: number; parts: [string, number][]; date?: string; note?: string | null }) {
+      const r: FakeRefund = {
+        id: fakeExpenseId(),
+        group_id: groupId,
+        expense_id: seed.expenseId,
+        received_by: seed.receivedBy,
+        amount_paise: seed.amountPaise,
+        refund_date: seed.date ?? '2026-12-06',
+        note: seed.note ?? null,
+        recorded_by: me.id,
+        recorded_by_name: me.name,
+        created_at: now(),
+        shares: seed.parts.map(([member_id, amount_paise]) => ({ member_id, amount_paise })),
+      }
+      refunds.push(r)
+      syncRefund(r)
+      return r
+    },
+    /** One of your personal expenses, posted to your own books. */
+    seedPersonalExpense(seed: { title: string; amountPaise: number; date?: string; category?: string; note?: string | null }) {
+      const e: FakePersonalExpense = {
+        id: fakeExpenseId(),
+        title: seed.title,
+        description: seed.note ?? null,
+        category: seed.category ?? 'food',
+        amount_paise: seed.amountPaise,
+        expense_date: seed.date ?? '2026-12-04',
+        status: 'recorded',
+        created_at: now(),
+        updated_at: now(),
+        deleted_at: null,
+      }
+      personalExpenses.push(e)
+      syncPersonal(e)
+      return e
+    },
+    get settlements() {
+      return settlements
+    },
+    get refunds() {
+      return refunds
+    },
+    get personalExpenses() {
+      return personalExpenses
+    },
+    get personalEntries() {
+      return personalEntries
     },
     /** Someone changed an expense (its shares, payer, date or status): the books are corrected by reversal. */
     changeExpense(expenseId: string, change: { status?: 'approved' | 'pending'; shares?: [string, number][]; paidBy?: string; totalPaise?: number; date?: string }) {

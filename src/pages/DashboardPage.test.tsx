@@ -32,7 +32,6 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     const expectations: [string, string][] = [
       ['Available balance', 'Arrives with personal finance tracking'],
       ['Savings reserved', 'Arrives with savings goals'],
-      ['Total personal spending', 'Arrives with expense tracking'],
       ['Pending approvals', 'Arrives with expense approvals'],
     ]
     const cards = within(overview).getAllByRole('listitem')
@@ -46,6 +45,8 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     await waitFor(() => expect(card('You owe')).toHaveTextContent('You owe₹0'))
     expect(card('You are owed')).toHaveTextContent('You are owed₹0')
     expect(card('You owe')).not.toHaveTextContent('No figure yet.')
+    // Nothing spent yet: a real ₹0 from your ledger.
+    await waitFor(() => expect(card('Total personal spending')).toHaveTextContent('Total personal spending₹0'))
   })
 
   it('"You owe" and "You are owed" add up your balance in every group, archived ones too', async () => {
@@ -71,7 +72,7 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     expect(within(groups).getByRole('button', { name: /create a group/i })).toBeInTheDocument()
 
     const activity = screen.getByRole('region', { name: 'Recent activity' })
-    expect(within(activity).getByText('Nothing here yet')).toBeInTheDocument()
+    expect(await within(activity).findByText('No activity yet')).toBeInTheDocument()
 
     const spending = screen.getByRole('region', { name: 'Spending overview' })
     for (const panel of ['By category', 'This week', 'This month', 'Budget progress']) {

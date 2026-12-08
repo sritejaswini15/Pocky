@@ -8,7 +8,7 @@ import { useToast } from './Toast'
 import { cx } from './ui'
 
 export type CreateAction = {
-  key: 'add-expense' | 'create-group' | 'scan-bill'
+  key: 'add-expense' | 'personal-expense' | 'create-group' | 'scan-bill'
   label: string
   description: string
   emoji: string
@@ -21,6 +21,7 @@ export type CreateAction = {
 
 export const CREATE_ACTIONS: CreateAction[] = [
   { key: 'add-expense', label: 'Add expense', description: 'Split a bill with one of your groups', emoji: '🧾', tint: TINTS.peach, to: '/app/expenses/new' },
+  { key: 'personal-expense', label: 'Personal expense', description: 'Something you paid for yourself', emoji: '🙋', tint: TINTS.butter, to: '/app/expenses/personal/new' },
   { key: 'create-group', label: 'Create group', description: 'For a trip, a flat, a dinner club…', emoji: '👯', tint: TINTS.lavender },
   { key: 'scan-bill', label: 'Scan bill', description: 'Snap a receipt to fill in the details', emoji: '📷', tint: TINTS.sky, comingWith: 'bill-scan' },
 ]
@@ -52,7 +53,12 @@ export function CreateActionButton({ action, layout, onDone }: { action: CreateA
 
   if (action.to && !comingWith) {
     return (
-      <Link to={inGroup ? `${action.to}?group=${encodeURIComponent(inGroup)}` : action.to} onClick={onDone} aria-describedby={descId} className={actionClass(layout)}>
+      <Link
+        to={inGroup && action.key === 'add-expense' ? `${action.to}?group=${encodeURIComponent(inGroup)}` : action.to}
+        onClick={onDone}
+        aria-describedby={descId}
+        className={actionClass(layout)}
+      >
         <ActionContent action={action} descId={descId} />
       </Link>
     )
@@ -112,7 +118,7 @@ export function QuickAddSheet({ open, onClose }: { open: boolean; onClose: () =>
       onClose={onClose}
       variant="sheet"
       title="Add to Pocky"
-      description="Add a group expense or start a new group. Scanning bills is on its way."
+      description="Add a group or personal expense, or start a new group. Scanning bills is on its way."
     >
       <div className="grid gap-2">
         {CREATE_ACTIONS.map((action) => (

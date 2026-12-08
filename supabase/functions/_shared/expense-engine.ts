@@ -24,6 +24,10 @@
  *      the lowest participant id.
  * So allocations always add up exactly, never go negative, never reach someone who didn't have
  * the item, and depend only on the input: not on the order participants were picked in.
+ *
+ * Refunds (splitRefund): money back on an expense is divided between the people it is for in
+ * proportion to what is still refundable to each (their share, less what was refunded to them
+ * already), with the same largest-remainder rounding, so nobody gets back more than they put in.
  */
 
 /* ---------- Limits ---------- */
@@ -692,4 +696,45 @@ function calculateDutch(input: DutchInput, { issues, total, totalValid, ordered,
     allocation: { method: 'DUTCH', totalPaise: total, participants: ordered.map((id) => byParticipant.get(id)!), items: itemAllocations },
     summary,
   }
+}
+
+/* ---------- Refunds ---------- */
+
+export interface RefundClaim {
+  participantId: string
+  /** What is still refundable to this person: their share of the expense, less what has already been refunded to them. */
+  refundablePaise: number
+}
+
+/**
+ * Divides a refund of `amountPaise` between the people it is for, in proportion to what is still
+ * refundable to each, in whole paise, with largest-remainder rounding (ties: lowest id). Uses
+ * BigInt, so any amounts up to the expense limit divide exactly. Nobody gets more than is
+ * refundable to them, and the amounts add up to `amountPaise`; a person whose part rounds to zero
+ * gets 0 (leave them out of the refund). Returns each person's amount, in claim order.
+ */
+export function splitRefund(amountPaise: number, claims: readonly RefundClaim[]): number[] {
+  if (!isWhole(amountPaise) || amountPaise < 1) throw new RangeError(`Expected a whole amount of paise above zero, got ${amountPaise}`)
+  if (claims.length === 0) throw new RangeError('Nobody to refund')
+  let total = 0n
+  for (const c of claims) {
+    if (!isWhole(c.refundablePaise) || c.refundablePaise < 1) throw new RangeError(`Expected a positive refundable amount, got ${c.refundablePaise}`)
+    total += BigInt(c.refundablePaise)
+  }
+  const amount = BigInt(amountPaise)
+  if (amount > total) throw new RangeError('The refund is more than is refundable')
+  const parts = claims.map((c, index) => {
+    const exact = amount * BigInt(c.refundablePaise)
+    const remainder = exact % total
+    return { index, id: c.participantId, base: (exact - remainder) / total, remainder }
+  })
+  let leftover = amount - parts.reduce((sum, p) => sum + p.base, 0n)
+  const order = [...parts].sort((a, b) => (a.remainder > b.remainder ? -1 : a.remainder < b.remainder ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : a.index - b.index))
+  const amounts = parts.map((p) => p.base)
+  for (const p of order) {
+    if (leftover === 0n) break
+    amounts[p.index]! += 1n
+    leftover -= 1n
+  }
+  return amounts.map(Number)
 }

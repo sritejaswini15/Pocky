@@ -640,8 +640,8 @@ export function describeExpenseError(error: Partial<Pick<ApiError, 'code' | 'mes
   return new GroupActionError((code && EXPENSE_ERRORS[code]) ?? "We couldn't save the expense. Please try again.", code)
 }
 
-/** The function's error body, from the error supabase-js returns for a failed call. */
-async function readFunctionError(error: unknown): Promise<Partial<ApiError> | null> {
+/** An Edge Function's error body, from the error supabase-js returns for a failed call. */
+export async function readFunctionError(error: unknown): Promise<Partial<ApiError> | null> {
   const context = (error as { context?: unknown } | null)?.context
   if (typeof Response !== 'undefined' && context instanceof Response) {
     const body = (await context.json().catch(() => null)) as { error?: Partial<ApiError> } | null

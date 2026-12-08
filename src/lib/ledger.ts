@@ -11,17 +11,25 @@ import type { PockyClient } from './supabase'
  * postings, so it can be traced back to the entries and expenses it came from.
  *
  *   Posting   an amount on one member's account: positive is a credit (the group owes them more),
- *             negative a debit (they owe more). 'paid': what they paid; 'share': their share.
- *   Entry     one transaction: an approved expense ('expense'), or the undoing of an earlier entry
- *             ('reversal'). Its postings add up to zero.
- *   In force  an expense entry that hasn't been reversed: an approved expense as it now stands.
+ *             negative a debit (they owe more). 'paid': what they paid for an expense; 'share': their
+ *             share of it; 'payment_sent' / 'payment_received': a payment to settle up, made or
+ *             received; 'refund_received': money back on an expense that they got; 'refund_share':
+ *             their part of it.
+ *   Entry     one transaction: an approved expense ('expense'), a confirmed payment ('settlement'),
+ *             a refund of an approved expense ('refund'), or the undoing of an earlier entry
+ *             ('reversal', naming the same source). Its postings add up to zero.
+ *   In force  an entry that hasn't been reversed: what counts now (an approved expense as it now
+ *             stands, a confirmed payment, a refund).
  *
  * Money is integer paise; nothing here uses floating point.
  * ---------------------------------------------------------------------------------------------- */
 
 export type ExpenseStatus = 'approved' | 'pending'
-export type PostingKind = 'paid' | 'share'
-export type EntryKind = 'expense' | 'reversal'
+export type PostingKind = 'paid' | 'share' | 'payment_sent' | 'payment_received' | 'refund_received' | 'refund_share'
+export type EntryKind = 'expense' | 'settlement' | 'refund' | 'reversal'
+/** What an entry is for (for a reversal: what the entry it undoes was for). */
+export type EntrySource = 'expense' | 'settlement' | 'refund'
+export type SettlementStatus = 'pending' | 'confirmed' | 'declined' | 'cancelled'
 
 export type LedgerMember = {
   memberId: string
@@ -63,17 +71,56 @@ export type LedgerExpense = {
   items: LedgerItem[]
 }
 
+/** A payment between two members to settle up. Posted to the books once confirmed. */
+export type LedgerSettlement = {
+  id: string
+  /** Who paid, and who received it (memberships). */
+  fromId: string
+  toId: string
+  amountPaise: number
+  /** YYYY-MM-DD: when the money changed hands. */
+  date: string
+  note: string | null
+  status: SettlementStatus
+  recordedBy: string | null
+  recordedByName: string | null
+  createdAt: string
+  /** When it was confirmed, declined or cancelled, and by whom. */
+  resolvedAt: string | null
+  resolvedBy: string | null
+  resolvedByName: string | null
+}
+
+/** Money back on an approved expense: who got it, and how much comes off each person's share. */
+export type LedgerRefund = {
+  id: string
+  expenseId: string
+  receivedBy: string
+  amountPaise: number
+  /** YYYY-MM-DD */
+  date: string
+  note: string | null
+  recordedBy: string | null
+  recordedByName: string | null
+  createdAt: string
+  /** In the expense's order. */
+  shares: { memberId: string; amountPaise: number }[]
+}
+
 export type Posting = { memberId: string; kind: PostingKind; amountPaise: number }
 
 export type JournalEntry = {
   id: number
   kind: EntryKind
-  expenseId: string
+  /** An expense entry, a refund (the expense refunded), or their reversals. */
+  expenseId: string | null
+  settlementId: string | null
+  refundId: string | null
   /** A reversal: the entry it undoes. */
   reversesEntryId: number | null
-  /** The expense's title when this was posted. */
+  /** The expense's title when this was posted ("Payment" for a payment, "Refund: …" for a refund). */
   description: string
-  /** YYYY-MM-DD: the expense's date (a reversal: that of the entry it undoes). */
+  /** YYYY-MM-DD: the expense's, payment's or refund's date (a reversal: that of the entry it undoes). */
   entryDate: string
   postedAt: string
   postings: Posting[]
@@ -83,6 +130,10 @@ export type GroupLedger = {
   members: LedgerMember[]
   /** Approved and pending, newest first. */
   expenses: LedgerExpense[]
+  /** Every payment, whatever its status, newest first. */
+  settlements: LedgerSettlement[]
+  /** Every refund, newest first. */
+  refunds: LedgerRefund[]
   /** The journal, in the order it was posted. */
   entries: JournalEntry[]
 }
@@ -91,112 +142,188 @@ export type GroupLedger = {
 
 const int = z.number().int()
 
-const ledgerSchema = z.object({
-  members: z.array(
-    z.object({
-      member_id: z.string(),
-      user_id: z.string().nullable(),
-      name: z.string().nullable(),
-      avatar_emoji: z.string().nullable(),
-      avatar_url: z.string().nullable(),
-      status: z.enum(['active', 'pending', 'left', 'removed']),
-    }),
+/* The JSON shapes get_group_ledger and get_personal_ledger share. */
+
+export const memberSchema = z.object({
+  member_id: z.string(),
+  user_id: z.string().nullable(),
+  name: z.string().nullable(),
+  avatar_emoji: z.string().nullable(),
+  avatar_url: z.string().nullable(),
+  status: z.enum(['active', 'pending', 'left', 'removed']),
+})
+
+export const expenseSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  category: z.string(),
+  expense_date: z.string(),
+  total_amount_paise: int,
+  split_type: z.enum(SPLIT_METHODS as [SplitMethod, ...SplitMethod[]]),
+  status: z.enum(['approved', 'pending']),
+  paid_by: z.string(),
+  created_by: z.string().nullable(),
+  created_by_name: z.string().nullable(),
+  created_at: z.string(),
+  participants: z.array(
+    z.object({ member_id: z.string(), share_paise: int, percentage_basis_points: int.nullable(), share_count: int.nullable() }),
   ),
-  expenses: z.array(
+  items: z.array(
     z.object({
-      id: z.string(),
-      title: z.string(),
-      description: z.string().nullable(),
-      category: z.string(),
-      expense_date: z.string(),
-      total_amount_paise: int,
-      split_type: z.enum(SPLIT_METHODS as [SplitMethod, ...SplitMethod[]]),
-      status: z.enum(['approved', 'pending']),
-      paid_by: z.string(),
-      created_by: z.string().nullable(),
-      created_by_name: z.string().nullable(),
-      created_at: z.string(),
-      participants: z.array(
-        z.object({ member_id: z.string(), share_paise: int, percentage_basis_points: int.nullable(), share_count: int.nullable() }),
-      ),
-      items: z.array(
-        z.object({
-          name: z.string(),
-          unit_price_paise: int,
-          quantity: int,
-          amount_paise: int,
-          split_method: z.enum(['equal', 'units']),
-          consumers: z.array(z.object({ member_id: z.string(), units: int.nullable(), share_paise: int })),
-        }),
-      ),
-    }),
-  ),
-  entries: z.array(
-    z.object({
-      id: int,
-      kind: z.enum(['expense', 'reversal']),
-      expense_id: z.string(),
-      reverses_entry_id: int.nullable(),
-      description: z.string(),
-      entry_date: z.string(),
-      posted_at: z.string(),
-      postings: z.array(z.object({ member_id: z.string(), kind: z.enum(['paid', 'share']), amount_paise: int })),
+      name: z.string(),
+      unit_price_paise: int,
+      quantity: int,
+      amount_paise: int,
+      split_method: z.enum(['equal', 'units']),
+      consumers: z.array(z.object({ member_id: z.string(), units: int.nullable(), share_paise: int })),
     }),
   ),
 })
 
+export const settlementSchema = z.object({
+  id: z.string(),
+  from_member_id: z.string(),
+  to_member_id: z.string(),
+  amount_paise: int,
+  settled_on: z.string(),
+  note: z.string().nullable(),
+  status: z.enum(['pending', 'confirmed', 'declined', 'cancelled']),
+  recorded_by: z.string().nullable(),
+  recorded_by_name: z.string().nullable(),
+  created_at: z.string(),
+  resolved_at: z.string().nullable(),
+  resolved_by: z.string().nullable().optional(),
+  resolved_by_name: z.string().nullable(),
+})
+
+export const refundSchema = z.object({
+  id: z.string(),
+  expense_id: z.string(),
+  received_by: z.string(),
+  amount_paise: int,
+  refund_date: z.string(),
+  note: z.string().nullable(),
+  recorded_by: z.string().nullable(),
+  recorded_by_name: z.string().nullable(),
+  created_at: z.string(),
+  shares: z.array(z.object({ member_id: z.string(), amount_paise: int })),
+})
+
+const POSTING_KINDS = ['paid', 'share', 'payment_sent', 'payment_received', 'refund_received', 'refund_share'] as const
+
+export const entrySchema = z.object({
+  id: int,
+  kind: z.enum(['expense', 'settlement', 'refund', 'reversal']),
+  expense_id: z.string().nullable(),
+  settlement_id: z.string().nullable().optional(),
+  refund_id: z.string().nullable().optional(),
+  reverses_entry_id: int.nullable(),
+  description: z.string(),
+  entry_date: z.string(),
+  posted_at: z.string(),
+  postings: z.array(z.object({ member_id: z.string(), kind: z.enum(POSTING_KINDS), amount_paise: int })),
+})
+
+const ledgerSchema = z.object({
+  members: z.array(memberSchema),
+  expenses: z.array(expenseSchema),
+  settlements: z.array(settlementSchema).default([]),
+  refunds: z.array(refundSchema).default([]),
+  entries: z.array(entrySchema),
+})
+
 const asCategory = (value: string): ExpenseCategory => (Object.hasOwn(EXPENSE_CATEGORIES, value) ? (value as ExpenseCategory) : 'other')
+
+export const toMember = (m: z.output<typeof memberSchema>): LedgerMember => ({
+  memberId: m.member_id,
+  userId: m.user_id,
+  name: m.name,
+  avatarEmoji: m.avatar_emoji,
+  avatarUrl: m.avatar_url,
+  status: m.status,
+})
+
+export const toExpense = (e: z.output<typeof expenseSchema>): LedgerExpense => ({
+  id: e.id,
+  title: e.title,
+  description: e.description,
+  category: asCategory(e.category),
+  expenseDate: e.expense_date,
+  totalPaise: e.total_amount_paise,
+  splitType: e.split_type,
+  status: e.status,
+  paidBy: e.paid_by,
+  createdBy: e.created_by,
+  createdByName: e.created_by_name,
+  createdAt: e.created_at,
+  participants: e.participants.map((p) => ({
+    memberId: p.member_id,
+    sharePaise: p.share_paise,
+    percentageBasisPoints: p.percentage_basis_points,
+    shareCount: p.share_count,
+  })),
+  items: e.items.map((i) => ({
+    name: i.name,
+    unitPricePaise: i.unit_price_paise,
+    quantity: i.quantity,
+    amountPaise: i.amount_paise,
+    split: i.split_method,
+    consumers: i.consumers.map((c) => ({ memberId: c.member_id, units: c.units, sharePaise: c.share_paise })),
+  })),
+})
+
+export const toSettlement = (s: z.output<typeof settlementSchema>): LedgerSettlement => ({
+  id: s.id,
+  fromId: s.from_member_id,
+  toId: s.to_member_id,
+  amountPaise: s.amount_paise,
+  date: s.settled_on,
+  note: s.note,
+  status: s.status,
+  recordedBy: s.recorded_by,
+  recordedByName: s.recorded_by_name,
+  createdAt: s.created_at,
+  resolvedAt: s.resolved_at,
+  resolvedBy: s.resolved_by ?? null,
+  resolvedByName: s.resolved_by_name,
+})
+
+export const toRefund = (r: z.output<typeof refundSchema>): LedgerRefund => ({
+  id: r.id,
+  expenseId: r.expense_id,
+  receivedBy: r.received_by,
+  amountPaise: r.amount_paise,
+  date: r.refund_date,
+  note: r.note,
+  recordedBy: r.recorded_by,
+  recordedByName: r.recorded_by_name,
+  createdAt: r.created_at,
+  shares: r.shares.map((s) => ({ memberId: s.member_id, amountPaise: s.amount_paise })),
+})
+
+export const toEntry = (j: z.output<typeof entrySchema>): JournalEntry => ({
+  id: j.id,
+  kind: j.kind,
+  expenseId: j.expense_id,
+  settlementId: j.settlement_id ?? null,
+  refundId: j.refund_id ?? null,
+  reversesEntryId: j.reverses_entry_id,
+  description: j.description,
+  entryDate: j.entry_date,
+  postedAt: j.posted_at,
+  postings: j.postings.map((p) => ({ memberId: p.member_id, kind: p.kind, amountPaise: p.amount_paise })),
+})
 
 /** get_group_ledger's JSON → a GroupLedger. Throws if it isn't the expected shape. */
 export function parseGroupLedger(json: unknown): GroupLedger {
   const raw = ledgerSchema.parse(json)
   return {
-    members: raw.members.map((m) => ({
-      memberId: m.member_id,
-      userId: m.user_id,
-      name: m.name,
-      avatarEmoji: m.avatar_emoji,
-      avatarUrl: m.avatar_url,
-      status: m.status,
-    })),
-    expenses: raw.expenses.map((e) => ({
-      id: e.id,
-      title: e.title,
-      description: e.description,
-      category: asCategory(e.category),
-      expenseDate: e.expense_date,
-      totalPaise: e.total_amount_paise,
-      splitType: e.split_type,
-      status: e.status,
-      paidBy: e.paid_by,
-      createdBy: e.created_by,
-      createdByName: e.created_by_name,
-      createdAt: e.created_at,
-      participants: e.participants.map((p) => ({
-        memberId: p.member_id,
-        sharePaise: p.share_paise,
-        percentageBasisPoints: p.percentage_basis_points,
-        shareCount: p.share_count,
-      })),
-      items: e.items.map((i) => ({
-        name: i.name,
-        unitPricePaise: i.unit_price_paise,
-        quantity: i.quantity,
-        amountPaise: i.amount_paise,
-        split: i.split_method,
-        consumers: i.consumers.map((c) => ({ memberId: c.member_id, units: c.units, sharePaise: c.share_paise })),
-      })),
-    })),
-    entries: raw.entries.map((j) => ({
-      id: j.id,
-      kind: j.kind,
-      expenseId: j.expense_id,
-      reversesEntryId: j.reverses_entry_id,
-      description: j.description,
-      entryDate: j.entry_date,
-      postedAt: j.posted_at,
-      postings: j.postings.map((p) => ({ memberId: p.member_id, kind: p.kind, amountPaise: p.amount_paise })),
-    })),
+    members: raw.members.map(toMember),
+    expenses: raw.expenses.map(toExpense),
+    settlements: raw.settlements.map(toSettlement),
+    refunds: raw.refunds.map(toRefund),
+    entries: raw.entries.map(toEntry),
   }
 }
 
@@ -218,15 +345,25 @@ const sum = (values: Iterable<number>) => {
   return total
 }
 
+/** What an entry is for: an expense, a payment or a refund (a reversal: the same as the entry it undoes). */
+export function entrySource(entry: Pick<JournalEntry, 'refundId' | 'settlementId'>): EntrySource {
+  return entry.refundId ? 'refund' : entry.settlementId ? 'settlement' : 'expense'
+}
+
 /** Ids of the entries that have been reversed. */
 export function reversedEntryIds(ledger: Pick<GroupLedger, 'entries'>): Set<number> {
   return new Set(ledger.entries.flatMap((e) => (e.reversesEntryId === null ? [] : [e.reversesEntryId])))
 }
 
+/** Entries that haven't been reversed and aren't reversals: everything that counts now, once. */
+export function allEntriesInForce(ledger: Pick<GroupLedger, 'entries'>): JournalEntry[] {
+  const reversed = reversedEntryIds(ledger)
+  return ledger.entries.filter((e) => e.kind !== 'reversal' && !reversed.has(e.id))
+}
+
 /** Expense entries that haven't been reversed: every approved expense, once, as it stands. */
 export function entriesInForce(ledger: Pick<GroupLedger, 'entries'>): JournalEntry[] {
-  const reversed = reversedEntryIds(ledger)
-  return ledger.entries.filter((e) => e.kind === 'expense' && !reversed.has(e.id))
+  return allEntriesInForce(ledger).filter((e) => e.kind === 'expense')
 }
 
 /** An expense's entry in force, or null (pending, or never posted). */
@@ -234,12 +371,22 @@ export function entryInForce(ledger: Pick<GroupLedger, 'entries'>, expenseId: st
   return entriesInForce(ledger).find((e) => e.expenseId === expenseId) ?? null
 }
 
-/** Every entry posted for an expense, oldest first: posted, reversed, posted again… */
-export function expenseHistory(ledger: Pick<GroupLedger, 'entries'>, expenseId: string): JournalEntry[] {
-  return ledger.entries.filter((e) => e.expenseId === expenseId)
+/** A payment's or refund's entry in force, or null. */
+export function sourceEntryInForce(ledger: Pick<GroupLedger, 'entries'>, source: 'settlement' | 'refund', id: string): JournalEntry | null {
+  return allEntriesInForce(ledger).find((e) => (source === 'settlement' ? e.settlementId : e.refundId) === id) ?? null
 }
 
-/** The member credited as payer in an entry (the 'paid' posting; there is exactly one). */
+/** Every entry posted for an expense itself (not its refunds), oldest first: posted, reversed, posted again… */
+export function expenseHistory(ledger: Pick<GroupLedger, 'entries'>, expenseId: string): JournalEntry[] {
+  return ledger.entries.filter((e) => e.expenseId === expenseId && entrySource(e) === 'expense')
+}
+
+/** Every entry posted for a payment or a refund, oldest first. */
+export function sourceHistory(ledger: Pick<GroupLedger, 'entries'>, source: 'settlement' | 'refund', id: string): JournalEntry[] {
+  return ledger.entries.filter((e) => (source === 'settlement' ? e.settlementId : e.refundId) === id)
+}
+
+/** The member credited as payer in an expense entry (the 'paid' posting; there is exactly one). */
 export function entryPayer(entry: JournalEntry): string | null {
   return entry.postings.find((p) => p.kind === 'paid')?.memberId ?? null
 }
@@ -252,21 +399,23 @@ export function entryTotal(entry: JournalEntry): number {
 
 export type Position = {
   memberId: string
-  /** What they paid for approved expenses (their 'paid' postings). */
+  /** What they paid for approved expenses, less refunds they got back ('paid' and 'refund_received' postings). */
   paidPaise: number
-  /** Their shares of approved expenses (their 'share' postings, as a positive amount). */
+  /** Their shares of approved expenses, less their parts of refunds ('share' and 'refund_share', as a positive amount). */
   sharePaise: number
-  /** The sum of all their postings: paid − shares. Positive: they get money back. */
+  /** Payments to settle up: what they paid others less what others paid them ('payment_sent' and 'payment_received'). */
+  settledPaise: number
+  /** The sum of all their postings: paid − shares + settled. Positive: they get money back. */
   balancePaise: number
 }
 
 /** Every member's position, from the postings. Members with nothing posted are at zero. */
-export function positions(ledger: GroupLedger): Map<string, Position> {
+export function positions(ledger: Pick<GroupLedger, 'members' | 'entries'>): Map<string, Position> {
   const out = new Map<string, Position>()
   const at = (memberId: string) => {
     let p = out.get(memberId)
     if (!p) {
-      p = { memberId, paidPaise: 0, sharePaise: 0, balancePaise: 0 }
+      p = { memberId, paidPaise: 0, sharePaise: 0, settledPaise: 0, balancePaise: 0 }
       out.set(memberId, p)
     }
     return p
@@ -275,8 +424,9 @@ export function positions(ledger: GroupLedger): Map<string, Position> {
   for (const entry of ledger.entries) {
     for (const posting of entry.postings) {
       const p = at(posting.memberId)
-      if (posting.kind === 'paid') p.paidPaise += posting.amountPaise
-      else p.sharePaise -= posting.amountPaise
+      if (posting.kind === 'paid' || posting.kind === 'refund_received') p.paidPaise += posting.amountPaise
+      else if (posting.kind === 'share' || posting.kind === 'refund_share') p.sharePaise -= posting.amountPaise
+      else p.settledPaise += posting.amountPaise
       p.balancePaise += posting.amountPaise
     }
   }
@@ -284,35 +434,55 @@ export function positions(ledger: GroupLedger): Map<string, Position> {
 }
 
 export type LedgerTotals = {
-  /** Approved group spending: what the 'paid' postings add up to. */
+  /** Approved group spending, net of refunds: what the 'paid' and 'refund_received' postings add up to. */
   approvedPaise: number
   approvedCount: number
+  /** Money back on approved expenses (refunds in force). */
+  refundedPaise: number
   pendingPaise: number
   pendingCount: number
+  /** Confirmed payments to settle up, and payments waiting to be confirmed. */
+  settledPaise: number
+  pendingPaymentsPaise: number
+  pendingPaymentsCount: number
   /** What all the balances add up to: always zero in balanced books. */
   balancesPaise: number
 }
 
 export function ledgerTotals(ledger: GroupLedger): LedgerTotals {
   const pending = ledger.expenses.filter((e) => e.status === 'pending')
+  const postings = ledger.entries.flatMap((e) => e.postings)
+  const waiting = ledger.settlements.filter((s) => s.status === 'pending')
   return {
-    approvedPaise: sum(ledger.entries.flatMap((e) => e.postings.filter((p) => p.kind === 'paid').map((p) => p.amountPaise))),
+    approvedPaise: sum(postings.filter((p) => p.kind === 'paid' || p.kind === 'refund_received').map((p) => p.amountPaise)),
     approvedCount: entriesInForce(ledger).length,
+    refundedPaise: sum(postings.filter((p) => p.kind === 'refund_received').map((p) => -p.amountPaise)),
     pendingPaise: sum(pending.map((e) => e.totalPaise)),
     pendingCount: pending.length,
-    balancesPaise: sum(ledger.entries.flatMap((e) => e.postings.map((p) => p.amountPaise))),
+    settledPaise: sum(postings.filter((p) => p.kind === 'payment_sent').map((p) => p.amountPaise)),
+    pendingPaymentsPaise: sum(waiting.map((s) => s.amountPaise)),
+    pendingPaymentsCount: waiting.length,
+    balancesPaise: sum(postings.map((p) => p.amountPaise)),
   }
 }
 
 /* ---------- Who owes whom ---------- */
 
-/** One expense's part in a debt between two people. */
+/** One entry's part in a debt between two people: an expense, a payment or a refund. */
 export type DebtSource = {
-  expenseId: string
+  kind: EntrySource
+  /** The expense (an expense, or a refund of it). */
+  expenseId: string | null
+  settlementId: string | null
+  refundId: string | null
   entryId: number
   title: string
   date: string
-  /** Positive: adds to this debt (the debtor's share of what the creditor paid); negative: the other way round. */
+  /**
+   * Positive: adds to this debt; negative: takes from it. An expense: the debtor's share of what the
+   * creditor paid. A payment the debtor made the creditor takes it off. A refund the creditor got
+   * back takes the debtor's part of it off.
+   */
   amountPaise: number
 }
 
@@ -320,34 +490,53 @@ export type DebtSource = {
 export type Debt = { fromId: string; toId: string; amountPaise: number; sources: DebtSource[] }
 
 /**
- * Who owes whom, person to person, from the approved expenses: everyone in an expense owes its payer
- * their share, and what two people owe each other is netted. No debts are simplified or passed on,
- * so each one is explained by the expenses between those two people.
+ * Who owes whom, person to person, from everything in force: everyone in an expense owes its payer
+ * their share; a payment comes off what the payer owed the receiver (or leaves the receiver owing
+ * the payer); whoever got a refund owes each person their part of it. What two people owe each
+ * other is netted. No debts are simplified or passed on, so each one is explained by the entries
+ * between those two people.
  */
-export function debts(ledger: GroupLedger): Debt[] {
+export function debts(ledger: Pick<GroupLedger, 'entries' | 'expenses'>): Debt[] {
   const titles = new Map(ledger.expenses.map((e) => [e.id, e.title]))
   // Keyed by the pair in a fixed order (a < b); amounts are what a owes b.
   const pairs = new Map<string, { a: string; b: string; sources: DebtSource[] }>()
-  for (const entry of entriesInForce(ledger)) {
-    const payer = entryPayer(entry)
-    if (!payer) continue
-    for (const posting of entry.postings) {
-      if (posting.kind !== 'share' || posting.memberId === payer) continue
-      const owed = -posting.amountPaise // the participant owes the payer this much
-      const [a, b] = posting.memberId < payer ? [posting.memberId, payer] : [payer, posting.memberId]
-      const key = `${a}|${b}`
-      let pair = pairs.get(key)
-      if (!pair) {
-        pair = { a, b, sources: [] }
-        pairs.set(key, pair)
-      }
-      pair.sources.push({
-        expenseId: entry.expenseId,
-        entryId: entry.id,
-        title: titles.get(entry.expenseId) ?? entry.description,
-        date: entry.entryDate,
-        amountPaise: posting.memberId === a ? owed : -owed,
-      })
+  /** `debtor` owes `creditor` `amount` because of `entry`. */
+  const owes = (entry: JournalEntry, debtor: string, creditor: string, amount: number) => {
+    if (debtor === creditor || amount === 0) return
+    const [a, b] = debtor < creditor ? [debtor, creditor] : [creditor, debtor]
+    const key = `${a}|${b}`
+    let pair = pairs.get(key)
+    if (!pair) {
+      pair = { a, b, sources: [] }
+      pairs.set(key, pair)
+    }
+    const source = entrySource(entry)
+    const expenseTitle = (entry.expenseId ? titles.get(entry.expenseId) : undefined) ?? entry.description.replace(/^Refund: /, '')
+    pair.sources.push({
+      kind: source,
+      expenseId: entry.expenseId,
+      settlementId: entry.settlementId,
+      refundId: entry.refundId,
+      entryId: entry.id,
+      title: source === 'settlement' ? 'Payment' : source === 'refund' ? `Refund: ${expenseTitle}` : expenseTitle,
+      date: entry.entryDate,
+      amountPaise: debtor === a ? amount : -amount,
+    })
+  }
+  for (const entry of allEntriesInForce(ledger)) {
+    if (entry.kind === 'expense') {
+      const payer = entryPayer(entry)
+      if (!payer) continue
+      for (const p of entry.postings) if (p.kind === 'share') owes(entry, p.memberId, payer, -p.amountPaise)
+    } else if (entry.kind === 'settlement') {
+      const from = entry.postings.find((p) => p.kind === 'payment_sent')
+      const to = entry.postings.find((p) => p.kind === 'payment_received')
+      // What was paid is owed back by the receiver: netted against what the payer owed them.
+      if (from && to) owes(entry, to.memberId, from.memberId, from.amountPaise)
+    } else if (entry.kind === 'refund') {
+      const receiver = entry.postings.find((p) => p.kind === 'refund_received')?.memberId
+      if (!receiver) continue
+      for (const p of entry.postings) if (p.kind === 'refund_share') owes(entry, receiver, p.memberId, p.amountPaise)
     }
   }
   const out: Debt[] = []
@@ -385,6 +574,10 @@ export type MemberLedger = {
   paid: { expense: LedgerExpense; entry: JournalEntry; amountPaise: number }[]
   /** Their shares of approved expenses. */
   shares: { expense: LedgerExpense; entry: JournalEntry; sharePaise: number }[]
+  /** Refunds in force that they got back, or that took something off their share. */
+  refunds: { refund: LedgerRefund; expense: LedgerExpense | null; entry: JournalEntry; receivedPaise: number; partPaise: number }[]
+  /** Payments they made or received, whatever their status (newest first), with a confirmed one's entry. */
+  payments: { settlement: LedgerSettlement; entry: JournalEntry | null; direction: 'sent' | 'received' }[]
   /** Debts owed to them, and what they owe. */
   owedToThem: Debt[]
   theyOwe: Debt[]
@@ -396,11 +589,11 @@ export type MemberLedger = {
 
 export function memberLedger(ledger: GroupLedger, memberId: string, allDebts: Debt[] = debts(ledger)): MemberLedger {
   const expenses = new Map(ledger.expenses.map((e) => [e.id, e]))
-  const position = positions(ledger).get(memberId) ?? { memberId, paidPaise: 0, sharePaise: 0, balancePaise: 0 }
+  const position = positions(ledger).get(memberId) ?? { memberId, paidPaise: 0, sharePaise: 0, settledPaise: 0, balancePaise: 0 }
   const paid: MemberLedger['paid'] = []
   const shares: MemberLedger['shares'] = []
   for (const entry of entriesInForce(ledger)) {
-    const expense = expenses.get(entry.expenseId)
+    const expense = entry.expenseId ? expenses.get(entry.expenseId) : undefined
     if (!expense) continue
     for (const p of entry.postings) {
       if (p.memberId !== memberId) continue
@@ -413,17 +606,49 @@ export function memberLedger(ledger: GroupLedger, memberId: string, allDebts: De
   paid.sort(newestFirst)
   shares.sort(newestFirst)
 
+  const refundsById = new Map(ledger.refunds.map((r) => [r.id, r]))
+  const refunds: MemberLedger['refunds'] = []
+  for (const entry of allEntriesInForce(ledger)) {
+    const refund = entry.kind === 'refund' && entry.refundId ? refundsById.get(entry.refundId) : undefined
+    const mine = entry.postings.filter((p) => p.memberId === memberId)
+    if (!refund || mine.length === 0) continue
+    refunds.push({
+      refund,
+      expense: expenses.get(refund.expenseId) ?? null,
+      entry,
+      receivedPaise: sum(mine.filter((p) => p.kind === 'refund_received').map((p) => -p.amountPaise)),
+      partPaise: sum(mine.filter((p) => p.kind === 'refund_share').map((p) => p.amountPaise)),
+    })
+  }
+  refunds.sort((a, b) => b.refund.date.localeCompare(a.refund.date) || b.entry.id - a.entry.id)
+
+  const payments: MemberLedger['payments'] = ledger.settlements
+    .filter((s) => s.fromId === memberId || s.toId === memberId)
+    .map((settlement) => ({
+      settlement,
+      entry: settlement.status === 'confirmed' ? sourceEntryInForce(ledger, 'settlement', settlement.id) : null,
+      direction: settlement.fromId === memberId ? ('sent' as const) : ('received' as const),
+    }))
+
   const statement: StatementLine[] = []
-  const seenExpense = new Set<string>()
+  const seen = new Set<string>()
   let balance = 0
   for (const entry of ledger.entries) {
     const mine = entry.postings.filter((p) => p.memberId === memberId)
-    const repost = entry.kind === 'expense' && seenExpense.has(entry.expenseId)
-    if (entry.kind === 'expense') seenExpense.add(entry.expenseId)
+    const key = `${entrySource(entry)}:${entry.refundId ?? entry.settlementId ?? entry.expenseId}`
+    const repost = entry.kind !== 'reversal' && seen.has(key)
+    if (entry.kind !== 'reversal') seen.add(key)
     if (mine.length === 0) continue
     const amount = sum(mine.map((p) => p.amountPaise))
     balance += amount
-    statement.push({ entry, expense: expenses.get(entry.expenseId) ?? null, postings: mine, amountPaise: amount, balancePaise: balance, repost })
+    statement.push({
+      entry,
+      expense: entry.expenseId ? (expenses.get(entry.expenseId) ?? null) : null,
+      postings: mine,
+      amountPaise: amount,
+      balancePaise: balance,
+      repost,
+    })
   }
 
   const owedToThem = allDebts.filter((d) => d.toId === memberId)
@@ -433,6 +658,8 @@ export function memberLedger(ledger: GroupLedger, memberId: string, allDebts: De
     position,
     paid,
     shares,
+    refunds,
+    payments,
     owedToThem,
     theyOwe,
     owedToThemPaise: sum(owedToThem.map((d) => d.amountPaise)),
@@ -602,27 +829,89 @@ export function namer(ledger: Pick<GroupLedger, 'members'>, myUserId: string | n
   return (memberId) => ledgerName(byId.get(memberId), myUserId)
 }
 
+/** The entries of the same source as this one: its expense itself, its payment or its refund. */
+function sameSource(ledger: Pick<GroupLedger, 'entries'>, entry: JournalEntry): JournalEntry[] {
+  const source = entrySource(entry)
+  return ledger.entries.filter((e) =>
+    source === 'settlement'
+      ? e.settlementId === entry.settlementId
+      : source === 'refund'
+        ? e.refundId === entry.refundId
+        : e.expenseId === entry.expenseId && entrySource(e) === 'expense',
+  )
+}
+
 /**
- * Why a reversal was posted: the expense was changed (it was posted again straight after), or it
- * stopped being approved (nothing was posted in its place).
+ * Why a reversal was posted: what it undid was changed (posted again straight after), or stopped
+ * counting: an expense no longer approved (its refunds go with it), or a payment cancelled.
  */
-export function reversalReason(ledger: Pick<GroupLedger, 'entries'>, reversal: JournalEntry): 'changed' | 'unapproved' {
-  const next = ledger.entries.find((e) => e.expenseId === reversal.expenseId && e.id > reversal.id)
-  return next?.kind === 'expense' ? 'changed' : 'unapproved'
+export function reversalReason(ledger: Pick<GroupLedger, 'entries'>, reversal: JournalEntry): 'changed' | 'unapproved' | 'cancelled' {
+  const next = sameSource(ledger, reversal).find((e) => e.id > reversal.id)
+  if (next && next.kind !== 'reversal') return 'changed'
+  return entrySource(reversal) === 'settlement' ? 'cancelled' : 'unapproved'
+}
+
+/** "Rahul paid you", "You paid Hari". */
+export function paymentTitle(settlement: Pick<LedgerSettlement, 'fromId' | 'toId'>, nameOf: (memberId: string) => string): string {
+  const to = nameOf(settlement.toId)
+  return `${nameOf(settlement.fromId)} paid ${to === 'You' ? 'you' : to}`
 }
 
 /** What a journal entry is, in a statement: its title, and a note for a correction. */
-export function entryLabel(ledger: GroupLedger, entry: JournalEntry): { title: string; note: string | null } {
-  const title = ledger.expenses.find((e) => e.id === entry.expenseId)?.title ?? entry.description
+export function entryLabel(
+  ledger: Pick<GroupLedger, 'entries' | 'expenses' | 'settlements'>,
+  entry: JournalEntry,
+  nameOf?: (memberId: string) => string,
+): { title: string; note: string | null } {
+  const source = entrySource(entry)
+  const expenseTitle = (entry.expenseId ? ledger.expenses.find((e) => e.id === entry.expenseId)?.title : undefined) ?? entry.description.replace(/^Refund: /, '')
+  let title = expenseTitle
+  if (source === 'settlement') {
+    const settlement = ledger.settlements.find((s) => s.id === entry.settlementId)
+    title = settlement && nameOf ? paymentTitle(settlement, nameOf) : 'Payment'
+  } else if (source === 'refund') {
+    title = `Refund: ${expenseTitle}`
+  }
   if (entry.kind === 'reversal') {
+    const reason = reversalReason(ledger, entry)
+    const what = source === 'settlement' ? 'the payment' : source === 'refund' ? 'the refund' : 'the expense'
     return {
       title,
       note:
-        reversalReason(ledger, entry) === 'changed'
-          ? `Entry #${entry.reversesEntryId} undone: the expense was changed`
-          : `Entry #${entry.reversesEntryId} undone: the expense is no longer approved`,
+        reason === 'changed'
+          ? `Entry #${entry.reversesEntryId} undone: ${what} was changed`
+          : reason === 'cancelled'
+            ? `Entry #${entry.reversesEntryId} undone: the payment was cancelled`
+            : `Entry #${entry.reversesEntryId} undone: the expense is no longer approved`,
     }
   }
-  const earlier = ledger.entries.some((e) => e.expenseId === entry.expenseId && e.kind === 'expense' && e.id < entry.id)
+  const earlier = sameSource(ledger, entry).some((e) => e.kind !== 'reversal' && e.id < entry.id)
   return { title, note: earlier ? 'Posted again, as changed' : null }
+}
+
+/**
+ * How each part of a refund was worked out: in proportion to what was still refundable to each
+ * person when it was recorded (their share, less the refunds recorded before it).
+ */
+export function explainRefund(
+  ledger: Pick<GroupLedger, 'refunds'>,
+  refund: LedgerRefund,
+  expense: LedgerExpense | null,
+): { memberId: string; amountPaise: number; refundablePaise: number | null }[] {
+  const earlier = ledger.refunds.filter(
+    (r) => r.expenseId === refund.expenseId && r.id !== refund.id && (r.createdAt < refund.createdAt || (r.createdAt === refund.createdAt && r.id < refund.id)),
+  )
+  return refund.shares.map((s) => {
+    const share = expense?.participants.find((p) => p.memberId === s.memberId)?.sharePaise
+    const before = sum(earlier.flatMap((r) => r.shares.filter((x) => x.memberId === s.memberId).map((x) => x.amountPaise)))
+    return { memberId: s.memberId, amountPaise: s.amountPaise, refundablePaise: share === undefined ? null : share - before }
+  })
+}
+
+/** What's still refundable to each person in an expense: their share less their parts of its refunds. */
+export function refundable(ledger: Pick<GroupLedger, 'refunds'>, expense: LedgerExpense): { memberId: string; sharePaise: number; refundedPaise: number; leftPaise: number }[] {
+  return expense.participants.map((p) => {
+    const refunded = sum(ledger.refunds.filter((r) => r.expenseId === expense.id).flatMap((r) => r.shares.filter((s) => s.memberId === p.memberId).map((s) => s.amountPaise)))
+    return { memberId: p.memberId, sharePaise: p.sharePaise, refundedPaise: refunded, leftPaise: Math.max(0, p.sharePaise - refunded) }
+  })
 }

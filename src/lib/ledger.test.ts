@@ -98,6 +98,8 @@ class Books {
         id: this.nextId++,
         kind: 'expense',
         expenseId: e.id,
+        settlementId: null,
+        refundId: null,
         reversesEntryId: null,
         description: e.title,
         entryDate: e.expenseDate,
@@ -119,7 +121,7 @@ class Books {
     return this
   }
   get ledger(): GroupLedger {
-    return { members: this.members, expenses: this.expenses, entries: this.entries }
+    return { members: this.members, expenses: this.expenses, settlements: [], refunds: [], entries: this.entries }
   }
 }
 
@@ -140,15 +142,15 @@ describe('the ₹900 dinner', () => {
 
   it('leaves Hari at +₹600, Rahul and Priya at −₹300', () => {
     const p = positions(ledger)
-    expect(p.get('h')).toEqual({ memberId: 'h', paidPaise: 90000, sharePaise: 30000, balancePaise: 60000 })
-    expect(p.get('r')).toEqual({ memberId: 'r', paidPaise: 0, sharePaise: 30000, balancePaise: -30000 })
+    expect(p.get('h')).toEqual({ memberId: 'h', paidPaise: 90000, sharePaise: 30000, settledPaise: 0, balancePaise: 60000 })
+    expect(p.get('r')).toEqual({ memberId: 'r', paidPaise: 0, sharePaise: 30000, settledPaise: 0, balancePaise: -30000 })
     expect(p.get('p')!.balancePaise).toBe(-30000)
   })
 
   it('Rahul and Priya each owe Hari ₹300, because of the dinner', () => {
     expect(debts(ledger)).toEqual([
-      { fromId: 'p', toId: 'h', amountPaise: 30000, sources: [{ expenseId: 'dinner', entryId: 1, title: 'Dinner', date: '2026-12-01', amountPaise: 30000 }] },
-      { fromId: 'r', toId: 'h', amountPaise: 30000, sources: [{ expenseId: 'dinner', entryId: 1, title: 'Dinner', date: '2026-12-01', amountPaise: 30000 }] },
+      { fromId: 'p', toId: 'h', amountPaise: 30000, sources: [{ kind: 'expense', expenseId: 'dinner', settlementId: null, refundId: null, entryId: 1, title: 'Dinner', date: '2026-12-01', amountPaise: 30000 }] },
+      { fromId: 'r', toId: 'h', amountPaise: 30000, sources: [{ kind: 'expense', expenseId: 'dinner', settlementId: null, refundId: null, entryId: 1, title: 'Dinner', date: '2026-12-01', amountPaise: 30000 }] },
     ])
   })
 
@@ -169,7 +171,17 @@ describe('the ₹900 dinner', () => {
   })
 
   it('totals: ₹900 approved in 1 expense, nothing pending, balances add up to zero', () => {
-    expect(ledgerTotals(ledger)).toEqual({ approvedPaise: 90000, approvedCount: 1, pendingPaise: 0, pendingCount: 0, balancesPaise: 0 })
+    expect(ledgerTotals(ledger)).toEqual({
+      approvedPaise: 90000,
+      approvedCount: 1,
+      refundedPaise: 0,
+      pendingPaise: 0,
+      pendingCount: 0,
+      settledPaise: 0,
+      pendingPaymentsPaise: 0,
+      pendingPaymentsCount: 0,
+      balancesPaise: 0,
+    })
   })
 })
 
@@ -336,7 +348,7 @@ describe('balanced books (property)', () => {
         for (const [id, p] of positions(ledger)) {
           const paid = approved.filter((e) => e.paidBy === id).reduce((s, e) => s + e.totalPaise, 0)
           const shares = approved.flatMap((e) => e.participants.filter((x) => x.memberId === id)).reduce((s, x) => s + x.sharePaise, 0)
-          expect(p).toEqual({ memberId: id, paidPaise: paid, sharePaise: shares, balancePaise: paid - shares })
+          expect(p).toEqual({ memberId: id, paidPaise: paid, sharePaise: shares, settledPaise: 0, balancePaise: paid - shares })
         }
         expect(ledgerTotals(ledger).approvedPaise).toBe(approved.reduce((s, e) => s + e.totalPaise, 0))
       }),

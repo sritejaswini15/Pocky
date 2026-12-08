@@ -205,8 +205,8 @@ describe('GroupLedgerPage', () => {
       'Tea6 Dec 2026 · ₹100 paid by PriyaEqual share: ₹100 ÷ 2₹50',
       'Dinner5 Dec 2026 · ₹900 paid by you₹400',
     ])
-    expect(region('Settlements')).toHaveTextContent('No settlements yet')
-    expect(region('Settlements')).toHaveTextContent('Arrives with settlements.')
+    expect(region('Settlements')).toHaveTextContent('No payments yet')
+    expect(region('Refunds')).toHaveTextContent('No refunds')
 
     // Back to the group's ledger.
     await user.click(screen.getByRole('link', { name: 'Goa Trip ledger' }))
@@ -277,8 +277,8 @@ describe('LedgersPage', () => {
     const { fake, g } = goaTrip()
     fake.groups.seed(makeGroupRow({ name: 'Old flat', status: 'archived', my_balance_paise: -5000 }))
     renderApp('/app/ledgers', fake)
-    expect(await screen.findByRole('heading', { level: 1, name: 'Ledgers' })).toBeInTheDocument()
-    const rows = await within(region("Your groups' ledgers")).findAllByRole('listitem')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your ledger' })).toBeInTheDocument()
+    const rows = await within(region('Group ledgers')).findAllByRole('listitem')
     expect(rows.map((r) => r.textContent)).toEqual(['🏖️Goa Trip₹900 spent · 3 membersYou get ₹600', '🏖️Old flatArchived₹0 spent · 1 memberYou owe ₹50'])
     expect(rows[1]).toHaveTextContent('You owe ₹50')
     await user.click(within(rows[0]!).getByRole('link'))
@@ -288,7 +288,8 @@ describe('LedgersPage', () => {
   it('with no groups, points to Groups', async () => {
     const fake = createFakeSupabase({ session: makeSession(), profile: makeProfile({ full_name: 'Hari', onboarding_completed: true }) })
     renderApp('/app/ledgers', fake)
-    expect(await screen.findByText('No ledgers yet')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Go to groups' })).toHaveAttribute('href', '/app/groups')
+    expect(await screen.findByText('No group ledgers yet')).toBeInTheDocument()
+    expect(within(region('Group ledgers')).getByRole('link', { name: 'Go to groups' })).toHaveAttribute('href', '/app/groups')
+    expect(await screen.findByText('Nothing in your ledger yet')).toBeInTheDocument()
   })
 })

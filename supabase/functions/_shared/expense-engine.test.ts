@@ -10,6 +10,7 @@ import {
   MAX_PARTICIPANTS,
   MAX_SHARES,
   percentTenths,
+  splitRefund,
   type Allocation,
   type Calculation,
   type CalculationSummary,
@@ -931,6 +932,92 @@ describe('properties: exact amounts, percentages and shares', () => {
           for (const p of c.allocation.participants) expect(Number.isSafeInteger(p.amountPaise) && p.amountPaise > 0).toBe(true)
           if (input.method === 'PERCENTAGE') expect(sum(c.allocation.participants.map((p) => p.value!))).toBe(FULL_PERCENT_BASIS_POINTS)
           if (input.method === 'UNEQUAL') for (const p of c.allocation.participants) expect(p.amountPaise).toBe(p.value)
+        },
+      ),
+    )
+  })
+})
+
+/* ---------- Refunds ---------- */
+
+describe('splitRefund', () => {
+  it('divides a refund in proportion to what is still refundable to each person', () => {
+    // ₹300 back on the ₹900 dinner for three: ₹100 each.
+    expect(splitRefund(30_000, [
+      { participantId: 'hari', refundablePaise: 30_000 },
+      { participantId: 'rahul', refundablePaise: 30_000 },
+      { participantId: 'priya', refundablePaise: 30_000 },
+    ])).toEqual([10_000, 10_000, 10_000])
+    // Unequal shares: 2 : 1.
+    expect(splitRefund(900, [
+      { participantId: 'a', refundablePaise: 600 },
+      { participantId: 'b', refundablePaise: 300 },
+    ])).toEqual([600, 300])
+    // Some already refunded: what's left counts, not the original share.
+    expect(splitRefund(300, [
+      { participantId: 'a', refundablePaise: 100 },
+      { participantId: 'b', refundablePaise: 200 },
+    ])).toEqual([100, 200])
+  })
+
+  it('gives leftover paise to the largest remainders, then the lowest id, whatever the order', () => {
+    const claims = [
+      { participantId: 'c', refundablePaise: 1000 },
+      { participantId: 'a', refundablePaise: 1000 },
+      { participantId: 'b', refundablePaise: 1000 },
+    ]
+    expect(splitRefund(100, claims)).toEqual([33, 34, 33])
+    expect(splitRefund(100, [...claims].reverse())).toEqual([33, 34, 33])
+    expect(splitRefund(1, claims)).toEqual([0, 1, 0])
+  })
+
+  it('refunds everything that is left exactly', () => {
+    expect(splitRefund(3333, [
+      { participantId: 'a', refundablePaise: 1111 },
+      { participantId: 'b', refundablePaise: 2222 },
+    ])).toEqual([1111, 2222])
+  })
+
+  it('refuses amounts it can’t divide: nothing, more than is refundable, nobody, fractions', () => {
+    const one = [{ participantId: 'a', refundablePaise: 500 }]
+    expect(() => splitRefund(0, one)).toThrow(RangeError)
+    expect(() => splitRefund(1.5, one)).toThrow(RangeError)
+    expect(() => splitRefund(501, one)).toThrow(/more than is refundable/)
+    expect(() => splitRefund(100, [])).toThrow(/Nobody/)
+    expect(() => splitRefund(100, [{ participantId: 'a', refundablePaise: 0 }])).toThrow(RangeError)
+  })
+
+  it('divides exactly up to the expense limit (BigInt arithmetic)', () => {
+    expect(splitRefund(MAX_EXPENSE_PAISE, [
+      { participantId: 'a', refundablePaise: MAX_EXPENSE_PAISE - 1 },
+      { participantId: 'b', refundablePaise: 1 },
+    ])).toEqual([MAX_EXPENSE_PAISE - 1, 1])
+    const third = splitRefund(MAX_EXPENSE_PAISE, [
+      { participantId: 'a', refundablePaise: 3_333_333_334 },
+      { participantId: 'b', refundablePaise: 3_333_333_333 },
+      { participantId: 'c', refundablePaise: 3_333_333_333 },
+    ])
+    expect(third).toEqual([3_333_333_334, 3_333_333_333, 3_333_333_333])
+  })
+
+  it('always adds up, never gives anyone more than is refundable to them, and is fair to the paisa', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: 1, max: 1_000_000_000 }), { minLength: 1, maxLength: 12 }),
+        fc.integer({ min: 1, max: 1_000_000 }),
+        (refundable, seed) => {
+          const total = sum(refundable)
+          const amount = 1 + (seed % total)
+          const claims = refundable.map((r, i) => ({ participantId: `p${String(i).padStart(2, '0')}`, refundablePaise: r }))
+          const parts = splitRefund(amount, claims)
+          expect(sum(parts)).toBe(amount)
+          parts.forEach((p, i) => {
+            expect(Number.isSafeInteger(p) && p >= 0).toBe(true)
+            expect(p).toBeLessThanOrEqual(refundable[i]!)
+            // Within a paisa of the exact proportion.
+            const exact = (BigInt(amount) * BigInt(refundable[i]!)) / BigInt(total)
+            expect(BigInt(p) - exact >= 0n && BigInt(p) - exact <= 1n).toBe(true)
+          })
         },
       ),
     )

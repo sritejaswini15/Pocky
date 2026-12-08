@@ -1,5 +1,5 @@
 import type { InputHTMLAttributes, ReactNode } from 'react'
-import type { ExpenseMember } from '../../lib/expenses'
+import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_KEYS, type ExpenseCategory, type ExpenseMember } from '../../lib/expenses'
 import { CheckIcon } from '../icons'
 import { cx } from '../ui'
 
@@ -158,5 +158,31 @@ export function PersonChip({
       {detail && <span className="font-black tabular-nums">{detail}</span>}
       {pressed && <CheckIcon className="size-3.5" />}
     </button>
+  )
+}
+
+/** The categories as pills to pick one from. */
+export function CategoryPicker({ value, onChange, disabled, name }: { value: ExpenseCategory; onChange: (c: ExpenseCategory) => void; disabled?: boolean; name: string }) {
+  return (
+    <fieldset className="m-0 grid gap-1.5 border-0 p-0">
+      <legend className={cx(labelClass, 'mb-1.5 p-0')}>Category</legend>
+      <div className="flex flex-wrap gap-1.5">
+        {EXPENSE_CATEGORY_KEYS.map((key) => (
+          <label key={key} className="cursor-pointer">
+            <input type="radio" name={name} value={key} checked={value === key} onChange={() => onChange(key)} disabled={disabled} className="peer sr-only" />
+            <span
+              className={cx(
+                'inline-flex min-h-10 items-center gap-1.5 rounded-full border border-line bg-bg px-3 text-sm font-bold transition-colors hover:bg-chip',
+                'peer-checked:border-transparent peer-checked:bg-pink peer-checked:text-pinkink',
+                'peer-focus-visible:ring-2 peer-focus-visible:ring-bar peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-panel',
+              )}
+            >
+              <span aria-hidden="true">{EXPENSE_CATEGORIES[key].emoji}</span>
+              {EXPENSE_CATEGORIES[key].label}
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   )
 }

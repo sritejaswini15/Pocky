@@ -109,6 +109,64 @@ isOneToOne: false
       referencedColumns: ["id","group_id"]
     }
                   ]
+                },"expense_refund_shares": {
+                  Row: {
+                    "amount_paise": number,"expense_id": string,"group_id": string,"member_id": string,"refund_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"expense_id": string,"group_id": string,"member_id": string,"refund_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"expense_id"?: string,"group_id"?: string,"member_id"?: string,"refund_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_refund_shares_participant"
+      columns: ["expense_id","member_id"]
+isOneToOne: false
+      referencedRelation: "expense_participants"
+      referencedColumns: ["expense_id","member_id"]
+    },{
+      foreignKeyName: "expense_refund_shares_refund"
+      columns: ["refund_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expense_refunds"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"expense_refunds": {
+                  Row: {
+                    "amount_paise": number,"created_at": string,"creation_request_id": string | null,"expense_id": string,"group_id": string,"id": string,"note": string | null,"received_by": string,"recorded_by": string | null,"refund_date": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"created_at"?: string,"creation_request_id"?: string | null,"expense_id": string,"group_id": string,"id"?: string,"note"?: string | null,"received_by": string,"recorded_by"?: string | null,"refund_date": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"created_at"?: string,"creation_request_id"?: string | null,"expense_id"?: string,"group_id"?: string,"id"?: string,"note"?: string | null,"received_by"?: string,"recorded_by"?: string | null,"refund_date"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_refunds_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "expense_refunds_receiver_in_group"
+      columns: ["received_by","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "expense_refunds_recorded_by_fkey"
+      columns: ["recorded_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"expense_versions": {
                   Row: {
                     "created_at": string,"created_by": string | null,"expense_id": string,"expense_snapshot": NonNullable<Json>,"group_id": string,"id": string,"version_number": number
@@ -253,14 +311,14 @@ isOneToOne: false
                   ]
                 },"journal_entries": {
                   Row: {
-                    "description": string,"entry_date": string,"expense_id": string,"group_id": string,"id": number,"kind": string,"posted_at": string,"posted_by": string | null,"reverses_entry_id": number | null
+                    "description": string,"entry_date": string,"expense_id": string | null,"group_id": string,"id": number,"kind": string,"posted_at": string,"posted_by": string | null,"refund_id": string | null,"reverses_entry_id": number | null,"settlement_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "description": string,"entry_date": string,"expense_id": string,"group_id": string,"id"?: never,"kind": string,"posted_at"?: string,"posted_by"?: string | null,"reverses_entry_id"?: number | null
+                    "description": string,"entry_date": string,"expense_id"?: string | null,"group_id": string,"id"?: never,"kind": string,"posted_at"?: string,"posted_by"?: string | null,"refund_id"?: string | null,"reverses_entry_id"?: number | null,"settlement_id"?: string | null
                   }
                   Update: {
-                    "description"?: string,"entry_date"?: string,"expense_id"?: string,"group_id"?: string,"id"?: never,"kind"?: string,"posted_at"?: string,"posted_by"?: string | null,"reverses_entry_id"?: number | null
+                    "description"?: string,"entry_date"?: string,"expense_id"?: string | null,"group_id"?: string,"id"?: never,"kind"?: string,"posted_at"?: string,"posted_by"?: string | null,"refund_id"?: string | null,"reverses_entry_id"?: number | null,"settlement_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -282,11 +340,95 @@ isOneToOne: false
       referencedRelation: "profiles"
       referencedColumns: ["id"]
     },{
+      foreignKeyName: "journal_entries_refund"
+      columns: ["refund_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expense_refunds"
+      referencedColumns: ["id","group_id"]
+    },{
       foreignKeyName: "journal_entries_reverses"
       columns: ["reverses_entry_id","group_id"]
 isOneToOne: false
       referencedRelation: "journal_entries"
       referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "journal_entries_settlement"
+      columns: ["settlement_id","group_id"]
+isOneToOne: false
+      referencedRelation: "settlements"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"personal_expenses": {
+                  Row: {
+                    "amount_paise": number,"category": string,"created_at": string,"creation_request_id": string | null,"deleted_at": string | null,"description": string | null,"expense_date": string,"id": string,"status": string,"title": string,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"category": string,"created_at"?: string,"creation_request_id"?: string | null,"deleted_at"?: string | null,"description"?: string | null,"expense_date": string,"id"?: string,"status"?: string,"title": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"category"?: string,"created_at"?: string,"creation_request_id"?: string | null,"deleted_at"?: string | null,"description"?: string | null,"expense_date"?: string,"id"?: string,"status"?: string,"title"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "personal_expenses_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"personal_journal_entries": {
+                  Row: {
+                    "description": string,"entry_date": string,"id": number,"kind": string,"personal_expense_id": string,"posted_at": string,"reverses_entry_id": number | null,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "description": string,"entry_date": string,"id"?: never,"kind": string,"personal_expense_id": string,"posted_at"?: string,"reverses_entry_id"?: number | null,"user_id": string
+                  }
+                  Update: {
+                    "description"?: string,"entry_date"?: string,"id"?: never,"kind"?: string,"personal_expense_id"?: string,"posted_at"?: string,"reverses_entry_id"?: number | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "personal_journal_entries_expense"
+      columns: ["personal_expense_id","user_id"]
+isOneToOne: false
+      referencedRelation: "personal_expenses"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "personal_journal_entries_reverses"
+      columns: ["reverses_entry_id","user_id"]
+isOneToOne: false
+      referencedRelation: "personal_journal_entries"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "personal_journal_entries_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"personal_postings": {
+                  Row: {
+                    "account": string,"amount_paise": number,"entry_id": number,"id": number,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "account": string,"amount_paise": number,"entry_id": number,"id"?: never,"user_id": string
+                  }
+                  Update: {
+                    "account"?: string,"amount_paise"?: number,"entry_id"?: number,"id"?: never,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "personal_postings_entry"
+      columns: ["entry_id","user_id"]
+isOneToOne: false
+      referencedRelation: "personal_journal_entries"
+      referencedColumns: ["id","user_id"]
     }
                   ]
                 },"postings": {
@@ -329,6 +471,50 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"settlements": {
+                  Row: {
+                    "amount_paise": number,"created_at": string,"creation_request_id": string | null,"from_member_id": string,"group_id": string,"id": string,"note": string | null,"recorded_by": string | null,"resolved_at": string | null,"resolved_by": string | null,"settled_on": string,"status": string,"to_member_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"created_at"?: string,"creation_request_id"?: string | null,"from_member_id": string,"group_id": string,"id"?: string,"note"?: string | null,"recorded_by"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"settled_on": string,"status": string,"to_member_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"created_at"?: string,"creation_request_id"?: string | null,"from_member_id"?: string,"group_id"?: string,"id"?: string,"note"?: string | null,"recorded_by"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"settled_on"?: string,"status"?: string,"to_member_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "settlements_from_in_group"
+      columns: ["from_member_id","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "settlements_group_id_fkey"
+      columns: ["group_id"]
+isOneToOne: false
+      referencedRelation: "groups"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "settlements_recorded_by_fkey"
+      columns: ["recorded_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "settlements_resolved_by_fkey"
+      columns: ["resolved_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "settlements_to_in_group"
+      columns: ["to_member_id","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
                 }
           }
           Views: {
@@ -346,6 +532,12 @@ isOneToOne: false
 "add_group_member_by_user":
 { Args: { "p_group_id": string,"p_user_id": string }; Returns: string
                            },
+"cancel_settlement":
+{ Args: { "p_settlement_id": string }; Returns: undefined
+                           },
+"confirm_settlement":
+{ Args: { "p_settlement_id": string }; Returns: undefined
+                           },
 "create_group":
 { Args: { "p_description"?: string,"p_emoji": string,"p_name": string,"p_request_id": string,"p_theme": string }; Returns: string
                            },
@@ -354,8 +546,14 @@ isOneToOne: false
               "expires_at": string,"token": string
             }[]
                            },
+"decline_settlement":
+{ Args: { "p_settlement_id": string }; Returns: undefined
+                           },
 "delete_group":
 { Args: { "p_group_id": string }; Returns: undefined
+                           },
+"delete_personal_expense":
+{ Args: { "p_expense_id": string }; Returns: undefined
                            },
 "disable_group_invite_link":
 { Args: { "p_group_id": string }; Returns: undefined
@@ -383,6 +581,9 @@ isOneToOne: false
               "added_at": string,"added_by": string,"added_by_name": string,"avatar_emoji": string,"avatar_url": string,"full_name": string,"invite_expires_at": string,"joined_at": string,"left_at": string,"member_id": string,"phone": string,"phone_last4": string,"role": string,"status": string,"user_id": string
             }[]
                            },
+"get_personal_ledger":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
 "leave_group":
 { Args: { "p_group_id": string }; Returns: undefined
                            },
@@ -394,6 +595,9 @@ isOneToOne: false
 "post_group_message":
 { Args: { "p_body": string,"p_group_id": string,"p_request_id"?: string }; Returns: number
                            },
+"record_settlement":
+{ Args: { "p_amount_paise": number,"p_from_member": string,"p_group_id": string,"p_note"?: string,"p_request_id": string,"p_settled_on": string,"p_to_member": string }; Returns: string
+                           },
 "remove_group_member":
 { Args: { "p_member_id": string }; Returns: undefined
                            },
@@ -402,8 +606,14 @@ isOneToOne: false
               "invite_expires_at": string,"invite_token": string
             }[]
                            },
+"save_expense_refund":
+{ Args: { "p_amount_paise": number,"p_expense_id": string,"p_group_id": string,"p_note": string,"p_received_by": string,"p_refund_date": string,"p_request_id": string,"p_shares": Json,"p_user_id": string }; Returns: string
+                           },
 "save_group_expense":
 { Args: { "p_category": string,"p_description": string,"p_expense_date": string,"p_group_id": string,"p_items"?: Json,"p_paid_by": string,"p_participants": Json,"p_request_id": string,"p_split_type": string,"p_title": string,"p_total_paise": number,"p_user_id": string }; Returns: string
+                           },
+"save_personal_expense":
+{ Args: { "p_amount_paise": number,"p_category": string,"p_description": string,"p_expense_date": string,"p_expense_id": string,"p_request_id": string,"p_title": string }; Returns: string
                            },
 "set_group_archived":
 { Args: { "p_archived": boolean,"p_group_id": string }; Returns: undefined

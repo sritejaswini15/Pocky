@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
 import { useParams } from 'react-router'
 import { useAuth } from '../auth/context'
-import { DebtRow, ExpenseDetails, ledgerPath, NetPill, Signed, Stat } from '../components/ledger/LedgerParts'
+import { DebtRow, ExpenseDetails, ledgerPath, NetPill, PaymentRow, Signed, Stat } from '../components/ledger/LedgerParts'
+import { PaymentActions } from '../components/ledger/PaymentDialog'
 import { Avatar } from '../components/ui'
-import { EmptyState, SectionCard, SectionError, Skeleton, UnavailableState } from '../components/states'
+import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import type { Group } from '../lib/groups'
 import {
   entryLabel,
@@ -50,7 +51,7 @@ export function MemberLedgerPage() {
         </div>
       )}
       {ledger.status === 'error' && <SectionError message={ledger.message} onRetry={ledger.retry} />}
-      {ledger.status === 'ready' && ledger.data && member && <MemberLedger group={group} ledger={ledger.data} member={member} />}
+      {ledger.status === 'ready' && ledger.data && member && <MemberLedger group={group} ledger={ledger.data} member={member} refresh={ledger.refresh} />}
       {ledger.status === 'ready' && !(ledger.data && member) && (
         <SectionCard id="member-ledger-missing" title="We couldn't find that member">
           <EmptyState emoji="🧭" title="This member isn't in the group's ledger">
@@ -62,7 +63,7 @@ export function MemberLedgerPage() {
   )
 }
 
-function MemberLedger({ group, ledger, member }: { group: Group; ledger: GroupLedger; member: LedgerMember }) {
+function MemberLedger({ group, ledger, member, refresh }: { group: Group; ledger: GroupLedger; member: LedgerMember; refresh: () => void }) {
   const { user } = useAuth()
   const me = user?.id ?? null
   const nameOf = useMemo(() => namer(ledger, me), [ledger, me])
@@ -72,6 +73,7 @@ function MemberLedger({ group, ledger, member }: { group: Group; ledger: GroupLe
   const their = you ? 'your' : `${name}'s`
   const Their = you ? 'Your' : `${name}'s`
   const p = m.position
+  const myMemberId = ledger.members.find((x) => x.userId === me && x.status === 'active')?.memberId ?? null
 
   return (
     <div className="grid gap-[18px]">
@@ -101,12 +103,24 @@ function MemberLedger({ group, ledger, member }: { group: Group; ledger: GroupLe
           <Stat label={you ? 'You owe' : `${name} owes`} caption={countLabel(m.theyOwe.length, 'person', 'people')}>
             {formatPaise(m.theyOwePaise)}
           </Stat>
+          {p.settledPaise !== 0 && (
+            <Stat label="Settled" caption="Paid to others − paid by others">
+              <Signed paise={p.settledPaise} />
+            </Stat>
+          )}
           <Stat label="Net balance" caption="Settled when it's ₹0">
             <Signed paise={p.balancePaise} className="font-black" />
           </Stat>
         </ul>
         <p className="mt-3 mb-0 text-sm" data-testid="balance-equation">
-          <b>{formatPaise(p.paidPaise)}</b> paid − <b>{formatPaise(p.sharePaise)}</b> in shares = <b>{formatSigned(p.balancePaise)}</b>
+          <b>{formatPaise(p.paidPaise)}</b> paid − <b>{formatPaise(p.sharePaise)}</b> in shares
+          {p.settledPaise !== 0 && (
+            <>
+              {' '}
+              {p.settledPaise > 0 ? '+' : '−'} <b>{formatPaise(Math.abs(p.settledPaise))}</b> settled
+            </>
+          )}{' '}
+          = <b>{formatSigned(p.balancePaise)}</b>
           {' · '}
           <span className="text-mute">
             owed {formatPaise(m.owedToThemPaise)} − owing {formatPaise(m.theyOwePaise)} = {formatSigned(m.owedToThemPaise - m.theyOwePaise)}
@@ -114,7 +128,11 @@ function MemberLedger({ group, ledger, member }: { group: Group; ledger: GroupLe
         </p>
       </SectionCard>
 
-      <SectionCard id="member-statement" title="Statement" subtitle={`Every posting on ${their} account, in the order it was made`}>
+      <SectionCard
+        id="member-statement"
+        title="Statement"
+        subtitle={`Every posting on ${their} account, in the order it was made. Paid: money put in (bills, payments), less money got back; share: shares, less refunds on them.`}
+      >
         {m.statement.length === 0 ? (
           <EmptyState emoji="📒" title="Nothing posted yet" compact>
             {you ? 'Your' : `${name}'s`} account starts at {formatPaise(0)}; entries appear here as expenses involving {you ? 'you' : 'them'} are approved.
@@ -153,9 +171,10 @@ function MemberLedger({ group, ledger, member }: { group: Group; ledger: GroupLe
                   <td className="py-2 text-right tabular-nums">{formatPaise(0)}</td>
                 </tr>
                 {m.statement.map((line) => {
-                  const label = entryLabel(ledger, line.entry)
-                  const paid = line.postings.filter((x) => x.kind === 'paid').reduce((s, x) => s + x.amountPaise, 0)
-                  const share = line.postings.filter((x) => x.kind === 'share').reduce((s, x) => s + x.amountPaise, 0)
+                  const label = entryLabel(ledger, line.entry, nameOf)
+                  const isShare = (kind: string) => kind === 'share' || kind === 'refund_share'
+                  const paid = line.postings.filter((x) => !isShare(x.kind)).reduce((s, x) => s + x.amountPaise, 0)
+                  const share = line.postings.filter((x) => isShare(x.kind)).reduce((s, x) => s + x.amountPaise, 0)
                   return (
                     <tr key={line.entry.id} className="border-t border-line align-top">
                       <td className="py-2 pr-2 whitespace-nowrap text-mute">{formatLedgerDate(line.entry.entryDate)}</td>
@@ -262,11 +281,60 @@ function MemberLedger({ group, ledger, member }: { group: Group; ledger: GroupLe
         </SectionCard>
       </div>
 
-      <SectionCard id="member-settlements" title="Settlements" subtitle="Payments between members">
-        <UnavailableState feature="settlements" emoji="🤝" title="No settlements yet">
-          Payments made to settle up will be listed here and posted to the books like expenses.
-        </UnavailableState>
-      </SectionCard>
+      <div className="grid items-start gap-[18px] lg:grid-cols-2">
+        <SectionCard id="member-settlements" title="Settlements" subtitle={`Payments ${you ? 'you' : name} made or received, newest first`}>
+          {m.payments.length === 0 ? (
+            <EmptyState emoji="🤝" title="No payments yet" compact>
+              Payments to settle up are listed here once they're recorded, and count once confirmed.
+            </EmptyState>
+          ) : (
+            <ul className="m-0 grid list-none gap-2 p-0">
+              {m.payments.map(({ settlement }) => (
+                <li key={settlement.id}>
+                  <PaymentRow
+                    ledger={ledger}
+                    settlement={settlement}
+                    nameOf={nameOf}
+                    highlight={member.memberId}
+                    actions={
+                      <PaymentActions
+                        settlement={settlement}
+                        myMemberId={myMemberId}
+                        myUserId={me}
+                        payerName={nameOf(settlement.fromId)}
+                        onDone={refresh}
+                        disabled={group.status !== 'active'}
+                      />
+                    }
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
+
+        <SectionCard id="member-refunds" title="Refunds" subtitle={`Money back on expenses ${you ? 'you were' : `${name} was`} in, or that ${you ? 'you' : 'they'} got back`}>
+          {m.refunds.length === 0 ? (
+            <EmptyState emoji="↩️" title="No refunds" compact />
+          ) : (
+            <ul className="m-0 grid list-none gap-2 p-0">
+              {m.refunds.map(({ refund, expense, entry, receivedPaise, partPaise }) => (
+                <li key={refund.id} className="flex items-start justify-between gap-3 rounded-xl border border-line bg-bg px-3 py-2.5 text-sm">
+                  <span className="min-w-0">
+                    <span className="block font-extrabold">Refund: {expense?.title ?? entry.description.replace(/^Refund: /, '')}</span>
+                    <span className="block text-[13px] text-mute">
+                      {formatLedgerDate(refund.date)} · {formatPaise(refund.amountPaise)} back, received by {nameOf(refund.receivedBy) === 'You' ? 'you' : nameOf(refund.receivedBy)} · Entry #{entry.id}
+                    </span>
+                    {receivedPaise > 0 && <span className="block text-[13px] text-mute">Got back {formatPaise(receivedPaise)}</span>}
+                    {partPaise > 0 && <span className="block text-[13px] text-mute">{formatPaise(partPaise)} off {their} share</span>}
+                  </span>
+                  <Signed paise={partPaise - receivedPaise} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
+      </div>
     </div>
   )
 }

@@ -16,7 +16,7 @@ const at = () => screen.getByTestId('location').textContent
 const PAGES: [link: string, path: string, heading: RegExp][] = [
   ['Groups', '/app/groups', /^Groups$/],
   ['Expenses', '/app/expenses', /^Expenses$/],
-  ['Ledgers', '/app/ledgers', /^Ledgers$/],
+  ['Ledgers', '/app/ledgers', /^Your ledger$/],
   ['Settlements', '/app/settlements', /^Settlements$/],
   ['Insights', '/app/insights', /^Insights$/],
   ['Inbox', '/app/inbox', /^Inbox$/],

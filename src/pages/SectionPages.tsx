@@ -50,34 +50,6 @@ function ComingSoonSection({
   )
 }
 
-export function ExpensesPage() {
-  return (
-    <ComingSoonSection
-      title="Expenses"
-      kicker="Every rupee, accounted for"
-      emoji="🧾"
-      tint={TINTS.peach}
-      feature="expenses"
-      heading="Expenses are on their way"
-      description="Log personal and shared expenses, split them exactly to the paisa, and keep receipts alongside."
-    />
-  )
-}
-
-export function SettlementsPage() {
-  return (
-    <ComingSoonSection
-      title="Settlements"
-      kicker="Getting even"
-      emoji="🤝"
-      tint={TINTS.mint}
-      feature="settlements"
-      heading="Settlements are on their way"
-      description="See who pays whom to settle up, and record payments when money changes hands."
-    />
-  )
-}
-
 export function InboxPage() {
   return (
     <ComingSoonSection

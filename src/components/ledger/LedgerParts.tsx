@@ -5,16 +5,21 @@ import {
   entryInForce,
   entryPayer,
   explainExpense,
+  explainRefund,
   expenseHistory,
   formatLedgerDate,
   formatSigned,
   paiseLabel,
+  paymentTitle,
   reversalReason,
+  sourceEntryInForce,
   type Debt,
   type GroupLedger,
   type JournalEntry,
   type LedgerExpense,
   type LedgerMember,
+  type LedgerSettlement,
+  type PostingKind,
 } from '../../lib/ledger'
 import { formatPaise } from '../../lib/money'
 import { ChevronRightIcon } from '../icons'
@@ -67,6 +72,21 @@ export function MemberChip({ member, name, note, size = 'sm' }: { member: Ledger
 const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
 
 /**
+ * Why an entry made `from` owe `to` more (`adds`), or less: "Rahul's share of what you paid",
+ * "You paid Rahul", "Hari got money back on your share".
+ */
+function debtSourceText(kind: Debt['sources'][number]['kind'], adds: boolean, from: string, to: string): string {
+  const subject = (name: string) => (name === 'You' ? 'you' : name)
+  const possessive = (name: string) => (name === 'You' ? 'your' : `${name}'s`)
+  // The entry made `debtor` owe `creditor`.
+  const [debtor, creditor] = adds ? [from, to] : [to, from]
+  if (kind === 'settlement') return `${creditor} paid ${subject(debtor)}`
+  if (kind === 'refund') return `${debtor} got money back on ${possessive(creditor)} share`
+  const text = `${possessive(debtor)} share of what ${subject(creditor)} paid`
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/**
  * One expense, opening to show everything behind it: each person's share and how it was worked
  * out, the journal entry it posted (or that it isn't posted while pending), and its corrections.
  */
@@ -75,12 +95,15 @@ export function ExpenseDetails({
   expense,
   nameOf,
   highlight,
+  actions,
 }: {
   ledger: GroupLedger
   expense: LedgerExpense
   nameOf: (memberId: string) => string
   /** A member whose line to pick out. */
   highlight?: string
+  /** Buttons at the bottom (e.g. recording a refund). */
+  actions?: ReactNode
 }) {
   const category = EXPENSE_CATEGORIES[expense.category]
   const explanation = explainExpense(expense)
@@ -88,6 +111,8 @@ export function ExpenseDetails({
   const history = expenseHistory(ledger, expense.id)
   const pending = expense.status === 'pending'
   const leftovers = explanation.people.filter((p) => p.leftoverPaise > 0)
+  const refunds = ledger.refunds.filter((r) => r.expenseId === expense.id)
+  const refunded = refunds.reduce((sum, r) => sum + r.amountPaise, 0)
 
   return (
     <details className="group rounded-xl border border-line bg-bg" data-expense={expense.id}>
@@ -99,6 +124,7 @@ export function ExpenseDetails({
           <span className="block truncate font-extrabold">{expense.title}</span>
           <span className="block text-[13px] text-mute">
             {formatLedgerDate(expense.expenseDate)} · Paid by {nameOf(expense.paidBy) === 'You' ? 'you' : nameOf(expense.paidBy)} · {people(expense.participants.length)}
+            {refunded > 0 && ` · ${formatPaise(refunded)} back`}
           </span>
         </span>
         <span className="flex shrink-0 flex-col items-end gap-0.5">
@@ -174,6 +200,62 @@ export function ExpenseDetails({
           )}
         </div>
 
+        {refunds.length > 0 && (
+          <div>
+            <h4 className="m-0 text-[13px] font-extrabold tracking-wide text-mute uppercase">Refunds</h4>
+            <ul className="mt-1 mb-0 grid list-none gap-3 p-0">
+              {refunds.map((r) => {
+                const entry = sourceEntryInForce(ledger, 'refund', r.id)
+                const parts = explainRefund(ledger, r, expense)
+                return (
+                  <li key={r.id} className="grid gap-1.5" data-refund={r.id}>
+                    <p className="m-0">
+                      <b>{formatPaise(r.amountPaise)} back</b> on {formatLedgerDate(r.date)}, received by {nameOf(r.receivedBy) === 'You' ? 'you' : nameOf(r.receivedBy)}
+                      {r.note ? <span className="text-mute"> · “{r.note}”</span> : null}
+                    </p>
+                    <table className="w-full border-collapse text-left">
+                      <caption className="sr-only">Who the refund of {formatPaise(r.amountPaise)} is for</caption>
+                      <thead>
+                        <tr className="text-[12px] text-mute">
+                          <th scope="col" className="py-1 pr-2 font-bold">
+                            Person
+                          </th>
+                          <th scope="col" className="py-1 pr-2 font-bold">
+                            Worked out as
+                          </th>
+                          <th scope="col" className="py-1 text-right font-bold">
+                            Off their share
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {parts.map((p) => (
+                          <tr key={p.memberId} className={cx('border-t border-line align-top', p.memberId === highlight && 'bg-chip')}>
+                            <th scope="row" className="py-1.5 pr-2 font-extrabold">
+                              {nameOf(p.memberId)}
+                            </th>
+                            <td className="py-1.5 pr-2 text-mute">
+                              {p.refundablePaise === null
+                                ? '—'
+                                : `${formatPaise(r.amountPaise)} in proportion to ${formatPaise(p.refundablePaise)} still refundable`}
+                            </td>
+                            <td className="py-1.5 text-right font-extrabold tabular-nums">{formatPaise(p.amountPaise)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {entry ? (
+                      <EntryPostings entry={entry} nameOf={nameOf} highlight={highlight} />
+                    ) : (
+                      <p className="m-0 text-mute">Not in the books while the expense isn't approved.</p>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
+
         {history.length > 1 && (
           <div>
             <h4 className="m-0 text-[13px] font-extrabold tracking-wide text-mute uppercase">Corrections</h4>
@@ -192,6 +274,7 @@ export function ExpenseDetails({
           {expense.createdByName ? `Added by ${expense.createdByName}` : 'Added'} on {new Date(expense.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
           {expense.status === 'approved' ? ' · Approved' : ' · Pending approval'}
         </p>
+        {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
       </div>
     </details>
   )
@@ -203,8 +286,18 @@ function historyText(ledger: GroupLedger, entry: JournalEntry): string {
   if (entry.kind === 'reversal') {
     return `${posted}: undid entry #${entry.reversesEntryId}${reversalReason(ledger, entry) === 'changed' ? ' (the expense was changed)' : ' (no longer approved)'}`
   }
-  const inForce = entryInForce(ledger, entry.expenseId)?.id === entry.id
+  const inForce = entry.expenseId !== null && entryInForce(ledger, entry.expenseId)?.id === entry.id
   return `${posted}: posted ${formatPaise(total)}${inForce ? ' (in force)' : ''}`
+}
+
+/** How each kind of posting reads in a journal entry. */
+export const POSTING_LABELS: Record<PostingKind, string> = {
+  paid: 'Paid the bill (credit)',
+  share: 'Their share (debit)',
+  payment_sent: 'Paid to settle up (credit)',
+  payment_received: 'Was paid (debit)',
+  refund_received: 'Got the refund (debit)',
+  refund_share: 'Their part of the refund (credit)',
 }
 
 /** A journal entry's postings, which add up to zero. */
@@ -239,7 +332,7 @@ export function EntryPostings({ entry, nameOf, highlight }: { entry: JournalEntr
               <th scope="row" className="py-1.5 pr-2 font-extrabold">
                 {nameOf(p.memberId)}
               </th>
-              <td className="py-1.5 pr-2 text-mute">{p.kind === 'paid' ? 'Paid the bill (credit)' : 'Their share (debit)'}</td>
+              <td className="py-1.5 pr-2 text-mute">{POSTING_LABELS[p.kind]}</td>
               <td className="py-1.5 text-right">
                 <Signed paise={p.amountPaise} />
               </td>
@@ -265,6 +358,73 @@ export function EntryPostings({ entry, nameOf, highlight }: { entry: JournalEntr
   )
 }
 
+const PAYMENT_STATUS: Record<LedgerSettlement['status'], { label: string; className: string }> = {
+  pending: { label: 'Waiting to be confirmed', className: 'border border-dashed border-mute/60 text-ink' },
+  confirmed: { label: 'Confirmed', className: 'bg-good text-goodi' },
+  declined: { label: 'Declined', className: 'bg-bad text-badi' },
+  cancelled: { label: 'Cancelled', className: 'bg-chip text-mute' },
+}
+
+export function PaymentStatusBadge({ status }: { status: LedgerSettlement['status'] }) {
+  return <span className={cx('rounded-md px-1.5 text-[11px] font-extrabold whitespace-nowrap', PAYMENT_STATUS[status].className)}>{PAYMENT_STATUS[status].label}</span>
+}
+
+/**
+ * A payment between two members, opening to show who recorded it, who confirmed (or declined or
+ * cancelled) it, and the entry it posted once confirmed. `actions`: confirm, decline or cancel.
+ */
+export function PaymentRow({
+  ledger,
+  settlement,
+  nameOf,
+  highlight,
+  actions,
+}: {
+  ledger: Pick<GroupLedger, 'entries'>
+  settlement: LedgerSettlement
+  nameOf: (memberId: string) => string
+  highlight?: string
+  actions?: ReactNode
+}) {
+  const entry = settlement.status === 'confirmed' ? sourceEntryInForce(ledger, 'settlement', settlement.id) : null
+  const when = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+  const resolution =
+    settlement.status === 'confirmed'
+      ? `Confirmed${settlement.resolvedByName ? ` by ${settlement.resolvedByName}` : ''}`
+      : settlement.status === 'declined'
+        ? `Declined${settlement.resolvedByName ? ` by ${settlement.resolvedByName}` : ''}: it never arrived, so it doesn't count`
+        : settlement.status === 'cancelled'
+          ? `Cancelled${settlement.resolvedByName ? ` by ${settlement.resolvedByName}` : ''}, so it doesn't count`
+          : `Waiting for ${nameOf(settlement.toId) === 'You' ? 'you' : nameOf(settlement.toId)} to confirm it. It doesn't count until then.`
+  return (
+    <details className="group rounded-xl border border-line bg-bg" data-settlement={settlement.id}>
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 rounded-xl px-3 py-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bar [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-chip text-lg">
+          🤝
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-extrabold">{paymentTitle(settlement, nameOf)}</span>
+          <span className="block text-[13px] text-mute">{formatLedgerDate(settlement.date)}</span>
+        </span>
+        <span className="flex shrink-0 flex-col items-end gap-0.5">
+          <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(settlement.amountPaise)}</b>
+          <PaymentStatusBadge status={settlement.status} />
+        </span>
+        <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-mute transition-transform group-open:rotate-90" />
+      </summary>
+      <div className="grid gap-3 border-t border-line px-3 py-3 text-sm">
+        {settlement.note && <p className="m-0 text-mute">“{settlement.note}”</p>}
+        <p className="m-0">
+          Recorded by {settlement.recordedByName ?? 'a member'} on {when(settlement.createdAt)}. {resolution}
+          {settlement.resolvedAt && settlement.status !== 'pending' ? ` (${when(settlement.resolvedAt)}).` : ''}
+        </p>
+        {entry && <EntryPostings entry={entry} nameOf={nameOf} highlight={highlight} />}
+        {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+      </div>
+    </details>
+  )
+}
+
 function StatusBadge({ status }: { status: LedgerExpense['status'] }) {
   return status === 'approved' ? (
     <span className="rounded-md bg-good px-1.5 text-[11px] font-extrabold text-goodi">Approved</span>
@@ -282,11 +442,14 @@ export function DebtRow({
   nameOf,
   perspective,
   groupId,
+  action,
 }: {
   debt: Debt
   nameOf: (memberId: string) => string
   perspective?: string
   groupId: string
+  /** e.g. recording a payment to settle it. */
+  action?: ReactNode
 }) {
   const from = nameOf(debt.fromId)
   const to = nameOf(debt.toId)
@@ -308,9 +471,7 @@ export function DebtRow({
               <li key={`${s.entryId}`} className="flex justify-between gap-3">
                 <span className="min-w-0">
                   {s.title} <span className="text-mute">· {formatLedgerDate(s.date)}</span>
-                  <span className="block text-[12px] text-mute">
-                    {s.amountPaise > 0 ? `${possessive(from)} share of what ${subject(to)} paid` : `${possessive(to)} share of what ${subject(from)} paid`}
-                  </span>
+                  <span className="block text-[12px] text-mute">{debtSourceText(s.kind, s.amountPaise > 0, from, to)}</span>
                 </span>
                 <Signed paise={s.amountPaise} />
               </li>
@@ -321,6 +482,7 @@ export function DebtRow({
               Open {nameOf(other) === 'You' ? 'your' : possessive(nameOf(other))} ledger
             </Link>
           )}
+          {action && <div className="mt-2 flex flex-wrap gap-2">{action}</div>}
         </div>
       </details>
     </li>

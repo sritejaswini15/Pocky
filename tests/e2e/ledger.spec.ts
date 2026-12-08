@@ -153,7 +153,7 @@ test('every member can open the books and follow how their balance was worked ou
   await expect(rahulOwes.locator('summary')).toHaveText(['You owe Hari Menon₹300'])
   await rahulOwes.locator('summary').click()
   await expect(rahulOwes).toContainText('Your share of what Hari Menon paid')
-  await expect(rahul.getByRole('region', { name: 'Settlements' })).toContainText('No settlements yet')
+  await expect(rahul.getByRole('region', { name: 'Settlements' })).toContainText('No payments yet')
 
   // A correction from Studio: Rahul had less, Priya more. Nothing is rewritten: the entry is
   // reversed and posted again, and both open ledgers follow without reloading.
@@ -229,7 +229,7 @@ test('every member can open the books and follow how their balance was worked ou
 
   // Everywhere else Hari's balance shows, it's the same figure.
   await page.goto('/app/ledgers')
-  await expect(page.getByRole('region', { name: "Your groups' ledgers" }).getByRole('listitem')).toHaveText([/Goa Trip₹900 spent · 2 membersYou get ₹600$/])
+  await expect(page.getByRole('region', { name: 'Group ledgers' }).getByRole('listitem')).toHaveText([/Goa Trip₹900 spent · 2 membersYou get ₹600$/])
   await page.goto('/app')
   await expect(page.getByRole('listitem').filter({ hasText: 'You are owed' })).toContainText('₹600')
 

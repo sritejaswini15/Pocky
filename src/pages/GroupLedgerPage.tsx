@@ -1,13 +1,15 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { useAuth } from '../auth/context'
 import { ArrowLeftIcon, ChevronRightIcon, PlusIcon } from '../components/icons'
-import { DebtRow, ExpenseDetails, memberLedgerPath, MemberChip, NetPill, Signed, Stat } from '../components/ledger/LedgerParts'
+import { DebtRow, ExpenseDetails, memberLedgerPath, MemberChip, NetPill, PaymentRow, Signed, Stat } from '../components/ledger/LedgerParts'
+import { PaymentActions, RecordPaymentDialog, type PaymentPerson } from '../components/ledger/PaymentDialog'
+import { RefundDialog } from '../components/ledger/RefundDialog'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState, SectionCard, SectionError, Skeleton, UnavailableState } from '../components/states'
-import { arrivesWith } from '../data/features'
+import { Button } from '../components/ui'
 import type { Group } from '../lib/groups'
-import { debts, ledgerTotals, memberStatusNote, namer, positions, type GroupLedger } from '../lib/ledger'
+import { debts, ledgerTotals, memberStatusNote, namer, positions, refundable, type Debt, type GroupLedger, type LedgerExpense } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
 import { usePageTitle } from '../lib/usePageTitle'
 import { useGroupContext } from './groupContext'
@@ -28,13 +30,14 @@ export function GroupLedgerPage() {
       <BackToGroup group={group} />
       <PageHeader kicker="Group ledger" title={group.name}>
         <p className="mt-1 mb-0 max-w-2xl text-[15px] text-mute">
-          Every balance here adds up the group's journal: each approved expense credits whoever paid and debits everyone's share. Changes are
-          posted as new entries that undo the old ones, so nothing is ever rewritten.
+          Every balance here adds up the group's journal: each approved expense credits whoever paid and debits everyone's share, and each
+          confirmed payment and refund is an entry of its own. Changes are posted as new entries that undo the old ones, so nothing is ever
+          rewritten.
         </p>
       </PageHeader>
       {ledger.status === 'loading' && <LedgerSkeleton />}
       {ledger.status === 'error' && <SectionError message={ledger.message} onRetry={ledger.retry} />}
-      {ledger.status === 'ready' && ledger.data && <Ledger group={group} ledger={ledger.data} />}
+      {ledger.status === 'ready' && ledger.data && <Ledger group={group} ledger={ledger.data} refresh={ledger.refresh} />}
       {ledger.status === 'ready' && !ledger.data && (
         <SectionCard id="ledger-missing" title="We couldn't open this ledger">
           <EmptyState emoji="🧭" title="This group's ledger isn't available">
@@ -54,7 +57,7 @@ export function BackToGroup({ group, to, label }: { group: Group; to?: string; l
   )
 }
 
-function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
+function Ledger({ group, ledger, refresh }: { group: Group; ledger: GroupLedger; refresh: () => void }) {
   const { user } = useAuth()
   const me = user?.id ?? null
   const nameOf = useMemo(() => namer(ledger, me), [ledger, me])
@@ -63,9 +66,20 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
   const owed = useMemo(() => debts(ledger), [ledger])
   const approved = ledger.expenses.filter((e) => e.status === 'approved')
   const pending = ledger.expenses.filter((e) => e.status === 'pending')
-  const myMember = ledger.members.find((m) => m.userId === me) ?? null
+  const myMember = ledger.members.find((m) => m.userId === me && m.status === 'active') ?? null
   const myBalance = myMember ? (byMember.get(myMember.memberId)?.balancePaise ?? 0) : 0
   const outstanding = owed.reduce((sum, d) => sum + d.amountPaise, 0)
+  const writable = group.status === 'active' && myMember !== null
+  const anySettled = [...byMember.values()].some((p) => p.settledPaise !== 0)
+  // Who you can record a payment with: the group's current and invited members.
+  const payees: PaymentPerson[] = ledger.members
+    .filter((m) => (m.status === 'active' || m.status === 'pending') && m.memberId !== myMember?.memberId)
+    .map((m) => ({ memberId: m.memberId, name: nameOf(m.memberId), invited: m.status === 'pending' }))
+  const [paying, setPaying] = useState<{ open: boolean; initial?: { direction: 'paid' | 'received'; otherId: string; amountPaise: number } }>({ open: false })
+  const [refunding, setRefunding] = useState<LedgerExpense | null>(null)
+  const settleUp = (d: Debt) =>
+    setPaying({ open: true, initial: { direction: d.fromId === myMember?.memberId ? 'paid' : 'received', otherId: d.fromId === myMember?.memberId ? d.toId : d.fromId, amountPaise: d.amountPaise } })
+  const canRefund = (e: LedgerExpense) => writable && e.status === 'approved' && refundable(ledger, e).some((r) => r.leftPaise > 0)
   // Current and invited members always; past members only while they have something in the books.
   const rows = ledger.members.filter((m) => {
     const p = byMember.get(m.memberId)
@@ -76,16 +90,24 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
     <div className="grid gap-[18px]">
       <SectionCard id="ledger-overview" title="Group overview" subtitle="Approved expenses only; pending ones are listed separately">
         <ul className="m-0 grid list-none grid-cols-2 gap-2.5 p-0 md:grid-cols-4">
-          <Stat label="Approved spending" caption={countLabel(totals.approvedCount, 'approved expense')}>
+          <Stat
+            label="Approved spending"
+            caption={`${countLabel(totals.approvedCount, 'approved expense')}${totals.refundedPaise ? ` · ${formatPaise(totals.refundedPaise)} refunded` : ''}`}
+          >
             {formatPaise(totals.approvedPaise)}
           </Stat>
           <Stat label="Pending expenses" caption={pending.length ? `${countLabel(totals.pendingCount, 'expense')} awaiting approval` : 'None awaiting approval'}>
             {formatPaise(totals.pendingPaise)}
           </Stat>
-          <Stat label="Outstanding settlements" caption={owed.length ? countLabel(owed.length, 'payment') + ' to settle' : 'Everyone is settled up'}>
+          <Stat
+            label="Outstanding settlements"
+            caption={`${owed.length ? countLabel(owed.length, 'payment') + ' to settle' : 'Everyone is settled up'}${
+              totals.pendingPaymentsCount ? ` · ${countLabel(totals.pendingPaymentsCount, 'payment')} awaiting confirmation` : ''
+            }`}
+          >
             {formatPaise(outstanding)}
           </Stat>
-          <Stat label="Your balance" caption={myMember ? 'Paid minus your shares' : undefined}>
+          <Stat label="Your balance" caption={myMember ? (anySettled ? 'Paid − your shares + settled' : 'Paid minus your shares') : undefined}>
             {myMember ? <NetPill paise={myBalance} you className="text-[15px]" /> : '—'}
           </Stat>
         </ul>
@@ -108,6 +130,11 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
                     <th scope="col" className="py-1.5 pr-2 text-right font-bold">
                       Share
                     </th>
+                    {anySettled && (
+                      <th scope="col" className="py-1.5 pr-2 text-right font-bold">
+                        Settled
+                      </th>
+                    )}
                     <th scope="col" className="py-1.5 text-right font-bold">
                       Balance
                     </th>
@@ -115,7 +142,7 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
                 </thead>
                 <tbody>
                   {rows.map((m) => {
-                    const p = byMember.get(m.memberId) ?? { paidPaise: 0, sharePaise: 0, balancePaise: 0 }
+                    const p = byMember.get(m.memberId) ?? { paidPaise: 0, sharePaise: 0, settledPaise: 0, balancePaise: 0 }
                     return (
                       <tr key={m.memberId} className="border-t border-line">
                         <th scope="row" className="py-2 pr-2 text-left font-normal">
@@ -130,6 +157,11 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
                         </th>
                         <td className="py-2 pr-2 text-right tabular-nums">{formatPaise(p.paidPaise)}</td>
                         <td className="py-2 pr-2 text-right tabular-nums">{formatPaise(p.sharePaise)}</td>
+                        {anySettled && (
+                          <td className="py-2 pr-2 text-right">
+                            <Signed paise={p.settledPaise} />
+                          </td>
+                        )}
                         <td className="py-2 text-right">
                           <Signed paise={p.balancePaise} />
                         </td>
@@ -144,14 +176,16 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
                     </th>
                     <td className="py-2 pr-2 text-right font-extrabold tabular-nums">{formatPaise(sumOf(byMember, 'paidPaise'))}</td>
                     <td className="py-2 pr-2 text-right font-extrabold tabular-nums">{formatPaise(sumOf(byMember, 'sharePaise'))}</td>
+                    {anySettled && <td className="py-2 pr-2 text-right font-extrabold tabular-nums">{formatPaise(0)}</td>}
                     <td className="py-2 text-right font-extrabold tabular-nums">{formatPaise(totals.balancesPaise)}</td>
                   </tr>
                 </tfoot>
               </table>
             </div>
             <p className="mt-2 mb-0 text-[13px] text-mute">
-              Balance = paid − share. Everything paid is someone's share, so the balances always add up to {formatPaise(0)}. Open a member to see
-              every entry behind their balance.
+              Balance = paid − share{anySettled ? ' + settled' : ''}. Everything paid is someone's share{anySettled ? ' and every payment is someone else’s receipt' : ''}, so
+              the balances always add up to {formatPaise(0)}. Paid and share are net of refunds. Open a member to see every entry behind their
+              balance.
             </p>
           </SectionCard>
 
@@ -178,7 +212,18 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
               <ul className="m-0 grid list-none gap-2 p-0">
                 {approved.map((e) => (
                   <li key={e.id}>
-                    <ExpenseDetails ledger={ledger} expense={e} nameOf={nameOf} />
+                    <ExpenseDetails
+                      ledger={ledger}
+                      expense={e}
+                      nameOf={nameOf}
+                      actions={
+                        canRefund(e) ? (
+                          <Button onClick={() => setRefunding(e)} className="min-h-9 px-3 text-sm">
+                            Record a refund
+                          </Button>
+                        ) : undefined
+                      }
+                    />
                   </li>
                 ))}
               </ul>
@@ -187,7 +232,18 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
         </div>
 
         <div className="grid min-w-0 gap-[18px]">
-          <SectionCard id="ledger-settlements" title="Outstanding settlements" subtitle="Who owes whom, from the expenses between them">
+          <SectionCard
+            id="ledger-settlements"
+            title="Outstanding settlements"
+            subtitle="Who owes whom, from the expenses, payments and refunds between them"
+            action={
+              writable && payees.length > 0 ? (
+                <Button onClick={() => setPaying({ open: true })} className="min-h-9 shrink-0 px-3 text-sm">
+                  Record a payment
+                </Button>
+              ) : undefined
+            }
+          >
             {owed.length === 0 ? (
               <EmptyState emoji="🤝" title="Nobody owes anybody" compact>
                 {approved.length ? 'Every approved expense is evened out.' : 'Debts appear here as expenses are added.'}
@@ -195,13 +251,56 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
             ) : (
               <ul className="m-0 grid list-none gap-2 p-0">
                 {owed.map((d) => (
-                  <DebtRow key={`${d.fromId}-${d.toId}`} debt={d} nameOf={nameOf} groupId={group.id} />
+                  <DebtRow
+                    key={`${d.fromId}-${d.toId}`}
+                    debt={d}
+                    nameOf={nameOf}
+                    groupId={group.id}
+                    action={
+                      writable && myMember && (d.fromId === myMember.memberId || d.toId === myMember.memberId) ? (
+                        <Button onClick={() => settleUp(d)} className="min-h-9 px-3 text-sm">
+                          {d.fromId === myMember.memberId ? `Record paying ${nameOf(d.toId)}` : `Record ${nameOf(d.fromId)}'s payment`}
+                        </Button>
+                      ) : undefined
+                    }
+                  />
                 ))}
               </ul>
             )}
             <p className="mt-3 mb-0 text-[13px] text-mute">
-              Each person owes whoever paid their share; what two people owe each other is netted. Recording a payment {arrivesWith('settlements').toLowerCase()}.
+              Each person owes whoever paid their share; a payment comes off what was owed; whoever gets a refund owes each person their part.
+              What two people owe each other is netted. A payment counts once whoever received it confirms it.
             </p>
+          </SectionCard>
+
+          <SectionCard id="ledger-payments" title="Payments" subtitle="Money paid to settle up, newest first">
+            {ledger.settlements.length === 0 ? (
+              <EmptyState emoji="💸" title="No payments yet" compact>
+                When someone pays someone back, record it here.
+              </EmptyState>
+            ) : (
+              <ul className="m-0 grid list-none gap-2 p-0">
+                {ledger.settlements.map((s) => (
+                  <li key={s.id}>
+                    <PaymentRow
+                      ledger={ledger}
+                      settlement={s}
+                      nameOf={nameOf}
+                      actions={
+                        <PaymentActions
+                          settlement={s}
+                          myMemberId={myMember?.memberId ?? null}
+                          myUserId={me}
+                          payerName={nameOf(s.fromId)}
+                          onDone={refresh}
+                          disabled={!writable}
+                        />
+                      }
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
           </SectionCard>
 
           <SectionCard id="ledger-pending" title="Pending expenses" subtitle="Not in anyone's balance until approved">
@@ -221,6 +320,20 @@ function Ledger({ group, ledger }: { group: Group; ledger: GroupLedger }) {
           </SectionCard>
         </div>
       </div>
+      {myMember && (
+        <RecordPaymentDialog
+          open={paying.open}
+          onClose={() => setPaying({ open: false })}
+          groupId={group.id}
+          myMemberId={myMember.memberId}
+          people={payees}
+          initial={paying.initial}
+          onRecorded={refresh}
+        />
+      )}
+      {refunding && (
+        <RefundDialog open onClose={() => setRefunding(null)} groupId={group.id} ledger={ledger} expense={refunding} nameOf={nameOf} onRecorded={refresh} />
+      )}
     </div>
   )
 }

@@ -17,7 +17,7 @@ import {
 } from '../../lib/groups'
 import { expenseCardFacts } from '../../lib/expenses'
 import { formatPaise } from '../../lib/money'
-import { ArrowDownIcon, CheckIcon, FlagIcon, ReceiptIcon, RetryIcon, SendIcon, SettleIcon, WalletIcon } from '../icons'
+import { ArrowDownIcon, ArrowDownLeftIcon, CheckIcon, FlagIcon, ReceiptIcon, RetryIcon, SendIcon, SettleIcon, WalletIcon } from '../icons'
 import { EmptyState, SectionError, Skeleton, TINTS } from '../states'
 import { Avatar, Button, cx } from '../ui'
 
@@ -381,6 +381,7 @@ const MONEY: Record<MoneyActivityKind, { label: string; icon: ComponentType<{ cl
   expense_disputed: { label: 'Expense disputed', icon: FlagIcon, tint: TINTS.blush, fallbackTitle: 'Expense' },
   payment_recorded: { label: 'Payment recorded', icon: WalletIcon, tint: TINTS.sky, fallbackTitle: 'Payment' },
   settlement_completed: { label: 'Settlement completed', icon: SettleIcon, tint: TINTS.lavender, fallbackTitle: 'Settled up' },
+  expense_refunded: { label: 'Refund recorded', icon: ArrowDownLeftIcon, tint: TINTS.mint, fallbackTitle: 'Refund' },
 }
 
 function MoneyItem({ item, me }: { item: GroupActivity & { kind: MoneyActivityKind }; me: string | null }) {

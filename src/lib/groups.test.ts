@@ -255,6 +255,20 @@ describe('the group feed', () => {
     expect(text({ kind: 'settlement_completed', subjectId: RAHUL, subjectName: 'Rahul', details: { amount_paise: 120000, user_id: RAHUL } })).toBe(
       'You settled up with Rahul (₹1,200)',
     )
+    // Phase 5B's payment and refund cards.
+    expect(text({ kind: 'payment_recorded', subjectId: RAHUL, subjectName: 'Rahul', details: { amount_paise: 20000, user_id: RAHUL, direction: 'paid', status: 'pending' } })).toBe(
+      'You paid Rahul ₹200, waiting to be confirmed',
+    )
+    expect(text({ kind: 'payment_recorded', actorId: RAHUL, actorName: 'Rahul', subjectId: ME, details: { amount_paise: 20000, user_id: ME, direction: 'received', status: 'confirmed' } })).toBe(
+      'You paid Rahul ₹200',
+    )
+    expect(text({ kind: 'settlement_completed', subjectId: RAHUL, subjectName: 'Rahul', details: { amount_paise: 20000, user_id: RAHUL, settlement_id: 's1' } })).toBe(
+      "You confirmed Rahul's payment of ₹200",
+    )
+    expect(text({ kind: 'expense_refunded', actorId: RAHUL, actorName: 'Rahul', subjectId: ME, details: { amount_paise: 30000, title: 'Dinner', user_id: ME } })).toBe(
+      'Rahul recorded ₹300 back on “Dinner”, received by you',
+    )
+    expect(isMoneyActivity({ kind: 'expense_refunded' })).toBe(true)
     expect(text({ kind: 'invite_link_created', details: { reset: false } })).toBe('You created an invite link')
     expect(text({ kind: 'invite_link_created', details: { reset: true } })).toBe('You reset the invite link')
     expect(text({ kind: 'invite_link_disabled', actorId: RAHUL, actorName: 'Rahul' })).toBe('Rahul turned off the invite link')

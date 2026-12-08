@@ -17,13 +17,10 @@ import { GroupPage } from './pages/GroupPage'
 import { GroupsPage } from './pages/GroupsPage'
 import { JoinPage } from './pages/JoinPage'
 import { AddExpensePage } from './pages/AddExpensePage'
-import {
-  AppNotFoundPage,
-  ExpensesPage,
-  InboxPage,
-  InsightsPage,
-  SettlementsPage,
-} from './pages/SectionPages'
+import { ExpensesPage } from './pages/ExpensesPage'
+import { EditPersonalExpensePage, NewPersonalExpensePage } from './pages/PersonalExpensePage'
+import { SettlementsPage } from './pages/SettlementsPage'
+import { AppNotFoundPage, InboxPage, InsightsPage } from './pages/SectionPages'
 import { LegalPlaceholderPage, NotFoundPage } from './pages/StaticPages'
 
 export function AppRoutes() {
@@ -76,6 +73,9 @@ export function AppRoutes() {
         <Route path="expenses" element={<ExpensesPage />} />
         {/* Add an expense to a group (?group=<id> preselects it). */}
         <Route path="expenses/new" element={<AddExpensePage />} />
+        {/* Personal expenses: something you paid for yourself. */}
+        <Route path="expenses/personal/new" element={<NewPersonalExpensePage />} />
+        <Route path="expenses/personal/:expenseId/edit" element={<EditPersonalExpensePage />} />
         <Route path="ledgers" element={<LedgersPage />} />
         <Route path="settlements" element={<SettlementsPage />} />
         <Route path="insights" element={<InsightsPage />} />

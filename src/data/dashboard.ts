@@ -1,5 +1,5 @@
 import { dashboardGroupsSource } from './groups'
-import { youAreOwedSource, youOweSource } from './ledger'
+import { personalSpendingSource, recentActivitySource, youAreOwedSource, youOweSource } from './ledger'
 import { notYet, type Source } from './source'
 
 /* ------------------------------------------------------------------------------------------------
@@ -38,19 +38,20 @@ export type BudgetProgress = { spentPaise: number; limitPaise: number }
 
 /* ------------------------------------------------------------------------------------------------
  * Sources. `notYet(...)` until the backing tables exist; when a module lands, its `notYet` becomes a
- * `remote(...)` query. Groups (Phase 3A) and group balances (Phase 5A, from the groups' ledgers) are
- * real; personal finance, approvals and insights are still to come.
+ * `remote(...)` query. Groups (Phase 3A), group balances (Phase 5A, from the groups' ledgers), and
+ * your spending and recent activity (Phase 5B, from your personal ledger) are real; available
+ * balance, savings, approvals, budgets and insights are still to come.
  * ---------------------------------------------------------------------------------------------- */
 
 export const dashboardSources = {
   availableBalance: notYet<number>('personal-finance'),
   savingsReserved: notYet<number>('savings'),
-  personalSpending: notYet<number>('expenses'),
+  personalSpending: personalSpendingSource,
   youOwe: youOweSource,
   youAreOwed: youAreOwedSource,
   pendingApprovals: notYet<number>('approvals'),
   groups: dashboardGroupsSource,
-  recentActivity: notYet<ActivityItem[]>('expenses'),
+  recentActivity: recentActivitySource,
   spendingByCategory: notYet<CategorySpend[]>('insights'),
   weeklySpending: notYet<PeriodSpend[]>('insights'),
   monthlySpending: notYet<PeriodSpend[]>('insights'),

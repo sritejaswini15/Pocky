@@ -46,32 +46,36 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger), Ledgers, Add expense, Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Personal expense (add / edit), Settlements, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
                                expenses/ (Add expense fields, per-person amounts / percentages / shares,
                                Dutch item editor, live breakdown), ledger/ (expense breakdown, journal
-                               entry, debts), states, OtpInput,
+                               entry, debts, payments and their actions, the payment and refund dialogs,
+                               personal ledger transactions and breakdowns), states, OtpInput,
                                PhoneNumberForm, AccountCard, icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, debts, statements, share explanations), invites, money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, debts, statements, share and refund explanations), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
   config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
   migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
                                group workspace: messages, group links, live updates; group chat; group expenses;
-                               expense splitting engine; split methods; group ledger)
+                               expense splitting engine; split methods; group ledger; personal ledger: settlements,
+                               refunds, personal expenses)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
     _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
     _shared/create-expense.ts  Creating an expense on the server: request checks, engine, save (I/O passed in)
+    _shared/record-refund.ts   Recording a refund on the server: request checks, planRefund (engine), save (I/O passed in)
     create-group-expense/      The Edge Function the app saves expenses through
+    record-expense-refund/     The Edge Function the app records refunds through
 tests/
   support/                     Test-only helpers: fake client and fake Realtime (unit), SMS sink, local stack reader
-  integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates, expenses, ledger)
+  integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates, expenses, ledgers)
   e2e/                         Playwright browser tests
 ```
 
@@ -89,10 +93,13 @@ tests/
 | `/app/groups/:id/info` | signed-in member of that group | Group info: description, members, admins, invite link, settings; edit, archive / restore, leave, delete; add people, invitations, roles, removal |
 | `/join#<token>`  | anyone with an invitation or group link | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
 | `/app/expenses/new?group=<id>` | signed-in | Add an expense to one of your active groups (the group is preselected from the link, or chosen on the page) |
-| `/app/groups/:id/ledger` | signed-in member of that group | The group's ledger: overview, every member's position, outstanding settlements, pending expenses, and every approved expense with its breakdown and journal entry |
-| `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, who owes them and whom they owe, settlements, and a statement of every posting with the running balance |
-| `/app/ledgers`   | signed-in                            | Every group's ledger, with your balance in each |
-| `/app/expenses`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
+| `/app/groups/:id/ledger` | signed-in member of that group | The group's ledger: overview, every member's position, outstanding settlements (record a payment), payments (confirm, decline, cancel), pending expenses, and every approved expense with its breakdown, journal entry and refunds (record a refund) |
+| `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, who owes them and whom they owe, payments, refunds, and a statement of every posting with the running balance |
+| `/app/ledgers`   | signed-in                            | Your ledger: every money event that affects you, personal and shared, with filters (`?from=&to=&scope=&category=&group=&type=&status=`), pending items apart, each transaction opening to its breakdown; then every group's ledger |
+| `/app/expenses`  | signed-in                            | Your personal expenses (each opens to edit or delete), and buttons to add a personal or a group expense |
+| `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add, change or delete a personal expense |
+| `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, who you owe and who owes you (record a payment), payment history |
+| `/app/inbox`     | signed-in                            | Placeholder page for a later phase |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
 | `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
@@ -132,8 +139,10 @@ covered by unit tests using test-only fixtures. Amounts are integer paise, forma
 `formatPaise`. The real data today is the user's profile (name, avatar, verified contact details)
 and their groups, with each group's total spending and what you paid (Phase 4A). Since Phase 5A,
 group balances, and the dashboard's "You owe" and "You are owed", are the sums of your postings in
-each group's ledger (see [Group financial ledger](#group-financial-ledger-phase-5a)). Every other
-money figure is still a labelled empty state.
+each group's ledger (see [Group financial ledger](#group-financial-ledger-phase-5a)). Since Phase 5B,
+"Total personal spending" and "Recent activity" come from your personal ledger (see
+[Personal financial ledger](#personal-financial-ledger-phase-5b)). Every other money figure is still
+a labelled empty state.
 
 ---
 
@@ -207,10 +216,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ### Tests
 
 ```bash
-npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine and its fast-check property tests
+npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, refunds and the personal ledger, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
@@ -278,14 +287,17 @@ be committed.
    > Do **not** run `supabase config push` without reviewing it: `config.jsonc` contains
    > local-only settings (fictional test OTP numbers, placeholder Twilio values, and the local
    > SMS-sink hook) that must never reach production. Configure hosted Auth in the dashboard.
-   Then **deploy the Edge Functions** (Phase 4B: expenses are saved through one):
+   Then **deploy the Edge Functions** (expenses are saved through one since Phase 4B, refunds
+   recorded through another since Phase 5B):
    ```bash
    npx supabase functions deploy create-group-expense --no-verify-jwt
+   npx supabase functions deploy record-expense-refund --no-verify-jwt
    ```
-   The function checks the caller's session itself with the Auth server, so the gateway's JWT
-   check is off (`--no-verify-jwt`, as in `config.jsonc`). It uses the `SUPABASE_URL` and
+   Each function checks the caller's session itself with the Auth server, so the gateway's JWT
+   check is off (`--no-verify-jwt`, as in `config.jsonc`). They use the `SUPABASE_URL` and
    `SUPABASE_SERVICE_ROLE_KEY` secrets every hosted project provides; nothing else to set. Deploy
-   the migrations and the function together: the app can't add expenses until both are live.
+   the migrations and the functions together: the app can't add expenses or record refunds until
+   both are live.
 3. **Authentication → URL Configuration**
    - Site URL: your production URL, e.g. `https://pocky.example.com`
    - Redirect URLs: `https://pocky.example.com/auth/callback` (add any preview/staging URLs too)
@@ -1091,5 +1103,140 @@ API. Posting sends a `ledger` signal on the group's live channel, so open pages 
 
 **Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changes.
 
-**Not included:** recording settlements (they will be journal entries of their own on the same
-accounts), expense approvals, editing or deleting expenses in the app, and debt simplification.
+**Not included:** expense approvals, editing or deleting group expenses in the app, and debt
+simplification. (Recording settlements and refunds arrived with Phase 5B.)
+
+## Personal financial ledger (Phase 5B)
+
+Your ledger (`/app/ledgers`) puts every money event that affects you in one place: your own
+expenses, your shares of group expenses, what you paid on behalf of others, payments to settle up
+(made and received), refunds and corrections, with pending items kept apart. Like the group
+ledgers, it is **read from journal postings**: nothing is stored as a balance. Migration:
+`supabase/migrations/20261214120000_personal_ledger.sql`.
+
+Three things that didn't exist yet are built in this phase, because the ledger needs them.
+
+**Personal expenses** (`personal_expenses`, readable by their owner only). Something you paid for
+yourself, posted to **your own books** (`personal_journal_entries`, `personal_postings`): your
+spending is debited and the money you paid with credited, so every entry adds up to zero
+(Books ₹450: spending +₹450, wallet −₹450). Changing the amount or date reverses the entry and posts
+it again; deleting reverses it and keeps the expense, marked deleted. The personal books are
+append-only, checked at commit like the group books. Add one from **Expenses**, the **+** sheet
+("Personal expense") or your ledger. `save_personal_expense` / `delete_personal_expense`.
+
+**Payments to settle up** (`settlements`). Either person can record one, from a debt in the group's
+ledger ("Record paying Hari"), the group's **Record a payment** button, or **Settlements**.
+Recorded by whoever received the money, it counts at once. Recorded by whoever paid, it is
+**pending** until whoever received it confirms it ("Confirm I got it") or declines it ("it never
+arrived"). Whoever recorded a pending payment can cancel it. Only a confirmed payment is posted:
+the payer's account is credited (`payment_sent`), the receiver's debited (`payment_received`).
+Rahul pays Hari ₹200: Rahul +₹200, Hari −₹200. `record_settlement`, `confirm_settlement`,
+`decline_settlement`, `cancel_settlement`.
+
+**Refunds** (`expense_refunds`, `expense_refund_shares`). Money back on an approved group expense:
+how much, who got it, and who it is for (everyone in the expense, or some of them). Each person's
+part is in proportion to what is still refundable to them (their share less earlier refunds),
+worked out by the expense splitting engine (`splitRefund`) in the **record-expense-refund** Edge
+Function: the app runs the same calculation (`planRefund`) for the live preview, and sends only
+what was entered, never the parts. Posted as one entry: whoever got it debited
+(`refund_received`), each person credited their part (`refund_share`). ₹300 back on the ₹900
+dinner, to Hari, for everyone: Hari −₹300 +₹100, Rahul +₹100, Priya +₹100. Nobody gets back more
+than their share and an expense never more than it cost (`PKY17`); a refund counts only while its
+expense is approved (unapproving the expense reverses it too). Record one from the expense's
+breakdown in the group ledger (**Record a refund**).
+
+### The group books, extended
+
+Journal entries now come in four kinds: `expense`, `settlement`, `refund` and `reversal`. Every
+entry names what it came from (an expense, a payment, or a refund and its expense); a reversal
+names the entry it undoes and the same source. Phase 5A's rules hold for all of them, whoever
+writes (Studio included): every entry adds up to zero and has the shape of its kind (an expense
+credits exactly one payer; a payment moves money from one member to another; a refund gives one
+amount back to the people it is for; amounts the right way round), nothing is changed or
+deleted, corrections are reversals, and each source has exactly one entry in force when it should
+count and none otherwise. When an invited person turns out to have a membership already, their
+refunds and payments move with everything else (a payment between the two memberships is void:
+cancelled, and undone if it had been confirmed).
+
+In the group ledger: **Paid** and **Share** are net of refunds, a **Settled** column appears once
+payments exist (balance = paid − share + settled), debts take payments and refunds into account
+(each person owes whoever got a refund their part of it), and a **Payments** section lists every
+payment with its status, who recorded it, who confirmed it, its journal entry, and the actions you
+can take. A member's ledger lists their payments and refunds, and its statement covers every kind
+of entry. Group spending on cards (`list_my_groups`) is net of refunds. The group feed gets cards
+for payments ("Rahul paid you ₹200, waiting to be confirmed"), confirmations and refunds.
+
+### Your ledger
+
+`get_personal_ledger()` returns your postings in every group you are or were in (with the entries,
+expenses, payments and refunds behind them, and the names of everyone involved) and your personal
+books. `src/lib/personalLedger.ts` turns each journal entry into one **transaction** from your side:
+
+| Type | When | Payment direction |
+| --- | --- | --- |
+| Personal expense | your own expense | You paid |
+| Your share | your share of an expense someone else paid | You owe |
+| Paid for others | an expense you paid (with your share, if you were in it, as a second part) | You paid |
+| Settlement paid / received | a confirmed payment you made / received | You paid / You received |
+| Refund | money back you got, or your part of money back someone else got | You received / Owed to you |
+| Adjustment | a reversal: an expense changed or unapproved, a payment changed, a personal expense edited or deleted | Correction |
+
+Each transaction shows its description, date, type, amount, category, group (or Personal), payment
+direction and, when the list is unbroken, the **running balance**: your balance with others after
+it, in date order. It is shown when everything is listed or only dates are filtered (with the
+balance before the first day); any other filter leaves gaps, so the balance is hidden and the page
+says why. The newest running balance is where you stand: the sum of your postings, the same figure
+as on your group cards. Each transaction opens to its **breakdown**: its effect on what you spent
+and on your balance with others, how your part was worked out (your share's basis, or each refund
+part), the payment's details, and the journal entry it came from (every posting, adding up to zero),
+or your own books' entry for a personal expense, with a link to edit it.
+
+From your side every transaction balances too: cash (money that left or came into your pocket) +
+spending + your balance with others = 0. Hari pays ₹900, his share ₹300: −₹900 + ₹300 + ₹600.
+
+- **Where you stand:** balance with others, what you owe and are owed (by group), and pending.
+- **Filters** (kept in the address): date range, personal or group, category, group, type, payment
+  status (confirmed / pending).
+- **In this view:** what you spent (personal expenses and your shares, less refunds), each type's
+  total, and the effect on your balance, for what's shown.
+- **Pending:** expenses waiting for approval and payments waiting to be confirmed, worked out as
+  they would count but in no balance, labelled "Not counted yet". A payment waiting for you can be
+  confirmed or declined right there.
+
+**Elsewhere:** **Expenses** lists your personal expenses; **Settlements** shows payments waiting
+for you, who you owe and who owes you in each group (person to person), and payment history; the
+dashboard's "Total personal spending" and "Recent activity" come from your ledger.
+
+**Error codes added:** `PKY17` a refund is more than is left to refund; `PKY18` it can't be done
+now (a payment already confirmed, declined or cancelled; an expense that isn't approved; a
+personal expense that was deleted).
+
+**Tests:**
+- Unit: `src/lib/personalLedger.test.ts` (Hari's month as transactions, pending, corrections,
+  ordering, standing, filters, totals; **fast-check properties** over random histories of
+  expenses, payments, refunds, personal expenses and reversals: every transaction balances from
+  your side, the running balance ends at your balance, debts net to every member's balance),
+  `moneyForms.test.ts` (the three forms), `ledger.test.ts`, `record-refund.test.ts` (planRefund
+  and the server handler), `expense-engine.test.ts` (`splitRefund`, including a property test).
+  Pages (`PersonalLedgerPage.test.tsx`): your ledger, breakdowns, filters (and from the address),
+  confirming from the ledger, empty and error states, the dashboard, personal expenses (add, edit
+  as a correction, delete), recording payments from a debt, a pending payment cancelled, a refund
+  with its live preview.
+- Database (`personal_ledger.test.sql`): privileges; personal expenses posted, corrected and
+  deleted by reversal, private to their owner, append-only and checked at commit; refunds (parts,
+  limits, pending expenses, receivers, dates, following their expense's approval, net spending);
+  payments (pending until confirmed, who may confirm, decline or cancel, idempotency, shape and
+  posting checked at commit, corrected by reversal, archived groups); an invited person's refunds
+  and payments moving with them; `get_personal_ledger` (your postings and books only) and
+  `get_group_ledger` with payments and refunds; the live signal.
+- Integration (`personal-ledger.test.ts`) and e2e (`personal-ledger.spec.ts`, on a phone and on
+  desktop): the same through the real API, Edge Function and app, with two members in two
+  browsers.
+
+**Hosted project:** apply the migration with `npx supabase db push`, and deploy the new Edge
+Function with `npx supabase functions deploy record-expense-refund --no-verify-jwt` (like
+create-group-expense, it verifies the session itself).
+
+**Not included:** expense approvals (pending expenses are supported throughout, but nothing in the
+app creates them yet), editing or deleting group expenses, refunds of personal expenses (edit the
+expense instead), debt simplification, and receipts.

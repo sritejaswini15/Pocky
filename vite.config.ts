@@ -23,8 +23,9 @@ export default defineConfig({
           include: ['src/**/*.test.{ts,tsx}', 'supabase/functions/**/*.test.ts'],
           setupFiles: ['./tests/support/setup-unit.ts'],
           restoreMocks: true,
-          // jsdom page tests (full router + ~245-country select) can exceed 5 s when run in parallel.
-          testTimeout: 15_000,
+          // jsdom page tests (full router + ~245-country select, long form journeys) can take well over
+          // 5 s when the whole suite runs in parallel.
+          testTimeout: 30_000,
         },
       },
       {
