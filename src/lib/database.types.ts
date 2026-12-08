@@ -5,7 +5,33 @@ export type Database = {
   
   "public": {
           Tables: {
-            "expense_item_consumers": {
+            "accounts": {
+                  Row: {
+                    "created_at": string,"group_id": string,"id": string,"member_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"group_id": string,"id"?: string,"member_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"group_id"?: string,"id"?: string,"member_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "accounts_group_id_fkey"
+      columns: ["group_id"]
+isOneToOne: false
+      referencedRelation: "groups"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "accounts_member_in_group"
+      columns: ["member_id","group_id"]
+isOneToOne: false
+      referencedRelation: "group_members"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"expense_item_consumers": {
                   Row: {
                     "expense_id": string,"group_id": string,"item_id": string,"member_id": string,"share_paise": number,"units": number | null
                   }
@@ -111,14 +137,14 @@ isOneToOne: false
                   ]
                 },"expenses": {
                   Row: {
-                    "category": string,"created_at": string,"created_by": string | null,"creation_request_id": string | null,"description": string | null,"expense_date": string,"group_id": string,"id": string,"paid_by": string,"split_type": string,"title": string,"total_amount_paise": number,"updated_at": string
+                    "category": string,"created_at": string,"created_by": string | null,"creation_request_id": string | null,"description": string | null,"expense_date": string,"group_id": string,"id": string,"paid_by": string,"split_type": string,"status": string,"title": string,"total_amount_paise": number,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "category": string,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"expense_date": string,"group_id": string,"id"?: string,"paid_by": string,"split_type": string,"title": string,"total_amount_paise": number,"updated_at"?: string
+                    "category": string,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"expense_date": string,"group_id": string,"id"?: string,"paid_by": string,"split_type": string,"status"?: string,"title": string,"total_amount_paise": number,"updated_at"?: string
                   }
                   Update: {
-                    "category"?: string,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"expense_date"?: string,"group_id"?: string,"id"?: string,"paid_by"?: string,"split_type"?: string,"title"?: string,"total_amount_paise"?: number,"updated_at"?: string
+                    "category"?: string,"created_at"?: string,"created_by"?: string | null,"creation_request_id"?: string | null,"description"?: string | null,"expense_date"?: string,"group_id"?: string,"id"?: string,"paid_by"?: string,"split_type"?: string,"status"?: string,"title"?: string,"total_amount_paise"?: number,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -225,6 +251,70 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"journal_entries": {
+                  Row: {
+                    "description": string,"entry_date": string,"expense_id": string,"group_id": string,"id": number,"kind": string,"posted_at": string,"posted_by": string | null,"reverses_entry_id": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "description": string,"entry_date": string,"expense_id": string,"group_id": string,"id"?: never,"kind": string,"posted_at"?: string,"posted_by"?: string | null,"reverses_entry_id"?: number | null
+                  }
+                  Update: {
+                    "description"?: string,"entry_date"?: string,"expense_id"?: string,"group_id"?: string,"id"?: never,"kind"?: string,"posted_at"?: string,"posted_by"?: string | null,"reverses_entry_id"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "journal_entries_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "journal_entries_group_id_fkey"
+      columns: ["group_id"]
+isOneToOne: false
+      referencedRelation: "groups"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "journal_entries_posted_by_fkey"
+      columns: ["posted_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "journal_entries_reverses"
+      columns: ["reverses_entry_id","group_id"]
+isOneToOne: false
+      referencedRelation: "journal_entries"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"postings": {
+                  Row: {
+                    "account_id": string,"amount_paise": number,"entry_id": number,"group_id": string,"id": number,"kind": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "account_id": string,"amount_paise": number,"entry_id": number,"group_id": string,"id"?: never,"kind": string
+                  }
+                  Update: {
+                    "account_id"?: string,"amount_paise"?: number,"entry_id"?: number,"group_id"?: string,"id"?: never,"kind"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "postings_account"
+      columns: ["account_id","group_id"]
+isOneToOne: false
+      referencedRelation: "accounts"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "postings_entry"
+      columns: ["entry_id","group_id"]
+isOneToOne: false
+      referencedRelation: "journal_entries"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
                 },"profiles": {
                   Row: {
                     "auth_provider": string,"avatar_emoji": string | null,"avatar_url": string | null,"created_at": string,"email": string | null,"full_name": string | null,"id": string,"onboarding_completed": boolean,"phone_number": string | null,"updated_at": string
@@ -284,6 +374,9 @@ isOneToOne: false
 { Args: { "p_group_id": string }; Returns: {
               "created_at": string,"created_by_name": string,"expires_at": string,"token": string
             }[]
+                           },
+"get_group_ledger":
+{ Args: { "p_group_id": string }; Returns: Json
                            },
 "get_group_members":
 { Args: { "p_group_id": string }; Returns: {

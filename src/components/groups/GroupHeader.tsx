@@ -1,6 +1,6 @@
 import { Link } from 'react-router'
 import { membersSummary, themeTint, type Group, type GroupMember } from '../../lib/groups'
-import { PlusIcon, SettingsIcon, UserPlusIcon } from '../icons'
+import { LedgerIcon, PlusIcon, SettingsIcon, UserPlusIcon } from '../icons'
 import { Button } from '../ui'
 import { AvatarStack, GroupBadge, GroupRoleBadge, GroupStatusBadge } from './GroupVisuals'
 
@@ -12,7 +12,7 @@ const addExpenseLink =
 
 /**
  * The top of a group's workspace: its icon and name, who's in it, and the ways to add an expense,
- * invite people and open the group's information and settings.
+ * invite people, and open the group's ledger and its information and settings.
  */
 export function GroupHeader({ group, members, onInvite }: { group: Group; members: GroupMember[]; onInvite?: () => void }) {
   const active = members.filter((m) => m.status === 'active')
@@ -33,6 +33,9 @@ export function GroupHeader({ group, members, onInvite }: { group: Group; member
                 <UserPlusIcon className="size-4" /> Invite
               </Button>
             )}
+            <Link to="ledger" className={linkButton}>
+              <LedgerIcon className="size-4" /> Ledger
+            </Link>
             <Link to="info" className={linkButton}>
               <SettingsIcon className="size-4" /> Info & settings
             </Link>

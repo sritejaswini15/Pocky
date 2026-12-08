@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { SmsSink } from '../support/sms-sink'
 import { readLocalStack } from '../support/local-stack'
-import { adminClient, backdateOtp, dbClient, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { backdateOtp, dbClient, deleteUsers, deleteTestGroups, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 type Signal = { event: string; payload: Record<string, unknown> }
@@ -37,7 +37,7 @@ async function listen(person: Person, groupId: string) {
   const received: Signal[] = []
   const channel = person.client.channel(`group:${groupId}`, { config: { private: true } })
   channels.push([person.client, channel])
-  for (const event of ['activity', 'members', 'group', 'deleted']) {
+  for (const event of ['activity', 'members', 'group', 'ledger', 'deleted']) {
     channel.on('broadcast', { event }, (message: { payload?: Record<string, unknown> }) => received.push({ event, payload: message.payload ?? {} }))
   }
   const status = await new Promise<string>((resolve) => {
@@ -83,7 +83,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const [client, channel] of channels) await client.removeChannel(channel)
-  if (createdGroups.length) await adminClient().from('groups').delete().in('id', createdGroups)
+  if (createdGroups.length) await deleteTestGroups('id = any($1::uuid[])', [createdGroups])
   await deleteUsers(users)
   await sink?.stop()
 })

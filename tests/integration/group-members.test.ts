@@ -10,7 +10,7 @@ import type pg from 'pg'
 import { randomUUID } from 'node:crypto'
 import { SmsSink } from '../support/sms-sink'
 import { randomIndianMobile, readLocalStack } from '../support/local-stack'
-import { adminClient, anonClient, dbClient, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { anonClient, dbClient, deleteUsers, deleteTestGroups, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 
@@ -51,7 +51,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  if (createdGroups.length) await adminClient().from('groups').delete().in('id', createdGroups)
+  if (createdGroups.length) await deleteTestGroups('id = any($1::uuid[])', [createdGroups])
   await deleteUsers(users)
   await sink?.stop()
   await db?.end()

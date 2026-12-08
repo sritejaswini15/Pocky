@@ -12,6 +12,8 @@ export type GroupContextValue = {
   live: LiveStatus
   /** Changes whenever the group's feed may have something new (a live signal or a reconnect). */
   feedVersion: number
+  /** Changes whenever the group's books may have something new (a live signal or a reconnect). */
+  ledgerVersion: number
 }
 
 export const GroupContext = createContext<GroupContextValue | null>(null)

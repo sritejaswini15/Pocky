@@ -56,8 +56,10 @@ describe('GroupPage (workspace)', () => {
     expect(figure('Owed to you')).toHaveTextContent('₹0')
     expect(figure('Total group spending')).toHaveTextContent('₹0')
     expect(figure('You paid')).toHaveTextContent('₹0')
-    expect(figure('Pending expenses')).toHaveTextContent('Arrives with expense approvals')
-    expect(figure('Outstanding settlements')).toHaveTextContent('Arrives with settlements')
+    await waitFor(() => expect(figure('Pending expenses')).toHaveTextContent('₹0None awaiting approval'))
+    expect(figure('Outstanding settlements')).toHaveTextContent('₹0Everyone is settled up')
+    expect(within(money).getByRole('link', { name: 'Ledger' })).toHaveAttribute('href', `/app/groups/${g.id}/ledger`)
+    expect(within(screen.getByRole('region', { name: 'Goa Trip' })).getByRole('link', { name: 'Ledger' })).toHaveAttribute('href', `/app/groups/${g.id}/ledger`)
 
     expect(await within(await screen.findByRole('log', { name: 'Group activity' })).findByText('You created the group')).toBeInTheDocument()
     expect(within(screen.getByRole('region', { name: 'Activity' })).getByRole('status')).toHaveTextContent('Live')
@@ -95,6 +97,32 @@ describe('GroupPage (workspace)', () => {
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
     await user.keyboard('{Backspace}{Backspace}')
     expect(screen.getByText('1 character left')).toBeInTheDocument()
+  })
+
+  it('your money here is added up from the ledger, and follows it live', async () => {
+    const fake = signedIn()
+    const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL] })
+    fake.groups.seedExpense(g.id, { title: 'Dinner', totalPaise: 90000, paidBy: ME.member_id, shares: [[ME.member_id, 45000], [RAHUL.member_id, 45000]] })
+    fake.groups.seedExpense(g.id, { title: 'Cab', totalPaise: 30000, paidBy: RAHUL.member_id, shares: [[ME.member_id, 15000], [RAHUL.member_id, 15000]], status: 'pending' })
+    renderApp(`/app/groups/${g.id}`, fake)
+
+    const money = await screen.findByRole('region', { name: 'Your money here' })
+    const figure = (label: string) => within(money).getByText(label).closest('li')!
+    expect(figure('Total group spending')).toHaveTextContent('₹900')
+    expect(figure('You paid')).toHaveTextContent('₹900')
+    expect(figure('Owed to you')).toHaveTextContent('₹450')
+    expect(figure('You owe')).toHaveTextContent('₹0')
+    await waitFor(() => expect(figure('Pending expenses')).toHaveTextContent('₹3001 expense awaiting approval'))
+    expect(figure('Outstanding settlements')).toHaveTextContent('₹4501 payment to settle')
+    await waitFor(() => expect(fake.realtime.channels()[0]?.state).toBe('joined'))
+
+    // Rahul's cab is approved elsewhere: the database posts it and signals the group.
+    fake.groups.changeExpense(fake.groups.expenses[1]!.id, { status: 'approved' })
+    signal(fake, g.id, 'ledger')
+    await waitFor(() => expect(figure('Owed to you')).toHaveTextContent('₹300'))
+    expect(figure('Total group spending')).toHaveTextContent('₹1,200')
+    await waitFor(() => expect(figure('Pending expenses')).toHaveTextContent('₹0None awaiting approval'))
+    expect(figure('Outstanding settlements')).toHaveTextContent('₹3001 payment to settle')
   })
 
   it('messages from others and money events arrive live; money events are cards', async () => {

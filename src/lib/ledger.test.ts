@@ -1,0 +1,599 @@
+import fc from 'fast-check'
+import { describe, expect, it, vi } from 'vitest'
+import { apportion, type SplitMethod } from '../../supabase/functions/_shared/expense-engine.ts'
+import {
+  debts,
+  entriesInForce,
+  entryInForce,
+  explainExpense,
+  expenseHistory,
+  fetchGroupLedger,
+  formatSigned,
+  ledgerName,
+  ledgerTotals,
+  memberLedger,
+  memberStatusNote,
+  parseGroupLedger,
+  positions,
+  type GroupLedger,
+  type JournalEntry,
+  type LedgerExpense,
+  type LedgerMember,
+  type LedgerParticipant,
+} from './ledger'
+import type { PockyClient } from './supabase'
+
+/* ---------- Building books the way the database does ---------- */
+
+const member = (memberId: string, name: string, extra: Partial<LedgerMember> = {}): LedgerMember => ({
+  memberId,
+  userId: `user-${memberId}`,
+  name,
+  avatarEmoji: null,
+  avatarUrl: null,
+  status: 'active',
+  ...extra,
+})
+
+const HARI = member('h', 'Hari')
+const RAHUL = member('r', 'Rahul')
+const PRIYA = member('p', 'Priya')
+
+function expense(id: string, title: string, totalPaise: number, paidBy: string, participants: LedgerParticipant[], extra: Partial<LedgerExpense> = {}): LedgerExpense {
+  return {
+    id,
+    title,
+    description: null,
+    category: 'food',
+    expenseDate: '2026-12-01',
+    totalPaise,
+    splitType: 'SPLIT',
+    status: 'approved',
+    paidBy,
+    createdBy: `user-${paidBy}`,
+    createdByName: null,
+    createdAt: '2026-12-01T10:00:00Z',
+    participants,
+    items: [],
+    ...extra,
+  }
+}
+
+const share = (memberId: string, sharePaise: number, extra: Partial<LedgerParticipant> = {}): LedgerParticipant => ({
+  memberId,
+  sharePaise,
+  percentageBasisPoints: null,
+  shareCount: null,
+  ...extra,
+})
+
+/** The journal the database keeps: approved expenses posted, corrections as reversal + repost. */
+class Books {
+  members: LedgerMember[]
+  expenses: LedgerExpense[] = []
+  entries: JournalEntry[] = []
+  private nextId = 1
+  constructor(members: LedgerMember[]) {
+    this.members = members
+  }
+  private postingsOf(e: LedgerExpense) {
+    return [
+      { memberId: e.paidBy, kind: 'paid' as const, amountPaise: e.totalPaise },
+      ...e.participants.map((p) => ({ memberId: p.memberId, kind: 'share' as const, amountPaise: -p.sharePaise })),
+    ]
+  }
+  private sync(e: LedgerExpense) {
+    const current = entriesInForce(this).find((j) => j.expenseId === e.id)
+    if (current) {
+      this.entries.push({
+        ...current,
+        id: this.nextId++,
+        kind: 'reversal',
+        reversesEntryId: current.id,
+        postings: current.postings.map((p) => ({ ...p, amountPaise: -p.amountPaise })),
+      })
+    }
+    if (e.status === 'approved') {
+      this.entries.push({
+        id: this.nextId++,
+        kind: 'expense',
+        expenseId: e.id,
+        reversesEntryId: null,
+        description: e.title,
+        entryDate: e.expenseDate,
+        postedAt: '2026-12-07T10:00:00Z',
+        postings: this.postingsOf(e),
+      })
+    }
+  }
+  add(e: LedgerExpense) {
+    this.expenses.unshift(e)
+    this.sync(e)
+    return this
+  }
+  change(id: string, patch: Partial<LedgerExpense>) {
+    const i = this.expenses.findIndex((e) => e.id === id)
+    const next = { ...this.expenses[i]!, ...patch }
+    this.expenses[i] = next
+    this.sync(next)
+    return this
+  }
+  get ledger(): GroupLedger {
+    return { members: this.members, expenses: this.expenses, entries: this.entries }
+  }
+}
+
+const dinner = () => expense('dinner', 'Dinner', 90000, 'h', [share('h', 30000), share('r', 30000), share('p', 30000)])
+
+describe('the ₹900 dinner', () => {
+  const ledger = new Books([HARI, RAHUL, PRIYA]).add(dinner()).ledger
+
+  it('posts one balanced entry: Hari credited ₹900, each share debited ₹300', () => {
+    expect(ledger.entries).toHaveLength(1)
+    expect(ledger.entries[0]!.postings).toEqual([
+      { memberId: 'h', kind: 'paid', amountPaise: 90000 },
+      { memberId: 'h', kind: 'share', amountPaise: -30000 },
+      { memberId: 'r', kind: 'share', amountPaise: -30000 },
+      { memberId: 'p', kind: 'share', amountPaise: -30000 },
+    ])
+  })
+
+  it('leaves Hari at +₹600, Rahul and Priya at −₹300', () => {
+    const p = positions(ledger)
+    expect(p.get('h')).toEqual({ memberId: 'h', paidPaise: 90000, sharePaise: 30000, balancePaise: 60000 })
+    expect(p.get('r')).toEqual({ memberId: 'r', paidPaise: 0, sharePaise: 30000, balancePaise: -30000 })
+    expect(p.get('p')!.balancePaise).toBe(-30000)
+  })
+
+  it('Rahul and Priya each owe Hari ₹300, because of the dinner', () => {
+    expect(debts(ledger)).toEqual([
+      { fromId: 'p', toId: 'h', amountPaise: 30000, sources: [{ expenseId: 'dinner', entryId: 1, title: 'Dinner', date: '2026-12-01', amountPaise: 30000 }] },
+      { fromId: 'r', toId: 'h', amountPaise: 30000, sources: [{ expenseId: 'dinner', entryId: 1, title: 'Dinner', date: '2026-12-01', amountPaise: 30000 }] },
+    ])
+  })
+
+  it("Hari's ledger: paid ₹900, his share ₹300, owed ₹600, his statement ends at +₹600", () => {
+    const m = memberLedger(ledger, 'h')
+    expect(m.paid.map((p) => [p.expense.title, p.amountPaise])).toEqual([['Dinner', 90000]])
+    expect(m.shares.map((s) => [s.expense.title, s.sharePaise])).toEqual([['Dinner', 30000]])
+    expect(m.owedToThemPaise).toBe(60000)
+    expect(m.theyOwePaise).toBe(0)
+    expect(m.statement.map((l) => [l.amountPaise, l.balancePaise])).toEqual([[60000, 60000]])
+  })
+
+  it("Rahul's ledger: no payments, a ₹300 share, owes Hari ₹300", () => {
+    const m = memberLedger(ledger, 'r')
+    expect(m.paid).toEqual([])
+    expect(m.theyOwe.map((d) => [d.toId, d.amountPaise])).toEqual([['h', 30000]])
+    expect(m.statement.at(-1)!.balancePaise).toBe(-30000)
+  })
+
+  it('totals: ₹900 approved in 1 expense, nothing pending, balances add up to zero', () => {
+    expect(ledgerTotals(ledger)).toEqual({ approvedPaise: 90000, approvedCount: 1, pendingPaise: 0, pendingCount: 0, balancesPaise: 0 })
+  })
+})
+
+describe('pending expenses', () => {
+  const books = new Books([HARI, RAHUL, PRIYA]).add(dinner()).add(expense('cab', 'Cab', 60000, 'r', [share('r', 30000), share('p', 30000)], { status: 'pending' }))
+
+  it('are listed but not posted, and change no balance', () => {
+    const ledger = books.ledger
+    expect(ledger.entries).toHaveLength(1)
+    expect(entryInForce(ledger, 'cab')).toBeNull()
+    expect(positions(ledger).get('r')!.balancePaise).toBe(-30000)
+    expect(ledgerTotals(ledger)).toMatchObject({ approvedPaise: 90000, pendingPaise: 60000, pendingCount: 1 })
+    expect(debts(ledger).some((d) => d.toId === 'r')).toBe(false)
+  })
+
+  it('count once approved', () => {
+    const ledger = new Books(books.members).add(dinner()).add(expense('cab', 'Cab', 60000, 'r', [share('r', 30000), share('p', 30000)], { status: 'pending' })).change('cab', { status: 'approved' }).ledger
+    expect(positions(ledger).get('r')!.balancePaise).toBe(0)
+    expect(positions(ledger).get('p')!.balancePaise).toBe(-60000)
+  })
+})
+
+describe('corrections', () => {
+  const books = new Books([HARI, RAHUL, PRIYA]).add(dinner()).change('dinner', { participants: [share('h', 30000), share('r', 20000), share('p', 40000)], splitType: 'UNEQUAL' })
+  const ledger = books.ledger
+
+  it('reverse the old entry and post the expense again; the original stays in the books', () => {
+    expect(expenseHistory(ledger, 'dinner').map((e) => [e.id, e.kind, e.reversesEntryId])).toEqual([
+      [1, 'expense', null],
+      [2, 'reversal', 1],
+      [3, 'expense', null],
+    ])
+    expect(entryInForce(ledger, 'dinner')!.id).toBe(3)
+    expect(ledgerTotals(ledger)).toMatchObject({ approvedPaise: 90000, approvedCount: 1, balancesPaise: 0 })
+  })
+
+  it("show up in each statement: Rahul's balance goes −₹300, back to ₹0, then −₹200", () => {
+    const m = memberLedger(ledger, 'r')
+    expect(m.statement.map((l) => [l.entry.kind, l.amountPaise, l.balancePaise, l.repost])).toEqual([
+      ['expense', -30000, -30000, false],
+      ['reversal', 30000, 0, false],
+      ['expense', -20000, -20000, true],
+    ])
+    expect(m.position.balancePaise).toBe(-20000)
+    // Shares and payments list each expense once, as it now stands.
+    expect(m.shares.map((s) => s.sharePaise)).toEqual([20000])
+  })
+
+  it('debts follow the expense as it stands', () => {
+    expect(debts(ledger).map((d) => [d.fromId, d.toId, d.amountPaise])).toEqual([
+      ['p', 'h', 40000],
+      ['r', 'h', 20000],
+    ])
+  })
+
+  it('setting an approved expense back to pending reverses it', () => {
+    const l = new Books([HARI, RAHUL, PRIYA]).add(dinner()).change('dinner', { status: 'pending' }).ledger
+    expect(entriesInForce(l)).toEqual([])
+    expect([...positions(l).values()].every((p) => p.balancePaise === 0 && p.paidPaise === 0 && p.sharePaise === 0)).toBe(true)
+    expect(ledgerTotals(l)).toMatchObject({ approvedPaise: 0, approvedCount: 0, pendingCount: 1 })
+  })
+})
+
+describe('debts between two people', () => {
+  it('are netted: what each owes the other cancels out', () => {
+    const ledger = new Books([HARI, RAHUL])
+      .add(expense('a', 'Lunch', 10000, 'h', [share('h', 5000), share('r', 5000)]))
+      .add(expense('b', 'Tickets', 4000, 'r', [share('h', 2000), share('r', 2000)]))
+      .ledger
+    const [debt, ...rest] = debts(ledger)
+    expect(rest).toEqual([])
+    expect(debt).toMatchObject({ fromId: 'r', toId: 'h', amountPaise: 3000 })
+    expect(debt!.sources.map((s) => [s.title, s.amountPaise])).toEqual([
+      ['Lunch', 5000],
+      ['Tickets', -2000],
+    ])
+  })
+
+  it('that cancel out completely leave no debt', () => {
+    const ledger = new Books([HARI, RAHUL])
+      .add(expense('a', 'Lunch', 10000, 'h', [share('h', 5000), share('r', 5000)]))
+      .add(expense('b', 'Dinner', 10000, 'r', [share('h', 5000), share('r', 5000)]))
+      .ledger
+    expect(debts(ledger)).toEqual([])
+  })
+
+  it("aren't passed on: Rahul owes Hari and Priya owes Rahul, separately", () => {
+    const ledger = new Books([HARI, RAHUL, PRIYA])
+      .add(expense('a', 'Lunch', 10000, 'h', [share('r', 10000)]))
+      .add(expense('b', 'Tea', 4000, 'r', [share('p', 4000)]))
+      .ledger
+    expect(debts(ledger).map((d) => [d.fromId, d.toId, d.amountPaise])).toEqual([
+      ['r', 'h', 10000],
+      ['p', 'r', 4000],
+    ])
+  })
+})
+
+/* ---------- Every balance adds up ---------- */
+
+const ids = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5']
+
+type ExpenseSpec = { payer: number; who: number[]; total: number; weights: number[]; pending: boolean }
+const expenseSpec = fc
+  .record({
+    payer: fc.integer({ min: 0, max: ids.length - 1 }),
+    who: fc.uniqueArray(fc.integer({ min: 0, max: ids.length - 1 }), { minLength: 1, maxLength: ids.length }),
+    total: fc.integer({ min: 1, max: 100_000_000 }),
+    weights: fc.array(fc.integer({ min: 1, max: 50 }), { minLength: ids.length, maxLength: ids.length }),
+    pending: fc.boolean(),
+  })
+  .map((s): ExpenseSpec => s)
+
+function build(spec: ExpenseSpec, id: string, status?: 'approved' | 'pending'): LedgerExpense {
+  const who = spec.who.map((i) => ids[i]!)
+  const amounts = apportion(
+    spec.total,
+    who.map((participantId, i) => ({ participantId, weight: spec.weights[i]! })),
+  )
+  return expense(
+    id,
+    `Expense ${id}`,
+    spec.total,
+    ids[spec.payer]!,
+    who.map((m, i) => share(m, amounts[i]!, { shareCount: spec.weights[i]! })),
+    { splitType: 'SHARES', status: status ?? (spec.pending ? 'pending' : 'approved') },
+  )
+}
+
+const booksArb = fc
+  .record({
+    added: fc.array(expenseSpec, { minLength: 0, maxLength: 12 }),
+    // Corrections: which expense (by index) and what it becomes.
+    changes: fc.array(fc.tuple(fc.nat(), expenseSpec), { maxLength: 8 }),
+  })
+  .map(({ added, changes }) => {
+    const books = new Books(ids.map((id) => member(id, id)))
+    added.forEach((spec, i) => books.add(build(spec, `e${i}`)))
+    if (added.length > 0) {
+      for (const [index, spec] of changes) {
+        const id = `e${index % added.length}`
+        const { participants, paidBy, totalPaise, status } = build(spec, id)
+        books.change(id, { participants, paidBy, totalPaise, status })
+      }
+    }
+    return books.ledger
+  })
+
+describe('balanced books (property)', () => {
+  it('every entry adds up to zero, and so do all the balances', () => {
+    fc.assert(
+      fc.property(booksArb, (ledger) => {
+        for (const entry of ledger.entries) expect(entry.postings.reduce((s, p) => s + p.amountPaise, 0)).toBe(0)
+        expect([...positions(ledger).values()].reduce((s, p) => s + p.balancePaise, 0)).toBe(0)
+        expect(ledgerTotals(ledger).balancesPaise).toBe(0)
+      }),
+    )
+  })
+
+  it('each balance is what they paid minus their shares, counting approved expenses only', () => {
+    fc.assert(
+      fc.property(booksArb, (ledger) => {
+        const approved = ledger.expenses.filter((e) => e.status === 'approved')
+        for (const [id, p] of positions(ledger)) {
+          const paid = approved.filter((e) => e.paidBy === id).reduce((s, e) => s + e.totalPaise, 0)
+          const shares = approved.flatMap((e) => e.participants.filter((x) => x.memberId === id)).reduce((s, x) => s + x.sharePaise, 0)
+          expect(p).toEqual({ memberId: id, paidPaise: paid, sharePaise: shares, balancePaise: paid - shares })
+        }
+        expect(ledgerTotals(ledger).approvedPaise).toBe(approved.reduce((s, e) => s + e.totalPaise, 0))
+      }),
+    )
+  })
+
+  it('what others owe someone minus what they owe is their balance; their statement ends there', () => {
+    fc.assert(
+      fc.property(booksArb, (ledger) => {
+        const all = debts(ledger)
+        for (const d of all) {
+          expect(d.amountPaise).toBeGreaterThan(0)
+          expect(d.sources.reduce((s, x) => s + x.amountPaise, 0)).toBe(d.amountPaise)
+        }
+        for (const id of ids) {
+          const m = memberLedger(ledger, id, all)
+          expect(m.owedToThemPaise - m.theyOwePaise).toBe(m.position.balancePaise)
+          expect(m.statement.at(-1)?.balancePaise ?? 0).toBe(m.position.balancePaise)
+        }
+      }),
+    )
+  })
+
+  it('every approved expense is in force exactly once, as it stands; pending ones not at all', () => {
+    fc.assert(
+      fc.property(booksArb, (ledger) => {
+        for (const e of ledger.expenses) {
+          const inForce = entriesInForce(ledger).filter((j) => j.expenseId === e.id)
+          expect(inForce).toHaveLength(e.status === 'approved' ? 1 : 0)
+        }
+      }),
+    )
+  })
+})
+
+/* ---------- Explaining a calculation ---------- */
+
+describe('explainExpense', () => {
+  const at = (e: LedgerExpense) => explainExpense(e).people.map((p) => [p.memberId, p.sharePaise, p.basis, p.leftoverPaise])
+
+  it('equal splits: the base share and who got the leftover paise', () => {
+    const e = expense('x', 'Tea', 10000, 'h', [share('h', 3334), share('r', 3333), share('p', 3333)])
+    expect(explainExpense(e)).toMatchObject({ method: 'Split equally', summary: '₹100 divided equally between 3 people.', leftoverPaise: 1 })
+    expect(at(e)).toEqual([
+      ['h', 3334, ['Equal share: ₹100 ÷ 3'], 1],
+      ['r', 3333, ['Equal share: ₹100 ÷ 3'], 0],
+      ['p', 3333, ['Equal share: ₹100 ÷ 3'], 0],
+    ])
+  })
+
+  it('percentages', () => {
+    const e = expense('x', 'Cab', 10001, 'r', [share('h', 5001, { percentageBasisPoints: 5000 }), share('r', 5000, { percentageBasisPoints: 5000 })], {
+      splitType: 'PERCENTAGE',
+    })
+    expect(at(e)).toEqual([
+      ['h', 5001, ['50% of ₹100.01'], 1],
+      ['r', 5000, ['50% of ₹100.01'], 0],
+    ])
+  })
+
+  it('shares', () => {
+    const e = expense('x', 'Villa', 300000, 'h', [share('h', 200000, { shareCount: 2 }), share('r', 100000, { shareCount: 1 })], { splitType: 'SHARES' })
+    expect(explainExpense(e).summary).toBe('₹3,000 divided in proportion to 3 shares.')
+    expect(at(e)).toEqual([
+      ['h', 200000, ['2 of 3 shares of ₹3,000'], 0],
+      ['r', 100000, ['1 of 3 shares of ₹3,000'], 0],
+    ])
+  })
+
+  it('exact amounts', () => {
+    const e = expense('x', 'Gifts', 50000, 'h', [share('h', 20000), share('r', 30000)], { splitType: 'UNEQUAL' })
+    expect(at(e)).toEqual([
+      ['h', 20000, ['Exact amount entered: ₹200'], 0],
+      ['r', 30000, ['Exact amount entered: ₹300'], 0],
+    ])
+  })
+
+  it('Dutch: item by item, equal or by units', () => {
+    const e = expense('x', 'Dinner', 100000, 'h', [share('h', 46667), share('r', 33333), share('p', 20000)], {
+      splitType: 'DUTCH',
+      items: [
+        { name: 'Pasta', unitPricePaise: 40000, quantity: 1, amountPaise: 40000, split: 'equal', consumers: [{ memberId: 'h', units: null, sharePaise: 40000 }] },
+        {
+          name: 'Pizza',
+          unitPricePaise: 20000,
+          quantity: 1,
+          amountPaise: 20000,
+          split: 'equal',
+          consumers: [
+            { memberId: 'h', units: null, sharePaise: 6667 },
+            { memberId: 'r', units: null, sharePaise: 6667 },
+            { memberId: 'p', units: null, sharePaise: 6666 },
+          ],
+        },
+        {
+          name: 'Beer',
+          unitPricePaise: 13333,
+          quantity: 3,
+          amountPaise: 39999,
+          split: 'units',
+          consumers: [
+            { memberId: 'r', units: 2, sharePaise: 26666 },
+            { memberId: 'p', units: 1, sharePaise: 13333 },
+          ],
+        },
+      ],
+    })
+    // (The shares in this fixture needn't match the items exactly: the explanation only reads them.)
+    const explained = explainExpense(e)
+    expect(explained.summary).toBe('3 items adding up to ₹1,000, each shared by the people who had it.')
+    expect(explained.people.find((p) => p.memberId === 'h')!.basis).toEqual(['Pasta: ₹400', 'Pizza: ₹200 ÷ 3 = ₹66.67 (incl. 1 paisa left over)'])
+    expect(explained.people.find((p) => p.memberId === 'r')!.basis).toEqual(['Pizza: ₹200 ÷ 3 = ₹66.67 (incl. 1 paisa left over)', 'Beer: 2 × ₹133.33 = ₹266.66'])
+    expect(explained.people.find((p) => p.memberId === 'p')!.basis).toEqual(['Pizza: ₹200 ÷ 3 = ₹66.66', 'Beer: 1 × ₹133.33 = ₹133.33'])
+    expect(explained.leftoverPaise).toBe(2)
+  })
+
+  it("doesn't claim a calculation a share doesn't fit", () => {
+    const e = expense('x', 'Odd', 10000, 'h', [share('h', 9000), share('r', 1000)])
+    expect(at(e)).toEqual([
+      ['h', 9000, [], 0],
+      ['r', 1000, [], 0],
+    ])
+  })
+
+  it('the leftover paise it reports are exactly what rounding left (property)', () => {
+    const methods: SplitMethod[] = ['SPLIT', 'PERCENTAGE', 'SHARES']
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 100_000_000 }),
+        fc.array(fc.integer({ min: 1, max: 5000 }), { minLength: 1, maxLength: 8 }),
+        fc.constantFrom(...methods),
+        (total, rawWeights, method) => {
+          const weights = method === 'SPLIT' ? rawWeights.map(() => 1) : rawWeights
+          const people = weights.map((_, i) => `m${i}`)
+          const amounts = apportion(
+            total,
+            people.map((participantId, i) => ({ participantId, weight: weights[i]! })),
+          )
+          const e = expense(
+            'x',
+            'X',
+            total,
+            'm0',
+            people.map((m, i) =>
+              share(m, amounts[i]!, method === 'PERCENTAGE' ? { percentageBasisPoints: weights[i]! } : method === 'SHARES' ? { shareCount: weights[i]! } : {}),
+            ),
+            { splitType: method },
+          )
+          const explained = explainExpense(e)
+          const totalWeight = weights.reduce((s, w) => s + w, 0)
+          const bases = weights.map((w) => Math.floor((total * w) / totalWeight))
+          expect(explained.leftoverPaise).toBe(total - bases.reduce((s, b) => s + b, 0))
+          for (const line of explained.people) expect(line.basis).toHaveLength(1)
+        },
+      ),
+    )
+  })
+})
+
+/* ---------- Reading and names ---------- */
+
+const raw = {
+  members: [{ member_id: 'h', user_id: 'u-h', name: 'Hari', avatar_emoji: '🦊', avatar_url: null, status: 'active' }],
+  expenses: [
+    {
+      id: 'e1',
+      title: 'Dinner',
+      description: null,
+      category: 'not-a-category',
+      expense_date: '2026-12-01',
+      total_amount_paise: 90000,
+      split_type: 'SPLIT',
+      status: 'approved',
+      paid_by: 'h',
+      created_by: 'u-h',
+      created_by_name: 'Hari',
+      created_at: '2026-12-01T10:00:00Z',
+      participants: [{ member_id: 'h', share_paise: 90000, percentage_basis_points: null, share_count: null }],
+      items: [],
+    },
+  ],
+  entries: [
+    {
+      id: 1,
+      kind: 'expense',
+      expense_id: 'e1',
+      reverses_entry_id: null,
+      description: 'Dinner',
+      entry_date: '2026-12-01',
+      posted_at: '2026-12-01T10:00:00Z',
+      postings: [
+        { member_id: 'h', kind: 'paid', amount_paise: 90000 },
+        { member_id: 'h', kind: 'share', amount_paise: -90000 },
+      ],
+    },
+  ],
+}
+
+describe('parseGroupLedger', () => {
+  it('reads get_group_ledger, with unknown categories as other', () => {
+    const ledger = parseGroupLedger(raw)
+    expect(ledger.members[0]).toEqual({ memberId: 'h', userId: 'u-h', name: 'Hari', avatarEmoji: '🦊', avatarUrl: null, status: 'active' })
+    expect(ledger.expenses[0]).toMatchObject({ id: 'e1', category: 'other', totalPaise: 90000, splitType: 'SPLIT', paidBy: 'h' })
+    expect(ledger.entries[0]!.postings).toEqual([
+      { memberId: 'h', kind: 'paid', amountPaise: 90000 },
+      { memberId: 'h', kind: 'share', amountPaise: -90000 },
+    ])
+  })
+
+  it('rejects amounts that aren\'t whole paise', () => {
+    const bad = structuredClone(raw)
+    bad.entries[0]!.postings[0]!.amount_paise = 900.5
+    expect(() => parseGroupLedger(bad)).toThrow()
+  })
+})
+
+describe('fetchGroupLedger', () => {
+  const clientReturning = (result: { data: unknown; error: unknown }) => {
+    const rpc = vi.fn(() => ({ abortSignal: () => Promise.resolve(result), then: (f: (r: unknown) => unknown) => Promise.resolve(result).then(f) }))
+    return { client: { rpc } as unknown as PockyClient, rpc }
+  }
+
+  it('calls get_group_ledger and parses it', async () => {
+    const { client, rpc } = clientReturning({ data: raw, error: null })
+    const ledger = await fetchGroupLedger(client, 'g1')
+    expect(rpc).toHaveBeenCalledWith('get_group_ledger', { p_group_id: 'g1' })
+    expect(ledger!.entries).toHaveLength(1)
+  })
+
+  it('is null for a group the user is not in', async () => {
+    const { client } = clientReturning({ data: null, error: null })
+    expect(await fetchGroupLedger(client, 'g1')).toBeNull()
+  })
+
+  it('throws a readable error', async () => {
+    const { client } = clientReturning({ data: null, error: { code: 'PGRST301', message: 'JWT expired' } })
+    await expect(fetchGroupLedger(client, 'g1')).rejects.toThrow(/sign/i)
+  })
+})
+
+describe('names and amounts', () => {
+  it('names the viewer "You"', () => {
+    expect(ledgerName(HARI, 'user-h')).toBe('You')
+    expect(ledgerName(HARI, 'user-r')).toBe('Hari')
+    expect(ledgerName(undefined, 'user-h')).toBe('Someone')
+  })
+
+  it("notes people who aren't current members", () => {
+    expect(memberStatusNote(HARI)).toBeNull()
+    expect(memberStatusNote({ ...HARI, status: 'left' })).toBe('left')
+    expect(memberStatusNote({ status: 'pending', userId: null })).toBe('invited')
+    expect(memberStatusNote({ status: 'removed', userId: null })).toBe('invitation closed')
+  })
+
+  it('formats signed amounts', () => {
+    expect(formatSigned(60000)).toBe('+₹600')
+    expect(formatSigned(-30000)).toBe('−₹300')
+    expect(formatSigned(0)).toBe('₹0')
+  })
+})

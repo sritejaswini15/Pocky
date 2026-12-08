@@ -8,14 +8,17 @@ import { Notice } from '../components/ui'
 import { usePageTitle } from '../lib/usePageTitle'
 import { BackToGroups } from './GroupLayout'
 import { useGroupContext } from './groupContext'
+import { useGroupLedger } from './useGroupLedger'
 
 /**
- * A group's workspace: who's in it, your money in it, and its live activity feed with messages.
+ * A group's workspace: who's in it, your money in it (from its ledger), and its live activity feed
+ * with messages.
  * Details, members and settings are in the group's info panel (GroupInfoPage).
  */
 export function GroupPage() {
   const { group, members, refresh, live, feedVersion } = useGroupContext()
   const [inviting, setInviting] = useState(false)
+  const ledger = useGroupLedger()
   usePageTitle(group.name)
 
   return (
@@ -42,7 +45,7 @@ export function GroupPage() {
 
       <div className="grid items-start gap-[18px] lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 lg:col-start-2 lg:row-start-1">
-          <GroupOverview group={group} />
+          <GroupOverview group={group} ledger={ledger} />
         </div>
         <div className="min-w-0 lg:col-start-1 lg:row-start-1">
           <GroupFeed group={group} version={feedVersion} live={live} />

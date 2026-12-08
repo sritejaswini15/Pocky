@@ -64,20 +64,6 @@ export function ExpensesPage() {
   )
 }
 
-export function LedgersPage() {
-  return (
-    <ComingSoonSection
-      title="Ledgers"
-      kicker="The full history"
-      emoji="📒"
-      tint={TINTS.butter}
-      feature="ledgers"
-      heading="Ledgers are on their way"
-      description="A complete history of who paid what and who owes whom. Balances will always be traceable back to these entries."
-    />
-  )
-}
-
 export function SettlementsPage() {
   return (
     <ComingSoonSection

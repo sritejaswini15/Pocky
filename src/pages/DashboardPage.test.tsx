@@ -15,7 +15,7 @@ function renderDashboard() {
   return fake
 }
 
-describe('DashboardPage (no financial modules yet; groups are real)', () => {
+describe('DashboardPage (groups and group balances are real; personal finance is still to come)', () => {
   beforeEach(() => {
     stubAuthSettings()
   })
@@ -26,26 +26,42 @@ describe('DashboardPage (no financial modules yet; groups are real)', () => {
     expect(screen.getByText(formatLongDate(new Date()))).toBeInTheDocument()
   })
 
-  it('shows all six overview cards with labelled empty states and no invented figures', async () => {
+  it('shows all six overview cards: group balances are real, the rest are labelled empty states', async () => {
     renderDashboard()
     const overview = await screen.findByRole('region', { name: 'Your money at a glance' })
     const expectations: [string, string][] = [
       ['Available balance', 'Arrives with personal finance tracking'],
       ['Savings reserved', 'Arrives with savings goals'],
       ['Total personal spending', 'Arrives with expense tracking'],
-      ['You owe', 'Arrives with group balances'],
-      ['You are owed', 'Arrives with group balances'],
       ['Pending approvals', 'Arrives with expense approvals'],
     ]
     const cards = within(overview).getAllByRole('listitem')
     expect(cards).toHaveLength(6)
-    expectations.forEach(([label, caption], i) => {
-      expect(cards[i]).toHaveTextContent(label)
-      expect(cards[i]).toHaveTextContent(caption)
-      expect(cards[i]).toHaveTextContent('No figure yet.')
+    const card = (label: string) => cards.find((c) => c.textContent?.startsWith(label))!
+    for (const [label, caption] of expectations) {
+      expect(card(label)).toHaveTextContent(caption)
+      expect(card(label)).toHaveTextContent('No figure yet.')
+    }
+    // No groups, so nothing owed either way: real figures, not placeholders.
+    await waitFor(() => expect(card('You owe')).toHaveTextContent('You owe₹0'))
+    expect(card('You are owed')).toHaveTextContent('You are owed₹0')
+    expect(card('You owe')).not.toHaveTextContent('No figure yet.')
+  })
+
+  it('"You owe" and "You are owed" add up your balance in every group, archived ones too', async () => {
+    const fake = createFakeSupabase({
+      session: makeSession(),
+      profile: makeProfile({ full_name: 'Ananya Rao', avatar_emoji: '🦋', onboarding_completed: true }),
     })
-    // Nothing anywhere on the dashboard is a money amount.
-    expect(screen.getByRole('main').textContent).not.toMatch(/₹|\d+\.\d{2}/)
+    fake.groups.seed(makeGroupRow({ name: 'Goa Trip', my_balance_paise: 60000 }))
+    fake.groups.seed(makeGroupRow({ name: 'Flat', my_balance_paise: -25050 }))
+    fake.groups.seed(makeGroupRow({ name: 'Office', my_balance_paise: -10000, status: 'archived' }))
+    fake.groups.seed(makeGroupRow({ name: 'Even', my_balance_paise: 0 }))
+    renderApp('/app', fake)
+    const overview = await screen.findByRole('region', { name: 'Your money at a glance' })
+    const card = (label: string) => within(overview).getAllByRole('listitem').find((c) => c.textContent?.startsWith(label))!
+    await waitFor(() => expect(card('You owe')).toHaveTextContent('₹350.50'))
+    expect(card('You are owed')).toHaveTextContent('₹600')
   })
 
   it('groups, activity and spending sections explain what will appear and when', async () => {

@@ -10,7 +10,7 @@ import { usePageTitle } from '../lib/usePageTitle'
 import { GroupContext, type GroupContextValue } from './groupContext'
 
 /**
- * A group's pages (the workspace and its info panel): loads the group and its members once, keeps
+ * A group's pages (the workspace, its ledger and its info panel): loads the group and its members once, keeps
  * them live over the group's Realtime channel, and shares them with the page below.
  */
 export function GroupLayout() {
@@ -25,6 +25,7 @@ function GroupLoader({ groupId }: { groupId: string }) {
   const { refresh } = detail
   const found = detail.status === 'ready' && detail.data.found ? detail.data : null
   const [feedVersion, setFeedVersion] = useState(0)
+  const [ledgerVersion, setLedgerVersion] = useState(0)
   const [deleted, setDeleted] = useState(false)
   /** The group's name while we had it, to explain if it goes away. */
   const [seenName, setSeenName] = useState<string | null>(null)
@@ -53,16 +54,18 @@ function GroupLoader({ groupId }: { groupId: string }) {
   const onSignal = useCallback(
     (signal: GroupSignal) => {
       if (signal === 'deleted') setDeleted(true)
-      if (signal === 'members' || signal === 'group' || signal === 'resync') scheduleRefresh()
+      // Posting to the books changes the group's totals and your balance too.
+      if (signal === 'members' || signal === 'group' || signal === 'ledger' || signal === 'resync') scheduleRefresh()
       if (signal === 'activity' || signal === 'resync') setFeedVersion((v) => v + 1)
+      if (signal === 'ledger' || signal === 'resync') setLedgerVersion((v) => v + 1)
     },
     [scheduleRefresh],
   )
   const live = useGroupLive(found && !deleted ? groupId : null, onSignal)
 
   const value = useMemo<GroupContextValue | null>(
-    () => (found ? { group: found.group, members: found.members, refresh, live, feedVersion } : null),
-    [found, refresh, live, feedVersion],
+    () => (found ? { group: found.group, members: found.members, refresh, live, feedVersion, ledgerVersion } : null),
+    [found, refresh, live, feedVersion, ledgerVersion],
   )
 
   if (deleted) return <GroupGone name={seenName} reason="deleted" />

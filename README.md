@@ -19,8 +19,11 @@ Intelligent group expense manager and personal finance tracker.
 8. Expense splitting engine (Phase 4B): one TypeScript module, shared by the app and the server,
    that splits an expense equally, by exact amounts, by percentage or by shares (and item by item),
    with largest-remainder rounding in integer paise and a live preview of what's left to assign.
+9. Group financial ledger (Phase 5A): double-entry books for every group (accounts, journal
+   entries, postings that add up to zero). Every balance is the sum of postings, corrections are
+   reversal entries, and each member's ledger shows exactly how their balance was worked out.
 
-Balances from expenses (who owes whom), ledgers, settlements, bill scanning and insights are later
+Settlements (recording payments), expense approvals, bill scanning and insights are later
 phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty states
 for them, never sample data.
 
@@ -43,23 +46,24 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info), Add expense, Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger), Ledgers, Add expense, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
                                expenses/ (Add expense fields, per-person amounts / percentages / shares,
-                               Dutch item editor, live breakdown), states, OtpInput,
+                               Dutch item editor, live breakdown), ledger/ (expense breakdown, journal
+                               entry, debts), states, OtpInput,
                                PhoneNumberForm, AccountCard, icons
-  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups sources, group feed,
+  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), invites, money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, debts, statements, share explanations), invites, money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
   config.jsonc                 Local stack config (auth, SMS, Google, rate limits)
   migrations/                  Database migrations (profiles; groups, memberships, activity; members and invitations;
                                group workspace: messages, group links, live updates; group chat; group expenses;
-                               expense splitting engine; split methods)
+                               expense splitting engine; split methods; group ledger)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
     _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
@@ -67,7 +71,7 @@ supabase/
     create-group-expense/      The Edge Function the app saves expenses through
 tests/
   support/                     Test-only helpers: fake client and fake Realtime (unit), SMS sink, local stack reader
-  integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates, expenses)
+  integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates, expenses, ledger)
   e2e/                         Playwright browser tests
 ```
 
@@ -85,7 +89,10 @@ tests/
 | `/app/groups/:id/info` | signed-in member of that group | Group info: description, members, admins, invite link, settings; edit, archive / restore, leave, delete; add people, invitations, roles, removal |
 | `/join#<token>`  | anyone with an invitation or group link | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
 | `/app/expenses/new?group=<id>` | signed-in | Add an expense to one of your active groups (the group is preselected from the link, or chosen on the page) |
-| `/app/expenses`, `/app/ledgers`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
+| `/app/groups/:id/ledger` | signed-in member of that group | The group's ledger: overview, every member's position, outstanding settlements, pending expenses, and every approved expense with its breakdown and journal entry |
+| `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, who owes them and whom they owe, settlements, and a statement of every posting with the running balance |
+| `/app/ledgers`   | signed-in                            | Every group's ledger, with your balance in each |
+| `/app/expenses`, `/app/settlements`, `/app/inbox` | signed-in | Placeholder pages for later phases |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, sign out |
 | `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
@@ -123,10 +130,10 @@ remote('groups:dashboard', async ({ client, userId, signal }) => /* list_my_grou
 The components already handle the loading (skeleton), error (retry) and data states. Those states are
 covered by unit tests using test-only fixtures. Amounts are integer paise, formatted by
 `formatPaise`. The real data today is the user's profile (name, avatar, verified contact details)
-and their groups, with each group's total spending and what you paid (Phase 4A). Group balances
-still read "All settled": expenses are recorded, but turning them into who-owes-whom is the ledger
-phase (see [Group expenses](#group-expenses-phase-4a)). Every other money figure is still a
-labelled empty state.
+and their groups, with each group's total spending and what you paid (Phase 4A). Since Phase 5A,
+group balances, and the dashboard's "You owe" and "You are owed", are the sums of your postings in
+each group's ledger (see [Group financial ledger](#group-financial-ledger-phase-5a)). Every other
+money figure is still a labelled empty state.
 
 ---
 
@@ -202,8 +209,8 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine and its fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
@@ -484,11 +491,10 @@ Office Colleagues. Migration: `supabase/migrations/20261206120000_create_groups.
 - **Money guard.** A group with outstanding balances can never be deleted: `delete_group`
   refuses it, and a `before delete` trigger refuses it on every path, Studio included. A member
   with an outstanding balance can't leave.
-  Balances come from `private.member_balance_paise()`. There is no ledger yet, so it returns 0.
-  Since Phase 4A expenses exist, but they don't change balances yet (by design: balances are the
-  ledger phase), so these guards don't yet stop a member who owes from leaving, or a group with
-  expenses from being deleted. The ledger phase replaces that one function and every guard and
-  card uses the new values.
+  Balances come from `private.member_balance_paise()`, which since Phase 5A adds up the member's
+  postings in the group's ledger. So a member who owes (or is owed) can't leave or be removed, and
+  a group where anyone owes anyone can't be deleted, until it's settled (settlements are a later
+  phase).
 
 Errors the app maps to messages: `42501` not allowed, `23514` invalid value, `PKY01`
 outstanding balance, `PKY02` last member can't leave, `PKY03` group is archived.
@@ -577,11 +583,10 @@ Migration: `supabase/migrations/20261208120000_group_workspace.sql`.
 - **Header:** name, icon and colour, status and your role; member avatars and count (linking to
   group info); **Invite** (for people who may add members); **Info & settings**.
 - **Your money here:** total group spending, what you paid, what you owe, what you're owed,
-  pending expenses and outstanding settlements. Total spending and what you paid add up the
-  group's expenses (Phase 4A). "You owe" and "Owed to you" come from the database's balance
-  function (`private.member_balance_paise`), which is 0 until the ledger exists. Pending expenses
-  and settlements need tables that later phases add (approvals, settlements), so they say which
-  phase brings them instead of showing a made-up figure.
+  pending expenses and outstanding settlements. Since Phase 5A all of them come from the group's
+  ledger: spending and what you paid from the approved expenses' postings, what you owe or are
+  owed from your balance (the sum of your postings), pending expenses and what's still to settle
+  from the books. A **Ledger** link (also in the header) opens the group's ledger.
 - **Activity:** a chat-style feed, oldest at the top. It holds messages, money cards and changes
   to the group (joined, left, renamed and so on).
   - It loads 30 items at a time, with "Show earlier activity" for more.
@@ -989,3 +994,102 @@ methods. Deploy both together: an older function, or an older database, refuses 
 **Not included:** item-wise splitting beyond Dutch (receipts and bill scanning), settlements,
 debt simplification, UPI, balance transfers and settlement history (later phases), and editing
 expenses.
+
+## Group financial ledger (Phase 5A)
+
+Every group keeps **double-entry books**. Balances are never stored: a member's balance is the sum
+of the postings on their account, and every posting belongs to a journal entry that names the
+expense it came from. Migration: `supabase/migrations/20261213120000_group_ledger.sql`.
+
+| Table | What it holds |
+| --- | --- |
+| `accounts` | One per membership of the group (`group_members.id`), opened the first time it's posted to. Positive balance: the group owes them; negative: they owe. |
+| `journal_entries` | One per transaction posted: an approved expense (`expense`) or the undoing of an earlier entry (`reversal`, naming the entry it undoes). |
+| `postings` | The lines of an entry: integer paise (never zero) on one account, and what it's for (`paid` or `share`). An entry's postings always add up to zero. |
+
+**Posting an expense.** An approved expense is one entry: the payer's account is credited the total
+(`paid`), and everyone in the expense is debited their share (`share`). Hari pays ₹900 for Hari,
+Rahul and Priya:
+
+| Account | Posting | Amount |
+| --- | --- | --- |
+| Hari | paid the bill (credit) | +₹900 |
+| Hari | his share (debit) | −₹300 |
+| Rahul | his share (debit) | −₹300 |
+| Priya | her share (debit) | −₹300 |
+| | **adds up to** | **₹0** |
+
+Hari's balance is +₹600 (he gets money back); Rahul's and Priya's are −₹300.
+
+**The rules, enforced by the database whoever writes (Studio included):**
+- **Every entry balances.** Checked as it is written and again at commit: its postings add up to
+  zero and credit exactly one payer (`PKY15` otherwise).
+- **Balances come only from postings.** `private.member_balance_paise()` adds up a membership's
+  postings; the leave, remove and delete guards, `list_my_groups` (your balance, the group's
+  spending and what you paid) and the dashboard all use it. There is no balance column to edit.
+- **Append-only.** Nothing in the books is ever updated or deleted (`PKY16`), except all of a
+  group's books when the group itself is deleted.
+- **Corrections are reversals.** When an expense changes after it was posted (its amounts, people,
+  payer or date), its entry is reversed (a `reversal` entry negating every posting) and, if it is
+  still approved, posted again as it now stands. `private.sync_expense_journal` does this when an
+  expense is saved, when an invited person's expenses move to the membership they already had,
+  and, as a safety net, at commit after any other change to an expense or its participants. A
+  reversal must undo exactly the entry it names; an entry can be reversed only once.
+- **Pending expenses don't count.** Expenses now have a `status`: `approved` or `pending`. Only
+  approved ones are posted. At commit, every approved expense has exactly one entry in force
+  (posted and not reversed) matching it, and every pending one has none. Reviewing expenses before
+  they count is a later phase (approvals); until then every expense is approved as it's saved, and
+  the migration approved and posted the ones that existed.
+- **Traceable.** Every entry names its expense; every posting its entry and account.
+
+**Reading the books:** `get_group_ledger(group)` (active members only; null for anyone else) returns
+the group's members (current, invited, and past ones who are in the books), every expense
+(approved and pending) with its participants, shares, percentages, numbers of shares and items,
+and the journal in the order it was posted, each entry with its postings. Members can also read
+`accounts`, `journal_entries` and `postings` directly (RLS); nobody can write them through the
+API. Posting sends a `ledger` signal on the group's live channel, so open pages reload the books.
+
+**In the app** (`src/lib/ledger.ts` works out every figure from the postings; nothing is stored):
+- **Group ledger** (`/app/groups/:id/ledger`, from the group's **Ledger** link):
+  - *Group overview:* approved spending, pending expenses (separately), outstanding settlements
+    and your balance.
+  - *Members:* what each person paid, their share and their balance (paid − share); the balances
+    add up to ₹0. Each opens that member's ledger.
+  - *Outstanding settlements:* who owes whom. Everyone in an expense owes its payer their share,
+    and what two people owe each other is netted; debts aren't simplified or passed on, so each
+    one opens to the expenses it comes from.
+  - *Transaction history:* every approved expense with its title, total, who paid, the people in
+    it, each share, the date and its status. Opened, it shows how each share was worked out (equal
+    share, percentage, number of shares, exact amount or item by item, and who got the paise left
+    over from rounding), the journal entry it posted (adding up to ₹0, with each person's net
+    effect), and any corrections.
+  - *Pending expenses:* listed apart, marked as not counting towards anyone's balance.
+- **Member ledger** (`/app/groups/:id/ledger/:memberId`): what they paid, their shares, how much
+  others owe them and how much they owe (per person, with the expenses behind it), settlements
+  (a later phase), and a **statement** of every posting on their account in order, from an opening
+  balance of ₹0, with the running balance (reversals and re-posted entries included) ending at
+  their current balance: "₹900 paid − ₹300 in shares = +₹600".
+- **Ledgers** (`/app/ledgers`): every group's ledger with your balance in each.
+- The group workspace's money figures and the dashboard's "You owe" / "You are owed" come from the
+  same books.
+
+**Tests:**
+- Unit (`src/lib/ledger.test.ts`): the ₹900 dinner; pending expenses; corrections and running
+  balances; netting debts; **fast-check properties** over random expenses, corrections and
+  approvals: every entry adds up to zero, so do all balances, each balance is paid − shares and
+  owed − owing, and each statement ends at the balance; how each share is explained. Pages
+  (`GroupLedgerPage.test.tsx`): overview, members, debts, the expense breakdown and journal entry,
+  corrections, a member's ledger and statement, live updates, empty and error states.
+- Database (`group_ledger.test.sql`): privileges; the ₹900 dinner; payers outside the split, invited
+  people, one-paisa differences, ₹10 crore; pending expenses never posted; approving and
+  un-approving; corrections as reversals; nothing can be updated or deleted and unbalanced or
+  mismatched entries are refused at commit; an invited person's entries moving to the membership
+  they already had; the balance guards; who may read the books; the live signal.
+- Integration (`group-ledger.test.ts`) and e2e (`ledger.spec.ts`, on a phone and on desktop): the
+  same rules through the real API and app, including a correction arriving live in two members'
+  open ledgers and a pending expense that changes no balance.
+
+**Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changes.
+
+**Not included:** recording settlements (they will be journal entries of their own on the same
+accounts), expense approvals, editing or deleting expenses in the app, and debt simplification.

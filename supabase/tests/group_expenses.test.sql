@@ -10,7 +10,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(87);
+select plan(89);
 
 -- ---------------------------------------------------------------------------------------------
 -- Fixtures: Asha (admin of Goa Trip), Bilal, Chitra, Dev (leaves later), Esha's number (invited,
@@ -414,7 +414,11 @@ select throws_ok($$select pg_temp.save(current_setting('pocky.uf'), 'Lunch', 100
 
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"e5e00000-0000-4000-8000-00000000000d","role":"authenticated"}';
-select public.leave_group(current_setting('pocky.g')::uuid);
+select throws_ok(format('select public.leave_group(%L)', current_setting('pocky.g')),
+  'PKY01', null, 'Dev owes money for the expenses he is in (Phase 5A ledger), so he can''t leave yet');
+-- Settling up is a later phase: mark him as left directly, to see what someone who left can do.
+set local role postgres;
+update public.group_members set status = 'left', left_at = now() where id = current_setting('pocky.md')::uuid;
 set local role service_role;
 reset request.jwt.claims;
 select throws_ok($$select pg_temp.save(current_setting('pocky.ud'), 'Lunch', 1000, current_setting('pocky.ma'), 'SPLIT', pg_temp.shares(array[current_setting('pocky.ma')], array[1000]))$$,
@@ -578,7 +582,7 @@ select lives_ok('set constraints all immediate', 'Her expenses still add up exac
 set constraints all deferred;
 
 -- ---------------------------------------------------------------------------------------------
--- Archived groups are read-only; deleting a group deletes its expenses
+-- Archived groups are read-only; a group with outstanding balances stays; a settled one can go
 -- ---------------------------------------------------------------------------------------------
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"e5e00000-0000-4000-8000-00000000000a","role":"authenticated"}';
@@ -591,14 +595,29 @@ set local role authenticated;
 set local request.jwt.claims = '{"sub":"e5e00000-0000-4000-8000-00000000000a","role":"authenticated"}';
 select public.set_group_archived(current_setting('pocky.g')::uuid, false);
 
-select lives_ok(format('select public.delete_group(%L)', current_setting('pocky.g')), 'An admin can delete a group with expenses');
+select throws_ok(format('select public.delete_group(%L)', current_setting('pocky.g')),
+  'PKY01', null, 'A group whose expenses leave people owing each other can''t be deleted (Phase 5A ledger)');
+
+-- Farid's flat: an expense Farid paid only for himself leaves nobody owing anything.
+set local role service_role;
+do $$
+begin
+  perform set_config('pocky.rent', pg_temp.save(
+    current_setting('pocky.uf'), 'Rent', 1500000, current_setting('pocky.mf'), 'SPLIT',
+    pg_temp.shares(array[current_setting('pocky.mf')], array[1500000]), p_category => 'bills', p_group => current_setting('pocky.fg'))::text, true);
+end $$;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"e5e00000-0000-4000-8000-00000000000f","role":"authenticated"}';
+select lives_ok(format('select public.delete_group(%L)', current_setting('pocky.fg')), 'An admin can delete a settled group that has expenses');
 set local role postgres;
 select ok(
-  not exists (select 1 from public.expenses where group_id = current_setting('pocky.g')::uuid)
-  and not exists (select 1 from public.expense_participants where group_id = current_setting('pocky.g')::uuid)
-  and not exists (select 1 from public.expense_items where group_id = current_setting('pocky.g')::uuid)
-  and not exists (select 1 from public.expense_versions where group_id = current_setting('pocky.g')::uuid),
-  '… and its expenses go with it'
+  not exists (select 1 from public.expenses where group_id = current_setting('pocky.fg')::uuid)
+  and not exists (select 1 from public.expense_participants where group_id = current_setting('pocky.fg')::uuid)
+  and not exists (select 1 from public.expense_versions where group_id = current_setting('pocky.fg')::uuid)
+  and not exists (select 1 from public.journal_entries where group_id = current_setting('pocky.fg')::uuid)
+  and not exists (select 1 from public.postings where group_id = current_setting('pocky.fg')::uuid)
+  and not exists (select 1 from public.accounts where group_id = current_setting('pocky.fg')::uuid),
+  '… and its expenses and books go with it'
 );
 select lives_ok('set constraints all immediate', '… without upsetting the commit-time checks');
 

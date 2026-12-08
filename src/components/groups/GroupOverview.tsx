@@ -1,39 +1,74 @@
 import type { ComponentType } from 'react'
-import { arrivesWith, type FeatureKey } from '../../data/features'
+import { Link } from 'react-router'
+import type { Resource } from '../../data/source'
 import type { Group } from '../../lib/groups'
+import { debts, ledgerTotals, type GroupLedger } from '../../lib/ledger'
 import { formatPaise } from '../../lib/money'
-import { ArrowDownLeftIcon, ArrowUpRightIcon, ClockIcon, ReceiptIcon, SettleIcon, WalletIcon } from '../icons'
-import { SectionCard, TINTS } from '../states'
+import { ArrowDownLeftIcon, ArrowUpRightIcon, ChevronRightIcon, ClockIcon, ReceiptIcon, SettleIcon, WalletIcon } from '../icons'
+import { Skeleton, SectionCard, TINTS } from '../states'
 
-/** A figure the database can give now, or one that arrives with a later feature. */
-type Figure = { kind: 'money'; paise: number } | { kind: 'unavailable'; feature: FeatureKey }
+/** A figure, or the state of the ledger it comes from. */
+type Figure = { kind: 'money'; paise: number; caption?: string } | { kind: 'loading' } | { kind: 'error' }
 
 type Row = { id: string; label: string; icon: ComponentType<{ className?: string }>; tint: string; figure: Figure }
 
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
 /**
- * The user's money in this group. Spending and what you paid add up the group's expenses.
- * Balances come from the database's balance function (the same one the leave and delete guards
- * use); it stays zero until group balances are worked out from expenses in a later update.
- * Pending expenses and settlements have no tables yet, so they say when they arrive instead of
- * showing a number.
+ * The user's money in this group, all added up from the group's books: spending and what you paid
+ * from the approved expenses' postings, what you owe or are owed from your balance (the sum of your
+ * postings: the same figure the leave and delete guards check), and what's pending and still to
+ * settle from the ledger.
  */
-function rows(group: Group): Row[] {
+function rows(group: Group, ledger: Resource<GroupLedger | null>): Row[] {
   const balance = group.myBalancePaise
+  const fromLedger = (pick: (l: GroupLedger) => Figure): Figure =>
+    ledger.status === 'ready' && ledger.data ? pick(ledger.data) : ledger.status === 'loading' ? { kind: 'loading' } : { kind: 'error' }
   return [
-    { id: 'total', label: 'Total group spending', icon: ReceiptIcon, tint: TINTS.peach, figure: { kind: 'money', paise: group.totalSpentPaise } },
+    { id: 'total', label: 'Total group spending', icon: ReceiptIcon, tint: TINTS.peach, figure: { kind: 'money', paise: group.totalSpentPaise, caption: 'Approved expenses' } },
     { id: 'paid', label: 'You paid', icon: WalletIcon, tint: TINTS.lavender, figure: { kind: 'money', paise: group.myPaidPaise } },
     { id: 'owe', label: 'You owe', icon: ArrowUpRightIcon, tint: TINTS.blush, figure: { kind: 'money', paise: Math.max(0, -balance) } },
     { id: 'owed', label: 'Owed to you', icon: ArrowDownLeftIcon, tint: TINTS.mint, figure: { kind: 'money', paise: Math.max(0, balance) } },
-    { id: 'pending', label: 'Pending expenses', icon: ClockIcon, tint: TINTS.butter, figure: { kind: 'unavailable', feature: 'approvals' } },
-    { id: 'settlements', label: 'Outstanding settlements', icon: SettleIcon, tint: TINTS.sky, figure: { kind: 'unavailable', feature: 'settlements' } },
+    {
+      id: 'pending',
+      label: 'Pending expenses',
+      icon: ClockIcon,
+      tint: TINTS.butter,
+      figure: fromLedger((l) => {
+        const t = ledgerTotals(l)
+        return { kind: 'money', paise: t.pendingPaise, caption: t.pendingCount ? `${count(t.pendingCount, 'expense')} awaiting approval` : 'None awaiting approval' }
+      }),
+    },
+    {
+      id: 'settlements',
+      label: 'Outstanding settlements',
+      icon: SettleIcon,
+      tint: TINTS.sky,
+      figure: fromLedger((l) => {
+        const all = debts(l)
+        return { kind: 'money', paise: all.reduce((s, d) => s + d.amountPaise, 0), caption: all.length ? `${count(all.length, 'payment')} to settle` : 'Everyone is settled up' }
+      }),
+    },
   ]
 }
 
-export function GroupOverview({ group }: { group: Group }) {
+export function GroupOverview({ group, ledger }: { group: Group; ledger: Resource<GroupLedger | null> }) {
   return (
-    <SectionCard id="group-overview" title="Your money here" subtitle="What you've spent, owe and are owed in this group">
+    <SectionCard
+      id="group-overview"
+      title="Your money here"
+      subtitle="What you've spent, owe and are owed in this group"
+      action={
+        <Link
+          to="ledger"
+          className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg text-sm font-extrabold whitespace-nowrap underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-bar"
+        >
+          Ledger <ChevronRightIcon aria-hidden="true" className="size-4" />
+        </Link>
+      }
+    >
       <ul className="m-0 grid list-none grid-cols-2 gap-2.5 p-0 sm:grid-cols-3 lg:grid-cols-2">
-        {rows(group).map((row) => (
+        {rows(group, ledger).map((row) => (
           <li key={row.id} className="flex min-w-0 flex-col rounded-xl border border-line bg-bg px-3 py-2.5">
             <span className="flex items-start justify-between gap-2 text-[13px] font-bold text-mute">
               <span>{row.label}</span>
@@ -41,15 +76,24 @@ export function GroupOverview({ group }: { group: Group }) {
                 <row.icon className="size-3.5" />
               </span>
             </span>
-            {row.figure.kind === 'money' ? (
-              <b className="mt-1.5 block text-xl font-black [overflow-wrap:anywhere]">{formatPaise(row.figure.paise)}</b>
-            ) : (
+            {row.figure.kind === 'money' && (
+              <>
+                <b className="mt-1.5 block text-xl font-black [overflow-wrap:anywhere]">{formatPaise(row.figure.paise)}</b>
+                {row.figure.caption && <small className="mt-0.5 block text-[12px] text-mute">{row.figure.caption}</small>}
+              </>
+            )}
+            {row.figure.kind === 'loading' && (
+              <>
+                <Skeleton className="mt-1.5 h-7 w-20" />
+                <span className="sr-only">Loading</span>
+              </>
+            )}
+            {row.figure.kind === 'error' && (
               <>
                 <b aria-hidden="true" className="mt-1.5 block text-xl font-black text-mute">
                   —
                 </b>
-                <span className="sr-only">No figure yet.</span>
-                <small className="mt-0.5 block text-[12px] text-mute">{arrivesWith(row.figure.feature)}</small>
+                <small className="mt-0.5 block text-[12px] text-mute">Couldn't load the ledger</small>
               </>
             )}
           </li>

@@ -29,7 +29,12 @@ test('dashboard shows real profile data and no invented figures', async ({ page,
   for (const label of ['Available balance', 'Savings reserved', 'Total personal spending', 'You owe', 'You are owed', 'Pending approvals']) {
     await expect(main.getByText(label, { exact: true })).toBeVisible()
   }
-  await expect(main).not.toContainText('₹')
+  // Group balances are real (Phase 5A: the sums of your postings in your groups' ledgers): ₹0 with
+  // no groups. They're the only amounts on the page; every other figure is still to come.
+  const overview = main.getByRole('region', { name: 'Your money at a glance' })
+  await expect(overview.getByRole('listitem').filter({ hasText: 'You owe' })).toHaveText(/^You owe\s*₹0$/)
+  await expect(overview.getByRole('listitem').filter({ hasText: 'You are owed' })).toHaveText(/^You are owed\s*₹0$/)
+  expect(((await main.textContent()) ?? '').match(/₹/g)).toHaveLength(2)
   await expect(main.getByText("You're not in any groups yet")).toBeVisible()
   await expect(main.getByText('Nothing here yet')).toBeVisible()
   await expect(main.getByText('Not tracking yet')).toHaveCount(4)

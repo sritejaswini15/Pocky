@@ -8,7 +8,7 @@ import type pg from 'pg'
 import { randomUUID } from 'node:crypto'
 import { SmsSink } from '../support/sms-sink'
 import { readLocalStack } from '../support/local-stack'
-import { adminClient, anonClient, dbClient, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { anonClient, dbClient, deleteUsers, deleteTestGroups, signInWithPhone, type Client } from './helpers'
 
 let sink: SmsSink
 let db: pg.Client
@@ -42,7 +42,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   // Groups outlive their members' accounts (created_by is set null), so remove them explicitly.
-  if (createdGroups.length) await adminClient().from('groups').delete().in('id', createdGroups)
+  if (createdGroups.length) await deleteTestGroups('id = any($1::uuid[])', [createdGroups])
   await deleteUsers([asha?.userId, bilal?.userId].filter(Boolean) as string[])
   await sink?.stop()
   await db?.end()

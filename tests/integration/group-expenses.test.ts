@@ -28,7 +28,7 @@ import {
 import { activityText, fetchGroupActivity, fetchGroupMembers, listMyGroups } from '../../src/lib/groups'
 import { SmsSink } from '../support/sms-sink'
 import { randomIndianMobile, readLocalStack } from '../support/local-stack'
-import { adminClient, anonClient, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { anonClient, deleteUsers, deleteTestGroups, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 
@@ -132,7 +132,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const [client, channel] of channels) await client.removeChannel(channel)
-  if (createdGroups.length) await adminClient().from('groups').delete().in('id', createdGroups)
+  if (createdGroups.length) await deleteTestGroups('id = any($1::uuid[])', [createdGroups])
   await deleteUsers(users)
   await sink?.stop()
 })

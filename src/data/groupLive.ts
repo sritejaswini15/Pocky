@@ -13,11 +13,13 @@ import type { PockyClient } from '../lib/supabase'
  *   activity  something was added to the feed
  *   members   someone joined, left, was added, invited, removed or changed role
  *   group     the group's details or settings changed
+ *   ledger    something was posted to the group's books (an expense approved, corrected or undone):
+ *             balances and the ledger may have changed
  *   deleted   the group was deleted
  *   resync    the channel joined, or rejoined after a drop: reload everything, since anything that
  *             changed before it joined (after the page loaded) sent no signal to this page
  */
-export type GroupSignal = 'activity' | 'members' | 'group' | 'deleted' | 'resync'
+export type GroupSignal = 'activity' | 'members' | 'group' | 'ledger' | 'deleted' | 'resync'
 export type LiveStatus = 'connecting' | 'live' | 'reconnecting'
 
 type Listener = {
@@ -32,7 +34,7 @@ type Entry = {
   closeTimer: ReturnType<typeof setTimeout> | null
 }
 
-const EVENTS = ['activity', 'members', 'group', 'deleted'] as const
+const EVENTS = ['activity', 'members', 'group', 'ledger', 'deleted'] as const
 
 /**
  * One channel per client and group, shared by every component that listens, and kept open briefly

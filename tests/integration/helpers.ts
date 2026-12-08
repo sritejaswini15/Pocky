@@ -67,3 +67,25 @@ export async function deleteUsers(ids: Iterable<string>): Promise<void> {
   const admin = adminClient()
   for (const id of ids) await admin.auth.admin.deleteUser(id)
 }
+
+/**
+ * Deletes groups the tests made, including ones with outstanding balances, which the database
+ * refuses to delete (groups_before_delete): their books go with them. Only for cleaning up after
+ * tests: the guard is switched off inside one transaction, so no other session ever sees it off.
+ * `where` selects the groups (e.g. 'id = any($1::uuid[])').
+ */
+export async function deleteTestGroups(where: string, params: unknown[], db?: pg.Client): Promise<void> {
+  const client = db ?? (await dbClient())
+  try {
+    await client.query('begin')
+    await client.query('alter table public.groups disable trigger groups_before_delete')
+    await client.query(`delete from public.groups where ${where}`, params)
+    await client.query('alter table public.groups enable trigger groups_before_delete')
+    await client.query('commit')
+  } catch (err) {
+    await client.query('rollback')
+    throw err
+  } finally {
+    if (!db) await client.end()
+  }
+}

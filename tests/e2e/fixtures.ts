@@ -2,7 +2,7 @@ import { test as base, expect, type Page } from '@playwright/test'
 import type pg from 'pg'
 import { SmsSink } from '../support/sms-sink'
 import { readLocalStack, randomIndianMobile } from '../support/local-stack'
-import { authPhone, backdateOtp, dbClient } from '../integration/helpers'
+import { authPhone, backdateOtp, dbClient, deleteTestGroups } from '../integration/helpers'
 
 type WorkerFixtures = { sink: SmsSink; db: pg.Client; createdPhones: Set<string> }
 
@@ -25,14 +25,15 @@ export const test = base.extend<object, WorkerFixtures>({
     { scope: 'worker' },
   ],
   // Users created by the tests are deleted afterwards (profiles and memberships cascade). Groups
-  // outlive their creators' accounts, so the groups they created are deleted first.
+  // outlive their creators' accounts, so the groups they created are deleted first, books and all
+  // (even with balances outstanding, which the app itself would refuse).
   createdPhones: [
     async ({ db }, use) => {
       const phones = new Set<string>()
       await use(phones)
       if (!phones.size) return
       const authPhones = [...phones].map(authPhone)
-      await db.query('delete from public.groups where created_by in (select id from auth.users where phone = any($1))', [authPhones])
+      await deleteTestGroups('created_by in (select id from auth.users where phone = any($1))', [authPhones], db)
       await db.query('delete from auth.users where phone = any($1)', [authPhones])
     },
     { scope: 'worker' },

@@ -10,6 +10,9 @@ import { ProfilePage } from './pages/ProfilePage'
 import { SettingsPage } from './pages/SettingsPage'
 import { GroupInfoPage } from './pages/GroupInfoPage'
 import { GroupLayout } from './pages/GroupLayout'
+import { GroupLedgerPage } from './pages/GroupLedgerPage'
+import { LedgersPage } from './pages/LedgersPage'
+import { MemberLedgerPage } from './pages/MemberLedgerPage'
 import { GroupPage } from './pages/GroupPage'
 import { GroupsPage } from './pages/GroupsPage'
 import { JoinPage } from './pages/JoinPage'
@@ -19,7 +22,6 @@ import {
   ExpensesPage,
   InboxPage,
   InsightsPage,
-  LedgersPage,
   SettlementsPage,
 } from './pages/SectionPages'
 import { LegalPlaceholderPage, NotFoundPage } from './pages/StaticPages'
@@ -68,6 +70,8 @@ export function AppRoutes() {
         <Route path="groups/:groupId" element={<GroupLayout />}>
           <Route index element={<GroupPage />} />
           <Route path="info" element={<GroupInfoPage />} />
+          <Route path="ledger" element={<GroupLedgerPage />} />
+          <Route path="ledger/:memberId" element={<MemberLedgerPage />} />
         </Route>
         <Route path="expenses" element={<ExpensesPage />} />
         {/* Add an expense to a group (?group=<id> preselects it). */}
