@@ -81,22 +81,21 @@ describe('AppShell navigation', () => {
     await waitFor(() => expect(at()).toBe('/app'))
   })
 
-  it('the Add button opens the add sheet, where unbuilt actions say they are coming soon', async () => {
+  it('the Add button opens the add sheet, where every action works', async () => {
     const user = userEvent.setup()
     renderApp('/app', signedIn())
     const bottom = await screen.findByRole('navigation', { name: 'Bottom' })
     await user.click(within(bottom).getByRole('button', { name: 'Add' }))
     const sheet = screen.getByRole('dialog', { name: 'Add to Pocky' })
-    const scan = within(sheet).getByRole('button', { name: /scan bill/i })
-    expect(scan).toHaveAttribute('aria-disabled', 'true')
-    expect(scan).toHaveTextContent('Coming soon')
+    expect(within(sheet).queryByText('Coming soon')).not.toBeInTheDocument()
     const add = within(sheet).getByRole('link', { name: /add expense/i })
     expect(add).toHaveAttribute('href', '/app/expenses/new')
-    expect(add).not.toHaveTextContent('Coming soon')
+    const scan = within(sheet).getByRole('link', { name: /scan bill/i })
+    expect(scan).toHaveAttribute('href', '/app/receipts/new')
     await user.click(scan)
-    expect(await screen.findByText('Scan bill arrives with bill scanning in an upcoming update.')).toBeInTheDocument()
-    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/app/receipts/new'))
     expect(screen.queryByRole('dialog', { name: 'Add to Pocky' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Scan a receipt' })).toBeInTheDocument()
   })
 
   it('"Create group" in the add sheet swaps the sheet for the create-group form', async () => {

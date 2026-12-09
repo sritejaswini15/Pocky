@@ -18,5 +18,5 @@
     "noUncheckedIndexedAccess": true,
     "isolatedModules": true
   },
-  "include": ["vite.config.ts", "playwright.config.ts", "tests/integration", "tests/e2e", "tests/support/sms-sink.ts", "tests/support/local-stack.ts"]
+  "include": ["vite.config.ts", "playwright.config.ts", "scripts/ocr-assets-plugin.ts", "tests/ocr", "tests/support/png.ts", "tests/integration", "tests/e2e", "tests/support/sms-sink.ts", "tests/support/local-stack.ts"]
 }

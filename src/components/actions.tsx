@@ -23,7 +23,7 @@ export const CREATE_ACTIONS: CreateAction[] = [
   { key: 'add-expense', label: 'Add expense', description: 'Split a bill with one of your groups', emoji: '🧾', tint: TINTS.peach, to: '/app/expenses/new' },
   { key: 'personal-expense', label: 'Personal expense', description: 'Something you paid for yourself', emoji: '🙋', tint: TINTS.butter, to: '/app/expenses/personal/new' },
   { key: 'create-group', label: 'Create group', description: 'For a trip, a flat, a dinner club…', emoji: '👯', tint: TINTS.lavender },
-  { key: 'scan-bill', label: 'Scan bill', description: 'Snap a receipt to fill in the details', emoji: '📷', tint: TINTS.sky, comingWith: 'bill-scan' },
+  { key: 'scan-bill', label: 'Scan bill', description: 'Snap a receipt and Pocky reads it for you', emoji: '📷', tint: TINTS.sky, to: '/app/receipts/new' },
 ]
 
 export function comingSoonMessage(action: CreateAction & { comingWith: FeatureKey }): string {
@@ -118,7 +118,7 @@ export function QuickAddSheet({ open, onClose }: { open: boolean; onClose: () =>
       onClose={onClose}
       variant="sheet"
       title="Add to Pocky"
-      description="Add a group or personal expense, or start a new group. Scanning bills is on its way."
+      description="Add a group or personal expense, scan a bill, or start a new group."
     >
       <div className="grid gap-2">
         {CREATE_ACTIONS.map((action) => (

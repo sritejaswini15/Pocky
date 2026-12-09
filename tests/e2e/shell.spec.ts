@@ -68,11 +68,12 @@ test('every section is reachable, navigation is client-side, and the session sur
       await expect(drawer).toBeHidden()
       await expectPage(page, path, heading)
     }
-    // Central + opens the add sheet; Scan bill says it's coming (Create group and Add expense work, see groups.spec.ts and expenses.spec.ts).
+    // Central + opens the add sheet; every action works (see groups.spec.ts, expenses.spec.ts and receipts.spec.ts).
     await bottom.getByRole('button', { name: 'Add' }).click()
     const sheet = page.getByRole('dialog', { name: 'Add to Pocky' })
-    await expect(sheet.getByText('Coming soon')).toHaveCount(1)
+    await expect(sheet.getByText('Coming soon')).toHaveCount(0)
     await expect(sheet.getByRole('link', { name: /Add expense/ })).toHaveAttribute('href', '/app/expenses/new')
+    await expect(sheet.getByRole('link', { name: /Scan bill/ })).toHaveAttribute('href', '/app/receipts/new')
     await page.keyboard.press('Escape')
     await expect(sheet).toBeHidden()
   } else {

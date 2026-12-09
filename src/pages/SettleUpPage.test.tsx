@@ -284,6 +284,6 @@ describe('Settlements page', () => {
     renderApp('/app/settlements', fake)
     const rounds = await screen.findByRole('region', { name: 'Settle-up rounds' })
     expect(within(rounds).getByText('You pay Hari').closest('li')).toHaveTextContent('Goa Trip · round 1 · ₹0 of ₹600 paid₹600Pay')
-    expect(within(rounds).getByRole('link', { name: 'Pay' })).toHaveAttribute('href', `/app/groups/${g.id}/settle`)
+    expect(within(rounds).getByRole('link', { name: 'Pay Hari in Goa Trip' })).toHaveAttribute('href', `/app/groups/${g.id}/settle`)
   })
 })

@@ -1,0 +1,201 @@
+import { useMemo, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
+import { useAuth } from '../auth/context'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+import { ArrowLeftIcon, PencilIcon, TrashIcon } from '../components/icons'
+import { PageHeader } from '../components/PageHeader'
+import { ReceiptEditor } from '../components/receipts/ReceiptEditor'
+import { BillSummary, ReadText, RECEIPTS_PATH, ReceiptPhoto, ReceiptStatusPill } from '../components/receipts/ReceiptParts'
+import { EmptyState, SectionCard, SectionError, Skeleton, UnavailableState } from '../components/states'
+import { useToast } from '../components/Toast'
+import { Button, Notice } from '../components/ui'
+import { receiptSource } from '../data/receipts'
+import { useSource } from '../data/source'
+import { formatLedgerDate } from '../lib/ledger'
+import { forgetLocalPhoto } from '../lib/receiptPhotos'
+import { billToDraft, deleteReceipt, emptyItem, removeReceiptPhoto, type Receipt } from '../lib/receipts'
+import { usePageTitle } from '../lib/usePageTitle'
+
+const backLink = 'mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-lg text-sm font-extrabold text-mute hover:text-ink'
+
+/** One receipt (/app/receipts/:receiptId): its photo, and the bill to check, correct and confirm. */
+export function ReceiptPage() {
+  const { receiptId = '' } = useParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const { client } = useAuth()
+  const toast = useToast()
+  const source = useMemo(() => receiptSource(receiptId), [receiptId])
+  const loaded = useSource(source)
+  const receipt = loaded.status === 'ready' ? loaded.data : undefined
+  const [deleting, setDeleting] = useState(false)
+  const [deletingPhoto, setDeletingPhoto] = useState(false)
+  usePageTitle(receipt?.bill.merchant ?? 'Receipt')
+
+  // Something to say from the scan page (the receipt saved, its photo not).
+  const notice = (location.state as { notice?: string } | null)?.notice ?? null
+
+  return (
+    <>
+      <Link to={RECEIPTS_PATH} className={backLink}>
+        <ArrowLeftIcon className="size-4" /> Receipts
+      </Link>
+      <PageHeader
+        kicker="Receipt"
+        title={receipt?.bill.merchant ?? 'Receipt'}
+        actions={
+          receipt && (
+            <Button variant="danger" onClick={() => setDeleting(true)}>
+              <TrashIcon className="size-4" /> Delete
+            </Button>
+          )
+        }
+      >
+        {receipt && (
+          <p className="m-0 mt-2 flex flex-wrap items-center gap-2 text-sm text-mute">
+            <ReceiptStatusPill status={receipt.status} />
+            <span>Added {formatLedgerDate(receipt.createdAt.slice(0, 10))}</span>
+          </p>
+        )}
+      </PageHeader>
+
+      {loaded.status === 'loading' && (
+        <div aria-busy="true" className="grid gap-[18px] lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)]">
+          <span role="status" className="sr-only">
+            Loading the receipt
+          </span>
+          <Skeleton className="h-80 rounded-2xl" />
+          <Skeleton className="h-96 rounded-2xl" />
+        </div>
+      )}
+      {loaded.status === 'error' && <SectionError message={loaded.message} onRetry={loaded.retry} />}
+      {loaded.status === 'ready' && !receipt && (
+        <SectionCard id="receipt-missing" title="We couldn't find that receipt">
+          <EmptyState
+            emoji="🧭"
+            title="It may have been deleted"
+            action={
+              <Link to={RECEIPTS_PATH} className="inline-flex min-h-11 items-center rounded-xl border border-line bg-chip px-4 font-extrabold shadow-soft">
+                Your receipts
+              </Link>
+            }
+          >
+            Only you can see your receipts.
+          </EmptyState>
+        </SectionCard>
+      )}
+      {receipt && (
+        <>
+          {notice && (
+            <Notice tone="info" key={notice}>
+              {notice}
+            </Notice>
+          )}
+          <div className="grid items-start gap-[18px] lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)]">
+            <div className="grid gap-3 lg:sticky lg:top-4">
+              <ReceiptPhoto
+                receiptId={receipt.id}
+                photo={receipt.photo}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setDeletingPhoto(true)}
+                    className="min-h-9 rounded-lg px-2 font-extrabold text-ink underline underline-offset-2 hover:text-badi"
+                  >
+                    Delete photo
+                  </button>
+                }
+              />
+              {receipt.extraction && <ReadText extraction={receipt.extraction} />}
+            </div>
+            <ReceiptBody key={receipt.id} receipt={receipt} refresh={loaded.refresh} />
+          </div>
+        </>
+      )}
+
+      {receipt && (
+        <ConfirmDialog
+          open={deleting}
+          onClose={() => setDeleting(false)}
+          title="Delete this receipt?"
+          description={receipt.photo ? 'Its photo and its bill are deleted. This can’t be undone.' : 'Its bill is deleted. This can’t be undone.'}
+          confirmLabel="Delete receipt"
+          busyLabel="Deleting…"
+          onConfirm={async () => {
+            await deleteReceipt(client, receipt)
+            forgetLocalPhoto(receipt.id)
+            toast.show('Receipt deleted')
+            navigate(RECEIPTS_PATH)
+          }}
+        />
+      )}
+      {receipt?.photo && (
+        <ConfirmDialog
+          open={deletingPhoto}
+          onClose={() => setDeletingPhoto(false)}
+          title="Delete the photo?"
+          description="The photo is deleted from your storage. The receipt and its bill stay."
+          confirmLabel="Delete photo"
+          busyLabel="Deleting…"
+          onConfirm={async () => {
+            await removeReceiptPhoto(client, receipt)
+            toast.show('Photo deleted')
+            setDeletingPhoto(false)
+            loaded.refresh()
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+function ReceiptBody({ receipt, refresh }: { receipt: Receipt; refresh: () => void }) {
+  // Changing a confirmed receipt.
+  const [editing, setEditing] = useState(false)
+
+  const onSaved = () => {
+    setEditing(false)
+    refresh()
+  }
+
+  if (receipt.status === 'review' || editing) {
+    const initial = billToDraft(receipt.bill)
+    // Typed in, or nothing read: a first item to fill in.
+    if (initial.items.length === 0) initial.items.push(emptyItem())
+    const read = receipt.extraction !== null && receipt.bill.items.length + receipt.bill.charges.length > 0
+    return (
+      <div className="grid gap-[18px]">
+        {!editing && (
+          <p className="m-0 text-sm text-mute">
+            {read
+              ? "Read on this device. Compare it with the photo, correct anything that's wrong, then confirm it."
+              : 'Type in the bill, then confirm it.'}
+          </p>
+        )}
+        <ReceiptEditor receipt={receipt} initial={initial} onSaved={onSaved} onCancel={editing ? () => setEditing(false) : undefined} />
+      </div>
+    )
+  }
+
+  return (
+    <div className="grid gap-[18px]">
+      <SectionCard
+        id="receipt-bill"
+        title="The bill"
+        subtitle={receipt.confirmedAt ? `Confirmed ${formatLedgerDate(receipt.confirmedAt.slice(0, 10))}` : undefined}
+        action={
+          <Button onClick={() => setEditing(true)}>
+            <PencilIcon className="size-4" /> Edit
+          </Button>
+        }
+      >
+        <BillSummary bill={receipt.bill} />
+      </SectionCard>
+      <SectionCard id="receipt-split" title="Split it by item">
+        <UnavailableState feature="item-split" emoji="🧮" title="Not here yet">
+          Choosing who had which item.
+        </UnavailableState>
+      </SectionCard>
+    </div>
+  )
+}

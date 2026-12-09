@@ -111,15 +111,12 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/app/groups/${goa.id}`))
   })
 
-  it('quick actions: unbuilt ones say so, Add expense and View settlements navigate', async () => {
+  it('quick actions: Add expense, Scan bill and View settlements navigate', async () => {
     const user = userEvent.setup()
     renderDashboard()
     const actions = await screen.findByRole('region', { name: 'Quick actions' })
     expect(within(actions).getByRole('link', { name: /add expense/i })).toHaveAttribute('href', '/app/expenses/new')
-    const scan = within(actions).getByRole('button', { name: /scan bill/i })
-    expect(scan).toHaveAttribute('aria-disabled', 'true')
-    await user.click(scan)
-    expect(await screen.findByText('Scan bill arrives with bill scanning in an upcoming update.')).toBeInTheDocument()
+    expect(within(actions).getByRole('link', { name: /scan bill/i })).toHaveAttribute('href', '/app/receipts/new')
 
     // Groups exist now: "Create group" opens the real form.
     const create = within(actions).getByRole('button', { name: /create group/i })

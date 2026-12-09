@@ -13,6 +13,7 @@ export const FEATURES = {
   budgets: { name: 'Budgets' },
   notifications: { name: 'Notifications' },
   'bill-scan': { name: 'Bill scanning' },
+  'item-split': { name: 'Splitting bills by item' },
 } as const
 
 export type FeatureKey = keyof typeof FEATURES

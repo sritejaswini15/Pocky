@@ -1,0 +1,537 @@
+{
+ "source": "restaurant-gst.png",
+ "note": "What Tesseract (tesseract.js 7, eng, PSM 6, auto-deskew) read from the photo, saved for the parser tests.",
+ "confidence": 93,
+ "lines": [
+  {
+   "text": "SPICE GARDEN FAMILY RESTAURANT",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "SPICE",
+     "confidence": 96
+    },
+    {
+     "text": "GARDEN",
+     "confidence": 96
+    },
+    {
+     "text": "FAMILY",
+     "confidence": 96
+    },
+    {
+     "text": "RESTAURANT",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "12, MG Road, Indiranagar, Bengaluru 560038",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "12,",
+     "confidence": 96
+    },
+    {
+     "text": "MG",
+     "confidence": 96
+    },
+    {
+     "text": "Road,",
+     "confidence": 96
+    },
+    {
+     "text": "Indiranagar,",
+     "confidence": 95
+    },
+    {
+     "text": "Bengaluru",
+     "confidence": 96
+    },
+    {
+     "text": "560038",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Ph: 080 4123 4567",
+   "confidence": 95,
+   "words": [
+    {
+     "text": "Ph:",
+     "confidence": 96
+    },
+    {
+     "text": "080",
+     "confidence": 93
+    },
+    {
+     "text": "4123",
+     "confidence": 96
+    },
+    {
+     "text": "4567",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "GSTIN: 29ABCDE1234F1Z5",
+   "confidence": 70,
+   "words": [
+    {
+     "text": "GSTIN:",
+     "confidence": 89
+    },
+    {
+     "text": "29ABCDE1234F1Z5",
+     "confidence": 50
+    }
+   ]
+  },
+  {
+   "text": "TAX INVOICE",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "TAX",
+     "confidence": 94
+    },
+    {
+     "text": "INVOICE",
+     "confidence": 94
+    }
+   ]
+  },
+  {
+   "text": "Bill No: SG/2526/04817        Date: 06/12/2026",
+   "confidence": 92,
+   "words": [
+    {
+     "text": "Bill",
+     "confidence": 96
+    },
+    {
+     "text": "No:",
+     "confidence": 92
+    },
+    {
+     "text": "SG/2526/04817",
+     "confidence": 86
+    },
+    {
+     "text": "Date:",
+     "confidence": 96
+    },
+    {
+     "text": "06/12/2026",
+     "confidence": 89
+    }
+   ]
+  },
+  {
+   "text": "Table: 7 Covers: 4                Time: 20:41",
+   "confidence": 95,
+   "words": [
+    {
+     "text": "Table:",
+     "confidence": 96
+    },
+    {
+     "text": "7",
+     "confidence": 93
+    },
+    {
+     "text": "Covers:",
+     "confidence": 93
+    },
+    {
+     "text": "4",
+     "confidence": 96
+    },
+    {
+     "text": "Time:",
+     "confidence": 96
+    },
+    {
+     "text": "20:41",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Item                    Qty     Rate    Amount",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Item",
+     "confidence": 96
+    },
+    {
+     "text": "Qty",
+     "confidence": 95
+    },
+    {
+     "text": "Rate",
+     "confidence": 96
+    },
+    {
+     "text": "Amount",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Paneer Butter Masala      2   280.00    560.00",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Paneer",
+     "confidence": 96
+    },
+    {
+     "text": "Butter",
+     "confidence": 96
+    },
+    {
+     "text": "Masala",
+     "confidence": 95
+    },
+    {
+     "text": "2",
+     "confidence": 96
+    },
+    {
+     "text": "280.00",
+     "confidence": 96
+    },
+    {
+     "text": "560.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Butter Naan               6    55.00    330.00",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Butter",
+     "confidence": 96
+    },
+    {
+     "text": "Naan",
+     "confidence": 96
+    },
+    {
+     "text": "6",
+     "confidence": 95
+    },
+    {
+     "text": "55.00",
+     "confidence": 95
+    },
+    {
+     "text": "330.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Veg Biryani               1 240.00    240.00",
+   "confidence": 92,
+   "words": [
+    {
+     "text": "Veg",
+     "confidence": 95
+    },
+    {
+     "text": "Biryani",
+     "confidence": 96
+    },
+    {
+     "text": "1",
+     "confidence": 88
+    },
+    {
+     "text": "240.00",
+     "confidence": 87
+    },
+    {
+     "text": "240.00",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Masala Papad              2    60.00    120.00",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "Masala",
+     "confidence": 92
+    },
+    {
+     "text": "Papad",
+     "confidence": 92
+    },
+    {
+     "text": "2",
+     "confidence": 96
+    },
+    {
+     "text": "60.00",
+     "confidence": 95
+    },
+    {
+     "text": "120.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Fresh Lime Soda           4    90.00    360.00",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "Fresh",
+     "confidence": 95
+    },
+    {
+     "text": "Lime",
+     "confidence": 96
+    },
+    {
+     "text": "Soda",
+     "confidence": 96
+    },
+    {
+     "text": "4",
+     "confidence": 83
+    },
+    {
+     "text": "90.00",
+     "confidence": 96
+    },
+    {
+     "text": "360.00",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Gulab Jamun               2    80.00    160.00",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Gulab",
+     "confidence": 96
+    },
+    {
+     "text": "Jamun",
+     "confidence": 95
+    },
+    {
+     "text": "2",
+     "confidence": 96
+    },
+    {
+     "text": "80.00",
+     "confidence": 95
+    },
+    {
+     "text": "160.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Sub Total                             1770.00",
+   "confidence": 95,
+   "words": [
+    {
+     "text": "Sub",
+     "confidence": 95
+    },
+    {
+     "text": "Total",
+     "confidence": 96
+    },
+    {
+     "text": "1770.00",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Discount 10%                            -177.00",
+   "confidence": 93,
+   "words": [
+    {
+     "text": "Discount",
+     "confidence": 95
+    },
+    {
+     "text": "10%",
+     "confidence": 96
+    },
+    {
+     "text": "-177.00",
+     "confidence": 87
+    }
+   ]
+  },
+  {
+   "text": "CGST @ 2.5%                             39.83",
+   "confidence": 92,
+   "words": [
+    {
+     "text": "CGST",
+     "confidence": 89
+    },
+    {
+     "text": "@",
+     "confidence": 89
+    },
+    {
+     "text": "2.5%",
+     "confidence": 95
+    },
+    {
+     "text": "39.83",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "SGST @ 2.5%                             39.83",
+   "confidence": 93,
+   "words": [
+    {
+     "text": "SGST",
+     "confidence": 90
+    },
+    {
+     "text": "@",
+     "confidence": 90
+    },
+    {
+     "text": "2.5%",
+     "confidence": 96
+    },
+    {
+     "text": "39.83",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Service Charge @ 5%                      79.65",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "Service",
+     "confidence": 96
+    },
+    {
+     "text": "Charge",
+     "confidence": 93
+    },
+    {
+     "text": "@",
+     "confidence": 93
+    },
+    {
+     "text": "5%",
+     "confidence": 96
+    },
+    {
+     "text": "79.65",
+     "confidence": 94
+    }
+   ]
+  },
+  {
+   "text": "Round Off                               -0.31",
+   "confidence": 89,
+   "words": [
+    {
+     "text": "Round",
+     "confidence": 96
+    },
+    {
+     "text": "Off",
+     "confidence": 94
+    },
+    {
+     "text": "-0.31",
+     "confidence": 78
+    }
+   ]
+  },
+  {
+   "text": "GRAND TOTAL                         Rs. 1752.00",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "GRAND",
+     "confidence": 96
+    },
+    {
+     "text": "TOTAL",
+     "confidence": 96
+    },
+    {
+     "text": "Rs.",
+     "confidence": 96
+    },
+    {
+     "text": "1752.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Paid by: UPI",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Paid",
+     "confidence": 96
+    },
+    {
+     "text": "by:",
+     "confidence": 96
+    },
+    {
+     "text": "UPI",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Thank you! Visit again.",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Thank",
+     "confidence": 96
+    },
+    {
+     "text": "you!",
+     "confidence": 96
+    },
+    {
+     "text": "Visit",
+     "confidence": 95
+    },
+    {
+     "text": "again.",
+     "confidence": 96
+    }
+   ]
+  }
+ ]
+}

@@ -21,6 +21,9 @@ import { AddExpensePage } from './pages/AddExpensePage'
 import { ExpensesPage } from './pages/ExpensesPage'
 import { EditPersonalExpensePage, NewPersonalExpensePage } from './pages/PersonalExpensePage'
 import { SettlementsPage } from './pages/SettlementsPage'
+import { ReceiptsPage } from './pages/ReceiptsPage'
+import { ScanReceiptPage } from './pages/ScanReceiptPage'
+import { ReceiptPage } from './pages/ReceiptPage'
 import { AppNotFoundPage, InboxPage, InsightsPage } from './pages/SectionPages'
 import { LegalPlaceholderPage, NotFoundPage } from './pages/StaticPages'
 
@@ -78,6 +81,9 @@ export function AppRoutes() {
         {/* Personal expenses: something you paid for yourself. */}
         <Route path="expenses/personal/new" element={<NewPersonalExpensePage />} />
         <Route path="expenses/personal/:expenseId/edit" element={<EditPersonalExpensePage />} />
+        <Route path="receipts" element={<ReceiptsPage />} />
+        <Route path="receipts/new" element={<ScanReceiptPage />} />
+        <Route path="receipts/:receiptId" element={<ReceiptPage />} />
         <Route path="ledgers" element={<LedgersPage />} />
         <Route path="settlements" element={<SettlementsPage />} />
         <Route path="insights" element={<InsightsPage />} />

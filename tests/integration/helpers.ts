@@ -89,3 +89,16 @@ export async function deleteTestGroups(where: string, params: unknown[], db?: pg
     if (!db) await client.end()
   }
 }
+
+/**
+ * Removes the receipt photos of these users from Storage (through the Storage API: the database
+ * refuses direct deletes of stored objects). Run before deleting the users themselves.
+ */
+export async function deleteReceiptPhotos(userIds: Iterable<string>): Promise<void> {
+  const storage = adminClient().storage.from('receipts')
+  for (const id of userIds) {
+    const { data } = await storage.list(id, { limit: 1000 })
+    const paths = (data ?? []).map((o) => `${id}/${o.name}`)
+    if (paths.length) await storage.remove(paths)
+  }
+}

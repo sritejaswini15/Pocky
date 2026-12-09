@@ -19,6 +19,9 @@
   --goodi: light-dark(#1E7A3C, #8BE0A4);
   --bad: light-dark(#FFE3D6, #43291F);
   --badi: light-dark(#B4472A, #FFB49A);
+  /* "Check this": what Pocky wasn't sure it read right, and numbers that don't add up. */
+  --warn: light-dark(#FFF1B8, #3A3118);
+  --warni: light-dark(#7A5A00, #F2D479);
   --shadow: 0 1px 2px rgba(80, 50, 20, 0.06), 0 4px 14px rgba(80, 50, 20, 0.05);
 }
 :root[data-theme="light"] { color-scheme: light; }
@@ -48,6 +51,8 @@
   --color-goodi: var(--goodi);
   --color-bad: var(--bad);
   --color-badi: var(--badi);
+  --color-warn: var(--warn);
+  --color-warni: var(--warni);
   --font-sans: "Nunito", system-ui, sans-serif;
   --shadow-soft: var(--shadow);
   --animate-pop: pop 0.4s ease-out;

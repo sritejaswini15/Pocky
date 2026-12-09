@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { ChevronRightIcon, PlusIcon } from '../components/icons'
+import { ChevronRightIcon, PlusIcon, ScanIcon } from '../components/icons'
 import { personalExpenseEditPath } from '../components/ledger/PersonalLedgerParts'
 import { NAV } from '../components/nav'
 import { PageHeader } from '../components/PageHeader'
@@ -33,6 +33,9 @@ export function ExpensesPage() {
             </Link>
             <Link to="/app/expenses/new" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-line bg-chip px-4 font-extrabold shadow-soft">
               <PlusIcon className="size-4" /> Group expense
+            </Link>
+            <Link to="/app/receipts/new" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-line bg-chip px-4 font-extrabold shadow-soft">
+              <ScanIcon className="size-4" /> Scan bill
             </Link>
           </div>
         }
@@ -96,6 +99,19 @@ export function ExpensesPage() {
           </ul>
         )}
       </SectionCard>
+      <Link
+        to="/app/receipts"
+        className="mt-[18px] flex min-h-14 items-center gap-3 rounded-2xl border border-line bg-panel p-4 shadow-soft hover:border-mute/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bar"
+      >
+        <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full bg-chip text-xl">
+          🧾
+        </span>
+        <span className="grid flex-1 gap-0.5">
+          <span className="font-extrabold">Your receipts</span>
+          <span className="text-[13px] text-mute">Bills you've scanned, to check and confirm.</span>
+        </span>
+        <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-mute" />
+      </Link>
     </>
   )
 }

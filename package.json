@@ -13,6 +13,7 @@
     "test": "vitest run --project unit",
     "test:watch": "vitest --project unit",
     "test:integration": "vitest run --project integration",
+    "test:ocr": "vitest run --project ocr",
     "test:google": "vitest run --project integration tests/integration/google-oauth.test.ts",
     "test:db": "supabase test db",
     "test:e2e": "playwright test",
@@ -26,10 +27,12 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
+    "@tesseract.js-data/eng": "^1.0.0",
     "libphonenumber-js": "^1.13.18",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router": "^7.18.7",
+    "tesseract.js": "^7.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

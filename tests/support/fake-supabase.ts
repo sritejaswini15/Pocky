@@ -9,6 +9,7 @@ import type { PublicConfig } from '../../src/lib/env'
 import type { Profile } from '../../src/lib/profile'
 import { createFakeGroups } from './fake-groups'
 import { createFakeRealtime } from './fake-realtime'
+import { createFakeReceipts } from './fake-receipts'
 
 export const TEST_CONFIG: PublicConfig = {
   supabaseUrl: 'http://supabase.test',
@@ -111,12 +112,14 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
       return profile?.avatar_emoji ?? null
     },
   })
-  const rpc = vi.fn(groups.rpc)
+  const receipts = createFakeReceipts({ id: TEST_USER_ID })
+  const rpc = vi.fn((fn: string, args?: Record<string, unknown>) => (receipts.handles(fn) ? receipts.rpc(fn, args) : groups.rpc(fn, args)))
   const functions = { invoke: vi.fn(groups.invoke) }
   const realtime = createFakeRealtime()
 
   const from = vi.fn((table: string) => {
     if (table === 'groups') return groups.table()
+    if (table === 'receipts' || table === 'receipt_items' || table === 'receipt_charges') return receipts.table(table)
     let patch: Partial<Profile> | null = null
     const builder = {
       select: () => builder,
@@ -136,7 +139,7 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
   })
 
   return {
-    client: { auth, from, rpc, functions, channel: realtime.channel, removeChannel: realtime.removeChannel } as unknown as PockyClient,
+    client: { auth, from, rpc, functions, storage: receipts.storage, channel: realtime.channel, removeChannel: realtime.removeChannel } as unknown as PockyClient,
     auth,
     from,
     rpc,
@@ -145,6 +148,8 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
     groups,
     /** Live channels (see fake-realtime.ts). */
     realtime,
+    /** In-memory receipts and their photos (see fake-receipts.ts). */
+    receipts,
     emit,
     setProfile(next: Profile | null) {
       profile = next

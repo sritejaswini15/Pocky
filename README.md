@@ -233,9 +233,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, refunds, the personal ledger and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
+npm run test:ocr          # the real Tesseract (WebAssembly, in Node) reading the receipt photos in tests/fixtures/receipts: no network, no AI
 npx playwright install chromium   # once
 npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
 ```
@@ -248,7 +249,9 @@ sign in to a real Google account, so the last step is manual (see below).
 
 Integration and e2e tests receive real OTPs from GoTrue through a local send-SMS hook that
 points at an in-memory sink (`tests/support/sms-sink.ts`, signature-verified, never printed or
-stored). Test users, and the groups they created, are deleted afterwards.
+stored). Test users, the groups they created and their receipt photos are deleted afterwards.
+Receipts are read in the browser by the real reader (Tesseract), from the app's own files: no
+test calls any AI or paid service.
 
 > **Windows: `listen EACCES: permission denied 127.0.0.1:54330`.** Windows sometimes reserves a
 > range of ports that includes 54330 (check with `netsh interface ipv4 show excludedportrange
@@ -303,7 +306,8 @@ be committed.
    > local-only settings (fictional test OTP numbers, placeholder Twilio values, and the local
    > SMS-sink hook) that must never reach production. Configure hosted Auth in the dashboard.
    Then **deploy the Edge Functions** (expenses are saved through one since Phase 4B, refunds
-   recorded through another since Phase 5B, group expenses finalized through a third since Phase 6B):
+   recorded through another since Phase 5B, group expenses finalized through a third since Phase 6B;
+   receipts, since Phase 7A, are read in the browser and need no function):
    ```bash
    npx supabase functions deploy create-group-expense --no-verify-jwt
    npx supabase functions deploy record-expense-refund --no-verify-jwt
@@ -1467,3 +1471,169 @@ verifies the session itself, like the other two).
 
 **Not included:** payment providers or checking payments with a bank (payments are recorded and
 confirmed by people), reminders, and QR codes.
+
+## Receipt scanning and reading (Phase 7A)
+
+Take or choose a photo of a restaurant bill, a shopping receipt or an invoice, and Pocky reads it
+**on your device**: the merchant, date, bill number and how it was paid, every item (name,
+quantity, price each, amount), the subtotal, GST and other taxes, service charges, delivery and
+packing fees, discounts, the round-off and the total. You check what was read against the photo,
+correct anything, and confirm the bill. **No AI service, API key or paid service is involved:**
+reading is open-source OCR in the browser plus Pocky's own rules, and costs nothing per receipt.
+Migration: `supabase/migrations/20261217120000_receipts.sql`.
+
+### Scanning
+
+*Scan bill* (the add sheet, the dashboard's quick actions, and Expenses) opens *Scan a receipt*
+(`/app/receipts/new`):
+
+- **Take a photo** (phones and tablets: opens the camera) or **Choose an image** (or drop one on
+  the page). The photo is shown and can be **turned** a quarter at a time, **replaced** or
+  **removed**. A photo is decoded once (`createImageBitmap`, upright from its EXIF orientation);
+  files that aren't JPEG, PNG or WebP photos the browser can open are refused with a reason.
+- **Keep the photo with the receipt** (off by default, remembered on the device): kept, the photo
+  is uploaded to your private storage after the receipt is saved; not kept, it **never leaves the
+  device** and is shown only while you check the receipt in this tab.
+- **Read receipt** reads it on the device with a progress bar (*Getting the reader ready…* the
+  first time, then *Reading the receipt… 42%*) and a **Cancel** button, saves the receipt
+  (`create_receipt`) and opens it to check. If the photo reads as if it were sideways or upside
+  down, it is read turned (*It looked sideways…*) and kept the way up it read best.
+- When the reader can't help, it says so and offers **Try again**, **Rotate** and **Type it in**:
+  the reader couldn't start (offline on the first scan), the photo couldn't be read, or no bill
+  was found in it. **Type a receipt in** works without a photo at all. Retrying a save that failed
+  saves the same receipt, never two (the request id is kept).
+
+### Reading, on the device
+
+**OCR:** [Tesseract.js](https://github.com/naptha/tesseract.js) 7 (WebAssembly, in a web worker),
+the English LSTM model (`@tesseract.js-data/eng`, `4.0.0_best_int`), page segmentation for a
+block of text (`psm 6`), spaces between words kept (`src/lib/ocr/`).
+
+- **Loaded only when needed.** The OCR code is a separate chunk loaded when you choose a photo
+  (`src/lib/ocr/scan.ts`); no other page downloads any of it. The worker, its WebAssembly core and
+  the model are **Pocky's own files**, served from the app's origin at versioned paths
+  (`/ocr/tesseract-<v>/`, `/ocr/tesseract-core-<v>/`, `/ocr/eng-<v>-4.0.0_best_int/`), copied from
+  `node_modules` by `scripts/ocr-assets-plugin.ts` (the dev server serves them; the build emits
+  them into `dist/ocr/`). Nothing comes from a CDN. The first scan downloads about **4.5 MB**
+  (the 2.9 MB model, and the 3.9 MB core, 1.5 MB compressed: host it with gzip or Brotli for
+  JavaScript); the model is then kept in the browser (IndexedDB), and the core in its HTTP cache.
+- **One worker, reused.** It starts when a photo is chosen (so reading begins sooner), reads one
+  photo at a time, and is ended when a reading is cancelled or fails (Tesseract can't stop
+  mid-page), after 90 seconds unused, and when you leave the page, so it never holds on to
+  memory; the next photo starts a fresh one. All the work happens off the main thread: the page
+  stays responsive.
+- **Images:** read at a size that suits OCR, not the camera's: scaled down to at most 2560 px on
+  the long edge and 5 megapixels, small photos scaled up toward 1600 px (at most 2×), turned as
+  shown, on a white background, as a high-quality JPEG (`src/lib/receiptImage.ts`). A kept photo
+  is at most 2000 px and under 5 MB.
+- **Turning:** a reading that comes out badly (under 70% confidence, or fewer than 6 clearly read
+  words) is retried a quarter turn each way, then upside down, and the best is kept
+  (`src/lib/ocr/orient.ts`). A blank photo stops at once.
+
+**Finding the bill** (`src/lib/receiptParser.ts`): deterministic rules, no AI. They know Indian
+bills: GSTIN, CGST/SGST/IGST/UTGST/cess lines, "incl. of all taxes" totals and inclusive GST
+summaries, Indian digit grouping (`1,77,000.00`), `Rs.`/`₹`/`INR`, `120/-`, HSN codes, MRP
+columns, `Qty`/`Rate`/`Amount` tables, weights (`0.535 kg`), items over two lines, coupons and
+savings, packing and delivery charges, service charges, round-off with or without its sign, and
+dates written many ways. They also fix the OCR mistakes that are safe to fix (`O` read for `0`, and `l`, `I`
+or `|` for `1`, inside a number; a decimal comma). **Nothing is guessed silently:** every value read with low confidence
+(under 80%), that needed one of those fixes, or that was assumed (the currency, an unlabelled
+total, an ambiguous date, a date in the future, a round-off sign) is marked **Check this**. A line
+that doesn't add up is kept as printed: the checks below point it out.
+
+The receipt keeps **what was read** (`receipts.extraction`: the engine and its version, the rules'
+version, the confidence, the turn, how long it took, and the text, up to 20,000 characters),
+shown under *What Pocky read* on the receipt.
+
+**Privacy:** the photo isn't sent anywhere to be read. A kept photo is uploaded only after the
+receipt is saved, to **its own path** (`<your user id>/<receipt id>.jpg`) in the **private bucket**
+`receipts` (JPEG, PNG or WebP, up to 5 MB). The bucket's policies let you upload only the photo of
+a receipt of yours that keeps one, never over another; you can read and delete only your own
+photos. The app shows a photo through a link that works for ten minutes. Nobody else, other
+members of your groups included, can see your receipts or their photos. If the upload fails, the
+receipt is saved without it (and says so). **Delete photo** removes a kept photo and keeps the
+receipt; a photo is always deleted from storage before the receipt forgets it
+(`remove_receipt_photo`, `delete_receipt` refuse while it is still stored). At most 60 new
+receipts a day per person, against abuse.
+
+### Checking, correcting and confirming
+
+The receipt (`/app/receipts/:id`) shows the photo beside the bill (above it on a phone), every
+value in a box to edit:
+
+- the merchant, date, bill number, how it was paid and currency; each **item** (name, quantity,
+  price each, amount), to add or remove; **taxes, charges and discounts** (tax, service charge,
+  delivery fee, packing fee, other fee, discount, each with its label as printed and its amount; a
+  tax can be marked as already included in the prices); the **subtotal**, **round-off** and
+  **total**.
+- **Uncertain values** are highlighted, *Check this*, until you edit them or press *Looks right*.
+- **Arithmetic checks**, worked out exactly in paise as you type (`checkBill`):
+  quantity × price each = amount, for each item (a missing quantity counts as 1, and a line may be
+  under a paisa off: receipts round); the items add up to the subtotal; and subtotal + taxes and
+  charges (not those already in the prices) − discounts ± round-off = total (the items stand in
+  for a subtotal that isn't printed). Where they don't, a warning says so in words ("2 ×
+  ₹260.00 is ₹520.00, but the line says ₹540.00.") with a fix, *Use ₹520.00*.
+- **Pocky never changes a value by itself:** a fix changes one value, only when pressed, and the
+  values are saved exactly as typed.
+- **Save draft** keeps it as it is (half done is fine). **Confirm bill** needs a complete bill:
+  at least one item, every item named and with an amount, every charge with an amount, a
+  currency, a date (not in the future) and a total. If the numbers still don't add up, or values
+  are still marked *Check this*, it asks first (*Confirm anyway*): the receipt is yours to judge.
+  `save_receipt` checks all of this again on the server.
+- A confirmed receipt reads as the bill, can be edited again (it goes back to *To check*) or
+  **deleted**, photo and all.
+
+*Receipts* (`/app/receipts`, from Expenses) lists yours, the newest first, with what each needs.
+
+**Not included yet:** splitting a bill by item (who had what) and turning a receipt into an
+expense; the confirmed receipt says that is coming. Deleting your account deletes your receipts
+but not their photos: delete receipts first (an account-deletion clean-up is for a later phase).
+
+**Limits of reading on the device:** English only (Hindi or other scripts are not read); how well
+a receipt reads depends on the photo (flat, whole, in focus and in good light reads best; faded
+thermal paper, creases and handwriting read badly), so always check it; the first scan needs the
+download above; and very old or low-memory phones may be slow (a photo usually takes a few
+seconds on a phone, longer when it has to be turned).
+
+**Content-Security-Policy:** Pocky sets none yet. One added later must allow the reader:
+`worker-src 'self'` (the worker is its own file, not a `blob:` URL), `script-src 'self'
+'wasm-unsafe-eval'` (to compile the WebAssembly core) and `connect-src 'self'` plus the Supabase
+URL (the model is fetched from the app's origin).
+
+**Tests** (all local: fixtures in `tests/fixtures/receipts/`, made by
+`scripts/make-receipt-fixtures.mjs`; nothing calls any AI or paid service):
+- OCR (`npm run test:ocr`, `tests/ocr/receipts.test.ts`): the real Tesseract, with the app's
+  settings and model, reading the fixture photos: a clear restaurant GST invoice read whole, the
+  same photo taken sideways turned until it reads, a poor JPEG, a supermarket receipt with
+  inclusive GST, and a blank photo given up on quickly.
+- Unit: `src/lib/receiptParser.test.ts` (Indian GST formats: restaurant CGST/SGST, IGST and HSN
+  pharmacy bills, inclusive GST supermarkets, food delivery, sweets shops, a mess bill with OCR
+  confusions, hotels with service charges; items, quantities and weights; discounts and charges;
+  round-off; dates; what is marked to check; addresses and GSTINs not taken for items; non-receipts);
+  `src/lib/ocr/engine.test.ts` (loaded lazily, one worker reused, one reading at a time, progress,
+  cancelling, failures, a model that can't be downloaded, idle and page-leave clean-up, files from
+  Pocky's own origin); `orient.test.ts`; `src/lib/receiptImage.test.ts` (sizes for reading and
+  keeping, turning, files it can't use); `src/lib/receipts.test.ts` (amounts and quantities as
+  typed, the draft and what confirming needs, every check and how it reads);
+  `ReceiptPages.test.tsx` (reading on the device with progress, keeping the photo or not, a failed
+  upload, cancelling, the reader not starting, no bill found, turning, retries saving the same
+  receipt, typing a receipt in, *Check this*, checks and fixes never applied by themselves,
+  confirming anyway, editing, the confirmed bill, deleting the photo or the receipt, the list, the
+  camera on a phone).
+- Database (`receipts.test.sql`): privileges, nothing left of server-side reading, the private
+  bucket and its policies, creating receipts (with or without a photo, idempotent, what was read
+  validated), photos only at the path of one's own receipt, privacy, removing photos only once
+  deleted from storage, bills saved as given and validated, confirming only complete bills,
+  deleting, the daily limit.
+- Integration (`receipts.test.ts`): a receipt read on the device (the parser on the fixture's OCR)
+  saved exactly as read with no photo uploaded, a kept photo uploaded to its own path once,
+  privacy and storage policies, typing in and confirming, deleting the photo or the receipt.
+- E2E (`receipts.spec.ts`, on a phone and on desktop, with the real reader in Chromium): scan,
+  check and confirm with no photo uploaded; a photo taken sideways turned, kept, then its photo and
+  the receipt deleted; a photo with no bill typed in instead; the reader unable to start (the model
+  blocked) and the receipt typed in. Every request the browser makes is checked to go only to the
+  app or the local Supabase stack.
+
+**Hosted project:** apply the migration with `npx supabase db push` (it creates the private
+bucket and its policies too). There is nothing to deploy for reading and no secret to set: the
+reader ships with the app's build (`dist/ocr/`).

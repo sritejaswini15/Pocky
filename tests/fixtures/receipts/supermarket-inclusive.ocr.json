@@ -1,0 +1,603 @@
+{
+ "source": "supermarket-inclusive.png",
+ "note": "What Tesseract (tesseract.js 7, eng, PSM 6, auto-deskew) read from the photo, saved for the parser tests.",
+ "confidence": 93,
+ "lines": [
+  {
+   "text": "FRESH BASKET SUPERMARKET",
+   "confidence": 95,
+   "words": [
+    {
+     "text": "FRESH",
+     "confidence": 95
+    },
+    {
+     "text": "BASKET",
+     "confidence": 95
+    },
+    {
+     "text": "SUPERMARKET",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Plot 22, Sector 18, Noida, UP 201301",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Plot",
+     "confidence": 95
+    },
+    {
+     "text": "22,",
+     "confidence": 96
+    },
+    {
+     "text": "Sector",
+     "confidence": 96
+    },
+    {
+     "text": "18,",
+     "confidence": 96
+    },
+    {
+     "text": "Noida,",
+     "confidence": 94
+    },
+    {
+     "text": "UP",
+     "confidence": 96
+    },
+    {
+     "text": "201301",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "GSTIN: ©@9AAACF1234K1ZQ",
+   "confidence": 56,
+   "words": [
+    {
+     "text": "GSTIN:",
+     "confidence": 91
+    },
+    {
+     "text": "©@9AAACF1234K1ZQ",
+     "confidence": 21
+    }
+   ]
+  },
+  {
+   "text": "TAX INVOICE",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "TAX",
+     "confidence": 94
+    },
+    {
+     "text": "INVOICE",
+     "confidence": 94
+    }
+   ]
+  },
+  {
+   "text": "Inv No: FB18-221093       Dt: 08-12-2026 18:22",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "Inv",
+     "confidence": 95
+    },
+    {
+     "text": "No:",
+     "confidence": 92
+    },
+    {
+     "text": "FB18-221093",
+     "confidence": 90
+    },
+    {
+     "text": "Dt:",
+     "confidence": 95
+    },
+    {
+     "text": "08-12-2026",
+     "confidence": 94
+    },
+    {
+     "text": "18:22",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Cashier: Ravi",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Cashier:",
+     "confidence": 96
+    },
+    {
+     "text": "Ravi",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Particulars             Qty     Rate    Amount",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Particulars",
+     "confidence": 96
+    },
+    {
+     "text": "Qty",
+     "confidence": 96
+    },
+    {
+     "text": "Rate",
+     "confidence": 96
+    },
+    {
+     "text": "Amount",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Toned Milk 1L             2    54.00    108.00",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "Toned",
+     "confidence": 96
+    },
+    {
+     "text": "Milk",
+     "confidence": 93
+    },
+    {
+     "text": "1L",
+     "confidence": 90
+    },
+    {
+     "text": "2",
+     "confidence": 96
+    },
+    {
+     "text": "54.00",
+     "confidence": 96
+    },
+    {
+     "text": "108.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Tomato                0.535    40.00     21.40",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "Tomato",
+     "confidence": 95
+    },
+    {
+     "text": "0.535",
+     "confidence": 90
+    },
+    {
+     "text": "40.00",
+     "confidence": 95
+    },
+    {
+     "text": "21.40",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Basmati Rice 5kg          1 625.00    625.00",
+   "confidence": 92,
+   "words": [
+    {
+     "text": "Basmati",
+     "confidence": 95
+    },
+    {
+     "text": "Rice",
+     "confidence": 92
+    },
+    {
+     "text": "5kg",
+     "confidence": 90
+    },
+    {
+     "text": "1",
+     "confidence": 88
+    },
+    {
+     "text": "625.00",
+     "confidence": 88
+    },
+    {
+     "text": "625.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Detergent Powder 1kg      1 135.00    135.00",
+   "confidence": 92,
+   "words": [
+    {
+     "text": "Detergent",
+     "confidence": 96
+    },
+    {
+     "text": "Powder",
+     "confidence": 92
+    },
+    {
+     "text": "1kg",
+     "confidence": 92
+    },
+    {
+     "text": "1",
+     "confidence": 89
+    },
+    {
+     "text": "135.00",
+     "confidence": 86
+    },
+    {
+     "text": "135.00",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Brown Bread 400g          1    45.00     45.00",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Brown",
+     "confidence": 96
+    },
+    {
+     "text": "Bread",
+     "confidence": 96
+    },
+    {
+     "text": "400g",
+     "confidence": 95
+    },
+    {
+     "text": "1",
+     "confidence": 95
+    },
+    {
+     "text": "45.00",
+     "confidence": 96
+    },
+    {
+     "text": "45.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Items: 5                           Qty: 5.535",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Items:",
+     "confidence": 96
+    },
+    {
+     "text": "5",
+     "confidence": 96
+    },
+    {
+     "text": "Qty:",
+     "confidence": 96
+    },
+    {
+     "text": "5.535",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Gross Amount                             934.40",
+   "confidence": 95,
+   "words": [
+    {
+     "text": "Gross",
+     "confidence": 95
+    },
+    {
+     "text": "Amount",
+     "confidence": 95
+    },
+    {
+     "text": "934.40",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Less: Coupon FRESH50                     50.00",
+   "confidence": 94,
+   "words": [
+    {
+     "text": "Less:",
+     "confidence": 95
+    },
+    {
+     "text": "Coupon",
+     "confidence": 93
+    },
+    {
+     "text": "FRESH50",
+     "confidence": 90
+    },
+    {
+     "text": "50.00",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Round Off                               -0.40",
+   "confidence": 93,
+   "words": [
+    {
+     "text": "Round",
+     "confidence": 95
+    },
+    {
+     "text": "Off",
+     "confidence": 94
+    },
+    {
+     "text": "-0.40",
+     "confidence": 89
+    }
+   ]
+  },
+  {
+   "text": "Total Payable                            884.00",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Total",
+     "confidence": 96
+    },
+    {
+     "text": "Payable",
+     "confidence": 95
+    },
+    {
+     "text": "884.00",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "GST Summary (prices inclusive of GST)",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "GST",
+     "confidence": 96
+    },
+    {
+     "text": "Summary",
+     "confidence": 95
+    },
+    {
+     "text": "(prices",
+     "confidence": 96
+    },
+    {
+     "text": "inclusive",
+     "confidence": 96
+    },
+    {
+     "text": "of",
+     "confidence": 96
+    },
+    {
+     "text": "GST)",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "GST%   Taxable                    CGST    SGST",
+   "confidence": 92,
+   "words": [
+    {
+     "text": "GST%",
+     "confidence": 88
+    },
+    {
+     "text": "Taxable",
+     "confidence": 95
+    },
+    {
+     "text": "CGST",
+     "confidence": 92
+    },
+    {
+     "text": "SGST",
+     "confidence": 92
+    }
+   ]
+  },
+  {
+   "text": "0%     129.40                     0.00    0.00",
+   "confidence": 92,
+   "words": [
+    {
+     "text": "0%",
+     "confidence": 87
+    },
+    {
+     "text": "129.40",
+     "confidence": 96
+    },
+    {
+     "text": "0.00",
+     "confidence": 93
+    },
+    {
+     "text": "0.00",
+     "confidence": 94
+    }
+   ]
+  },
+  {
+   "text": "5%     638.10                    15.95   15.95",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "5%",
+     "confidence": 96
+    },
+    {
+     "text": "638.10",
+     "confidence": 96
+    },
+    {
+     "text": "15.95",
+     "confidence": 95
+    },
+    {
+     "text": "15.95",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "18%    114.41                    10.30   10.29",
+   "confidence": 95,
+   "words": [
+    {
+     "text": "18%",
+     "confidence": 96
+    },
+    {
+     "text": "114.41",
+     "confidence": 95
+    },
+    {
+     "text": "10.30",
+     "confidence": 95
+    },
+    {
+     "text": "10.29",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Total GST                               52.49",
+   "confidence": 95,
+   "words": [
+    {
+     "text": "Total",
+     "confidence": 96
+    },
+    {
+     "text": "GST",
+     "confidence": 94
+    },
+    {
+     "text": "52.49",
+     "confidence": 96
+    }
+   ]
+  },
+  {
+   "text": "Card VISA XXXX1234                      884.00",
+   "confidence": 92,
+   "words": [
+    {
+     "text": "Card",
+     "confidence": 96
+    },
+    {
+     "text": "VISA",
+     "confidence": 92
+    },
+    {
+     "text": "XXXX1234",
+     "confidence": 89
+    },
+    {
+     "text": "884.00",
+     "confidence": 93
+    }
+   ]
+  },
+  {
+   "text": "You saved                             Rs. 62.00",
+   "confidence": 95,
+   "words": [
+    {
+     "text": "You",
+     "confidence": 96
+    },
+    {
+     "text": "saved",
+     "confidence": 96
+    },
+    {
+     "text": "Rs.",
+     "confidence": 94
+    },
+    {
+     "text": "62.00",
+     "confidence": 95
+    }
+   ]
+  },
+  {
+   "text": "Thank you for shopping with us",
+   "confidence": 96,
+   "words": [
+    {
+     "text": "Thank",
+     "confidence": 95
+    },
+    {
+     "text": "you",
+     "confidence": 95
+    },
+    {
+     "text": "for",
+     "confidence": 96
+    },
+    {
+     "text": "shopping",
+     "confidence": 96
+    },
+    {
+     "text": "with",
+     "confidence": 96
+    },
+    {
+     "text": "us",
+     "confidence": 96
+    }
+   ]
+  }
+ ]
+}

@@ -114,6 +114,7 @@ function Settlements({ books, plans, rounds, refresh }: { books: PersonalBooks; 
                   <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(left)}</b>
                   <Link
                     to={`/app/groups/${t.groupId}/settle`}
+                    aria-label={`${youPay && left > 0 ? `Pay ${other}` : 'Open settle up'} in ${group?.name ?? 'the group'}`}
                     className="inline-flex min-h-9 items-center rounded-xl border border-line bg-chip px-3 text-sm font-extrabold shadow-soft"
                   >
                     {youPay && left > 0 ? 'Pay' : 'Open'}

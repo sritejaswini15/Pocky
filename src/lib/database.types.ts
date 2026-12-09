@@ -471,6 +471,66 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"receipt_charges": {
+                  Row: {
+                    "amount_minor": number | null,"id": string,"included": boolean,"kind": string,"label": string,"position": number,"receipt_id": string,"uncertain": boolean
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_minor"?: number | null,"id"?: string,"included"?: boolean,"kind": string,"label"?: string,"position": number,"receipt_id": string,"uncertain"?: boolean
+                  }
+                  Update: {
+                    "amount_minor"?: number | null,"id"?: string,"included"?: boolean,"kind"?: string,"label"?: string,"position"?: number,"receipt_id"?: string,"uncertain"?: boolean
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "receipt_charges_receipt_id_fkey"
+      columns: ["receipt_id"]
+isOneToOne: false
+      referencedRelation: "receipts"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"receipt_items": {
+                  Row: {
+                    "id": string,"line_total_minor": number | null,"name": string,"position": number,"quantity": number | null,"receipt_id": string,"uncertain": boolean,"unit_price_minor": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: string,"line_total_minor"?: number | null,"name"?: string,"position": number,"quantity"?: number | null,"receipt_id": string,"uncertain"?: boolean,"unit_price_minor"?: number | null
+                  }
+                  Update: {
+                    "id"?: string,"line_total_minor"?: number | null,"name"?: string,"position"?: number,"quantity"?: number | null,"receipt_id"?: string,"uncertain"?: boolean,"unit_price_minor"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "receipt_items_receipt_id_fkey"
+      columns: ["receipt_id"]
+isOneToOne: false
+      referencedRelation: "receipts"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"receipts": {
+                  Row: {
+                    "confirmed_at": string | null,"created_at": string,"creation_request_id": string,"currency": string | null,"extraction": Json | null,"id": string,"image_bytes": number | null,"image_path": string | null,"image_type": string | null,"merchant": string | null,"payment_method": string | null,"receipt_date": string | null,"receipt_number": string | null,"round_off_minor": number | null,"status": string,"subtotal_minor": number | null,"total_minor": number | null,"uncertain_fields": (string)[],"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id": string,"currency"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id"?: string,"currency"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "receipts_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"settlement_round_balances": {
                   Row: {
                     "balance_paise": number,"group_id": string,"member_id": string,"round_id": string
@@ -651,6 +711,9 @@ isOneToOne: false
               "expires_at": string,"token": string
             }[]
                            },
+"create_receipt":
+{ Args: { "p_bill": Json,"p_extraction": Json,"p_photo_bytes": number,"p_photo_type": string,"p_request_id": string }; Returns: Json
+                           },
 "decline_settlement":
 { Args: { "p_settlement_id": string }; Returns: undefined
                            },
@@ -659,6 +722,9 @@ isOneToOne: false
                            },
 "delete_personal_expense":
 { Args: { "p_expense_id": string }; Returns: undefined
+                           },
+"delete_receipt":
+{ Args: { "p_receipt_id": string }; Returns: undefined
                            },
 "disable_group_invite_link":
 { Args: { "p_group_id": string }; Returns: undefined
@@ -693,7 +759,7 @@ isOneToOne: false
 { Args: { "p_group_id": string }; Returns: Json
                            },
 "get_settlement_snapshot":
-{ Args: { "p_group_id": string }; Returns: Json
+{ Args: { "p_group_id": string,"p_request_id"?: string,"p_user_id"?: string }; Returns: Json
                            },
 "leave_group":
 { Args: { "p_group_id": string }; Returns: undefined
@@ -725,6 +791,9 @@ isOneToOne: false
 "remove_group_member":
 { Args: { "p_member_id": string }; Returns: undefined
                            },
+"remove_receipt_photo":
+{ Args: { "p_receipt_id": string }; Returns: undefined
+                           },
 "resend_group_invite":
 { Args: { "p_member_id": string }; Returns: {
               "invite_expires_at": string,"invite_token": string
@@ -738,6 +807,9 @@ isOneToOne: false
                            },
 "save_personal_expense":
 { Args: { "p_amount_paise": number,"p_category": string,"p_description": string,"p_expense_date": string,"p_expense_id": string,"p_request_id": string,"p_title": string }; Returns: string
+                           },
+"save_receipt":
+{ Args: { "p_bill": Json,"p_confirm": boolean,"p_receipt_id": string }; Returns: string
                            },
 "save_settlement_round":
 { Args: { "p_as_of_entry_id": number,"p_balances": Json,"p_carry_forward": boolean,"p_group_id": string,"p_request_id": string,"p_transfers": Json,"p_user_id": string }; Returns: string
