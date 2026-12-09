@@ -55,7 +55,7 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Personal expense (add / edit), Settlements, Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Personal expense (add / edit), Receipts (scan, check, split by item), Settlements, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
@@ -63,11 +63,12 @@ src/
                                Dutch item editor, live breakdown), ledger/ (expense breakdown, journal
                                entry, debts, payments and their actions, the payment and refund dialogs,
                                personal ledger transactions and breakdowns), settle/ (settlement cards,
-                               the pay dialog with UPI), states, OtpInput, PhoneNumberForm, AccountCard,
+                               the pay dialog with UPI), receipts/ (photo, bill editor, item-by-item
+                               split and its preview), states, OtpInput, PhoneNumberForm, AccountCard,
                                PaymentDetailsCard (your UPI ID), icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, receipts (reading on the device, checking, saving), receiptSplit (a receipt split item by item → the bill splitter, saving), money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
@@ -76,7 +77,8 @@ supabase/
                                group workspace: messages, group links, live updates; group chat; group expenses;
                                expense splitting engine; split methods; group ledger; personal ledger: settlements,
                                refunds, personal expenses; debt calculation: every balance in your groups;
-                               settlement rounds: finalizing, paying by the plan, UPI IDs)
+                               settlement rounds: finalizing, paying by the plan, UPI IDs; receipts;
+                               receipt splits: a receipt split item by item as a group expense)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
     _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
@@ -84,9 +86,12 @@ supabase/
     _shared/record-refund.ts   Recording a refund on the server: request checks, planRefund (engine), save (I/O passed in)
     _shared/debt-simplification.ts  Balances → who pays whom (app + server)
     _shared/finalize-round.ts  Finalizing a group's expenses on the server: checks, the plan, save (I/O passed in)
+    _shared/bill-split.ts      The bill splitter: a receipt divided item by item with its charges (app + server)
+    _shared/split-receipt.ts   Splitting a receipt on the server: request checks, the stored receipt, bill splitter, save (I/O passed in)
     create-group-expense/      The Edge Function the app saves expenses through
     record-expense-refund/     The Edge Function the app records refunds through
     finalize-settlement-round/ The Edge Function the app finalizes group expenses through
+    split-receipt/             The Edge Function the app saves a receipt split item by item through
 tests/
   support/                     Test-only helpers: fake client and fake Realtime (unit), SMS sink, local stack reader
   integration/                 Real GoTrue + Postgres + Realtime tests (phone OTP, sessions, RLS, live updates, expenses, ledgers)
@@ -113,6 +118,8 @@ tests/
 | `/app/ledgers`   | signed-in                            | Your ledger: every money event that affects you, personal and shared, with filters (`?from=&to=&scope=&category=&group=&type=&status=`), pending items apart, each transaction opening to its breakdown; then every group's ledger |
 | `/app/expenses`  | signed-in                            | Your personal expenses (each opens to edit or delete), and buttons to add a personal or a group expense |
 | `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add, change or delete a personal expense |
+| `/app/receipts`, `/app/receipts/new`, `/app/receipts/:id` | signed-in | Your receipts; scan one (read on the device); check, correct and confirm one |
+| `/app/receipts/:id/split?group=<id>` | signed-in, the receipt's owner | Split a confirmed receipt item by item into one of your groups: who was there, who had each item, how fees are divided, a live preview of everyone's part |
 | `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, your payments in open settlement rounds, who you owe and who owes you (your part in each group's settlement plan; record a payment), payment history |
 | `/app/inbox`     | signed-in                            | Placeholder page for a later phase |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
@@ -231,10 +238,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ### Tests
 
 ```bash
-npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, refunds, the personal ledger and debt simplification, with fast-check property tests
+npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npm run test:ocr          # the real Tesseract (WebAssembly, in Node) reading the receipt photos in tests/fixtures/receipts: no network, no AI
 npx playwright install chromium   # once
@@ -306,18 +313,20 @@ be committed.
    > local-only settings (fictional test OTP numbers, placeholder Twilio values, and the local
    > SMS-sink hook) that must never reach production. Configure hosted Auth in the dashboard.
    Then **deploy the Edge Functions** (expenses are saved through one since Phase 4B, refunds
-   recorded through another since Phase 5B, group expenses finalized through a third since Phase 6B;
-   receipts, since Phase 7A, are read in the browser and need no function):
+   recorded through another since Phase 5B, group expenses finalized through a third since Phase 6B,
+   receipts split item by item through a fourth since Phase 7B; receipts are read in the browser
+   and need no function):
    ```bash
    npx supabase functions deploy create-group-expense --no-verify-jwt
    npx supabase functions deploy record-expense-refund --no-verify-jwt
    npx supabase functions deploy finalize-settlement-round --no-verify-jwt
+   npx supabase functions deploy split-receipt --no-verify-jwt
    ```
    Each function checks the caller's session itself with the Auth server, so the gateway's JWT
    check is off (`--no-verify-jwt`, as in `config.jsonc`). They use the `SUPABASE_URL` and
    `SUPABASE_SERVICE_ROLE_KEY` secrets every hosted project provides; nothing else to set. Deploy
-   the migrations and the functions together: the app can't add expenses, record refunds or
-   finalize group expenses until both are live.
+   the migrations and the functions together: the app can't add expenses, record refunds,
+   finalize group expenses or split receipts until both are live.
 3. **Authentication → URL Configuration**
    - Site URL: your production URL, e.g. `https://pocky.example.com`
    - Redirect URLs: `https://pocky.example.com/auth/callback` (add any preview/staging URLs too)
@@ -1585,9 +1594,9 @@ value in a box to edit:
 
 *Receipts* (`/app/receipts`, from Expenses) lists yours, the newest first, with what each needs.
 
-**Not included yet:** splitting a bill by item (who had what) and turning a receipt into an
-expense; the confirmed receipt says that is coming. Deleting your account deletes your receipts
-but not their photos: delete receipts first (an account-deletion clean-up is for a later phase).
+**Splitting a bill by item** arrived with Phase 7B (below). Deleting your account deletes your
+receipts but not their photos: delete receipts first (an account-deletion clean-up is for a later
+phase).
 
 **Limits of reading on the device:** English only (Hindi or other scripts are not read); how well
 a receipt reads depends on the photo (flat, whole, in focus and in good light reads best; faded
@@ -1637,3 +1646,182 @@ URL (the model is fetched from the app's origin).
 **Hosted project:** apply the migration with `npx supabase db push` (it creates the private
 bucket and its policies too). There is nothing to deploy for reading and no secret to set: the
 reader ships with the app's build (`dist/ocr/`).
+
+## Splitting a receipt item by item (Phase 7B)
+
+A confirmed receipt can be split between the people who were there, **item by item**, and saved as
+an expense in one of your groups. It is posted to the group's books like any expense, so it counts
+in balances, who owes whom and settling up. Everyone's parts add up **exactly** to the bill's
+total. Migration: `supabase/migrations/20261218120000_receipt_splits.sql`.
+
+### Splitting
+
+On a confirmed receipt, *Split by item* opens `/app/receipts/:id/split`:
+
+- **The expense:** the group (chosen for you when you have one; `?group=` in the link), a title
+  (the merchant's name), the date (the bill's), who paid (you), the category (Food) and a note.
+- **Who was there?** Everyone in the group to start, invited people too. Only the people picked
+  share the bill; anyone left out owes nothing for it, and taking someone out takes them off every
+  item.
+- **Who had what?** Every item of the bill, with its quantity and amount. Tap who had it: one
+  person, several, or *Everyone*. Several people share an item:
+  - **equally**;
+  - **by quantity**: for a whole quantity of 2 or more, at least one each ("3 of 6 naan"), and
+    the units must add up to the quantity;
+  - **by weight**: any numbers from 1 to 999, so 2 pays twice what 1 does.
+
+  You can change who had an item, and how it's shared, at any time. *Share the rest with
+  everyone* gives every item nobody has had yet to everyone there. A ₹0 line (free water) can
+  stay with nobody; every other item must be given out.
+- **Taxes, charges and discounts:**
+  - GST (CGST, SGST…), service charges and discounts are divided in proportion to each person's
+    items (their subtotal).
+  - Delivery, packing and other fees are too, unless you choose *Equally* for that fee.
+  - The round-off is divided in proportion.
+  - Taxes already in the prices are shown but not added again, and ₹0 discounts are ignored.
+  - **When the bill doesn't add up** (a tax that wasn't printed, or a line the reader missed),
+    what the lines don't explain becomes a line of its own, *Not itemised on the bill*. It is
+    divided in proportion, so the parts still add up to what was paid.
+- **Who owes what** is the live preview, from the bill splitter. For each person it shows:
+  - their items, and how much of each ("shared by 3", "2 of 6", "3 of 5 parts");
+  - their subtotal, tax, service charge, fees, discount, round-off and anything not itemised;
+  - what they owe.
+
+  Once everything is given out it says *Adds up to ₹1,752, the bill's total*. Until then it shows
+  each person's items so far and what is still to give out.
+- **Add to (the group)** saves it. Anything missing is pointed out where it is (who had this
+  item, who hasn't had anything, units that don't add up), and the first thing to fix gets the
+  focus.
+
+### The bill splitter
+
+`splitBill` in `supabase/functions/_shared/bill-split.ts` is used by both the app (for the
+preview) and the Edge Function (for saving). It does no I/O and works in whole paise only (BigInt
+inside, for products of large amounts and weights).
+
+1. Each item is divided between the people who had it: equally, or in proportion to their units
+   or weights.
+2. Each charge line is divided between everyone in the bill: in proportion to their item
+   subtotals, or equally for a fee chosen so. The lines come in the bill's order, then the
+   round-off, then anything not itemised; a discount is a negative line.
+3. **Rounding is by largest remainder, line by line.**
+   - Everyone gets the whole paise of their exact part.
+   - The paise left over go one each to the largest remainders.
+   - Ties go to whoever has had the fewest leftover paise on this bill so far (counted
+     separately for amounts added and amounts taken off), then to the lowest id.
+   - So each line's parts add up to the line, and leftover paise are spread out, not all given to
+     one person.
+4. Every item and every line is divided in full, so everyone's totals add up to the bill's total
+   exactly, every time.
+
+**The spec's dinner:** Pizza ₹400 (you), Burger ₹200 (A), Pasta ₹300 (B), Cold Coffee ₹150 (you
+and A) comes to you ₹475, A ₹275, B ₹300. With 5% GST (₹52.50), a ₹105 service charge, ₹210 off,
+₹30 delivery split equally, ₹21 packing and a ₹1.50 round-off (₹1,050 in all), it comes to you
+₹471.43, A ₹277.14, B ₹301.43.
+
+### On the server
+
+The app sends only who was there, who had each item (with their units or weights) and which fees
+are divided equally: never an amount. The `split-receipt` Edge Function
+(`supabase/functions/_shared/split-receipt.ts`):
+
+1. Checks the session.
+2. Reads the receipt as stored. It must be yours, confirmed, in rupees and not split yet. It must
+   also be unchanged since you opened it: its lines get new ids whenever it's saved, so a receipt
+   changed in the meantime is refused, and you split it again.
+3. Checks the group: you're an active member, it isn't archived, and the payer and everyone in the
+   bill are its members (invited people included).
+4. Divides the stored bill with the same splitter.
+5. Saves everything in one call to `save_receipt_split` (server only):
+   - a group expense (split type `RECEIPT`, approved, for the receipt's total) with its
+     participants and their shares;
+   - the bill with it. `expense_bill_items` holds each item's name, quantity and amount, copied
+     from the receipt by the database, and how it was shared; `expense_bill_item_shares` holds
+     each person's part. `expense_bill_charges` holds the charges that change the bill, then the
+     round-off, then anything not itemised; `expense_bill_charge_shares` holds each person's part;
+   - the posting to the books (the payer credited, a share for everyone), a version, and a card
+     in the feed (*Split by receipt items · 3 people*);
+   - `receipts.expense_id`, so the receipt remembers the expense.
+
+The database checks that:
+
+- every line of the receipt is there exactly once, in the receipt's order;
+- only people in the bill have items, and weights appear only where they mean something;
+- every item's parts add up to it, and units add up to the quantity;
+- every charge is divided between everyone in the bill;
+- everyone in the bill had an item;
+- each person's share is exactly their items plus their part of the charges;
+- the lines add up to the total.
+
+These are checked again at commit (constraint triggers), so not even a direct write can leave a
+bill that doesn't add up. Retrying the same request returns the same expense.
+
+**A split receipt is locked.** `save_receipt` refuses to change it, so it can never disagree with
+its expense. The receipt says which expense it became, with a link to the group, and the receipts
+list marks it *Split*. It can still be deleted: the expense keeps its own copy of the bill.
+
+**Who can read it:** members of the group can read the bills of its expenses (RLS); the receipt
+and its photo stay yours. The group's ledger and your ledger show how each share of a receipt
+split was worked out, line by line ("Pizza: ₹400", "Cold Coffee (1 of 2): ₹75", "GST 5% (in
+proportion): ₹23.75").
+
+**An invitation that turns out to be someone already in the group:** their item and charge parts
+move to that membership along with their shares (as in Phase 5B).
+
+### Edge cases
+
+- **Shared items:** equally, by quantity or by weight.
+- **One person with several items:** their parts are added up.
+- **Unassigned items:** they must be given out before saving; only ₹0 lines can stay with nobody.
+- **Zero-value discounts:** ignored.
+- **Missing tax information:** the *Not itemised on the bill* line keeps the parts adding up to
+  the total.
+- **Rounding differences:** largest remainder on each line, with leftover paise spread out.
+- **Participants excluded from a bill:** anyone not picked under *Who was there?*. Someone picked
+  who had nothing is named, so you can give them an item or take them out. Someone whose part
+  would come to ₹0 or less (a discount bigger than their items) is refused.
+
+### Tests
+
+- **Unit:**
+  - `supabase/functions/_shared/bill-split.test.ts`: the spec's dinner; every kind of charge;
+    round-off up and down; taxes in the prices; ₹0 discounts; anything not itemised; leftover
+    paise spread out; by quantity and by weight; ₹0 lines; people left out; every refusal; ₹10
+    crore. fast-check properties: totals always add up exactly, every item and charge is divided
+    in full, nothing goes to people who didn't have it, order doesn't matter, and each
+    proportional part is within a paisa of exact.
+  - `split-receipt.test.ts`: saving, round-off and the difference, amounts sent along ignored,
+    whose receipt, its state, a changed receipt, groups, invited people, the database's refusals
+    passed on.
+  - `src/lib/receiptSplit.test.ts`: the form, the preview's figures and messages, the request
+    carrying no amounts, errors.
+  - `ReceiptSplitPage.test.tsx`: splitting the dinner and saving it, what's missing, *Share the
+    rest with everyone*, taking someone out, by quantity, a ₹0 line, the difference, a receipt
+    changed elsewhere, choosing a group, receipts that can't be split.
+  - `ledger.test.ts` (explaining a receipt split, reading its bill), `expenses.test.ts` (the feed
+    card) and `ReceiptPages.test.tsx` (the *Split by item* link).
+- **Database** (`receipt_splits.test.sql`): privileges; whose receipt and its state; every line
+  once in order; parts that don't add up refused; group membership; the saved expense, bill,
+  postings, version and feed card; repeats; split once; locked; who can read it; ₹0 lines, the
+  difference and invited people; commit-time checks against direct writes; constraints; an
+  invited person's parts moving; deleting the receipt keeping the expense.
+- **Integration** (`receipt-split.test.ts`): the spec's dinner, through the real Edge Function, is
+  stored exactly as the preview showed it, in the group's books with its explanation; the receipt
+  locked; repeats and a second split; deleting the receipt; amounts sent along ignored; a changed
+  receipt; whose receipt and which group; outsiders; and a batch of generated bills, each stored as
+  previewed and adding up exactly to its total.
+- **E2E** (`receipt-split.spec.ts`, on a phone and on desktop): Asha scans a restaurant bill with
+  the real reader and confirms it. She splits it in her group (a dish shared by two, naan by
+  quantity 3 · 2 · 1, a dish for one, the rest shared with everyone) and checks that the preview
+  adds up to ₹1,752 and that the database stored exactly what it showed. The receipt then says
+  where it went and can't be edited.
+
+**Hosted project:** apply the migration with `npx supabase db push`, and deploy the new Edge
+Function with `npx supabase functions deploy split-receipt --no-verify-jwt` (it verifies the
+session itself, like the others).
+
+**Not included:**
+- splitting a bill in another currency (groups keep their books in rupees);
+- changing or deleting a split expense (as for every expense so far);
+- splitting a receipt again, or into several groups;
+- units of a fractional quantity (0.5 kg is shared equally or by weight).

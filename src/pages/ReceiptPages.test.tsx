@@ -476,7 +476,8 @@ describe('checking and correcting a receipt', () => {
     expect(within(bill).getByRole('row', { name: /Weekend offer −₹50.00/ })).toBeInTheDocument()
     expect(within(bill).getByText(/Chicken Biryani: 2 × ₹260.00 is ₹520.00/)).toBeInTheDocument()
     expect(screen.getByText('Confirmed')).toBeInTheDocument()
-    expect(screen.getByText(/Arrives with splitting bills by item/)).toBeInTheDocument()
+    // Confirmed: it can be split by item now.
+    expect(screen.getByRole('link', { name: /Split by item/ })).toHaveAttribute('href', `/app/receipts/${r.id}/split`)
   })
 
   it('adds, edits and removes items, taxes and discounts', async () => {

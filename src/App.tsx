@@ -24,6 +24,7 @@ import { SettlementsPage } from './pages/SettlementsPage'
 import { ReceiptsPage } from './pages/ReceiptsPage'
 import { ScanReceiptPage } from './pages/ScanReceiptPage'
 import { ReceiptPage } from './pages/ReceiptPage'
+import { ReceiptSplitPage } from './pages/ReceiptSplitPage'
 import { AppNotFoundPage, InboxPage, InsightsPage } from './pages/SectionPages'
 import { LegalPlaceholderPage, NotFoundPage } from './pages/StaticPages'
 
@@ -84,6 +85,7 @@ export function AppRoutes() {
         <Route path="receipts" element={<ReceiptsPage />} />
         <Route path="receipts/new" element={<ScanReceiptPage />} />
         <Route path="receipts/:receiptId" element={<ReceiptPage />} />
+        <Route path="receipts/:receiptId/split" element={<ReceiptSplitPage />} />
         <Route path="ledgers" element={<LedgersPage />} />
         <Route path="settlements" element={<SettlementsPage />} />
         <Route path="insights" element={<InsightsPage />} />

@@ -31,6 +31,110 @@ isOneToOne: false
       referencedColumns: ["id","group_id"]
     }
                   ]
+                },"expense_bill_charge_shares": {
+                  Row: {
+                    "charge_id": string,"expense_id": string,"group_id": string,"member_id": string,"share_paise": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "charge_id": string,"expense_id": string,"group_id": string,"member_id": string,"share_paise": number
+                  }
+                  Update: {
+                    "charge_id"?: string,"expense_id"?: string,"group_id"?: string,"member_id"?: string,"share_paise"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_bill_charge_shares_charge"
+      columns: ["charge_id","expense_id"]
+isOneToOne: false
+      referencedRelation: "expense_bill_charges"
+      referencedColumns: ["id","expense_id"]
+    },{
+      foreignKeyName: "expense_bill_charge_shares_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "expense_bill_charge_shares_participant"
+      columns: ["expense_id","member_id"]
+isOneToOne: false
+      referencedRelation: "expense_participants"
+      referencedColumns: ["expense_id","member_id"]
+    }
+                  ]
+                },"expense_bill_charges": {
+                  Row: {
+                    "amount_paise": number,"distribution": string,"expense_id": string,"group_id": string,"id": string,"kind": string,"label": string,"position": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"distribution": string,"expense_id": string,"group_id": string,"id"?: string,"kind": string,"label": string,"position": number
+                  }
+                  Update: {
+                    "amount_paise"?: number,"distribution"?: string,"expense_id"?: string,"group_id"?: string,"id"?: string,"kind"?: string,"label"?: string,"position"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_bill_charges_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
+                },"expense_bill_item_shares": {
+                  Row: {
+                    "expense_id": string,"group_id": string,"item_id": string,"member_id": string,"share_paise": number,"weight": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "expense_id": string,"group_id": string,"item_id": string,"member_id": string,"share_paise": number,"weight"?: number | null
+                  }
+                  Update: {
+                    "expense_id"?: string,"group_id"?: string,"item_id"?: string,"member_id"?: string,"share_paise"?: number,"weight"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_bill_item_shares_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    },{
+      foreignKeyName: "expense_bill_item_shares_item"
+      columns: ["item_id","expense_id"]
+isOneToOne: false
+      referencedRelation: "expense_bill_items"
+      referencedColumns: ["id","expense_id"]
+    },{
+      foreignKeyName: "expense_bill_item_shares_participant"
+      columns: ["expense_id","member_id"]
+isOneToOne: false
+      referencedRelation: "expense_participants"
+      referencedColumns: ["expense_id","member_id"]
+    }
+                  ]
+                },"expense_bill_items": {
+                  Row: {
+                    "amount_paise": number,"expense_id": string,"group_id": string,"id": string,"name": string,"position": number,"quantity": number | null,"split_method": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"expense_id": string,"group_id": string,"id"?: string,"name": string,"position": number,"quantity"?: number | null,"split_method"?: string | null
+                  }
+                  Update: {
+                    "amount_paise"?: number,"expense_id"?: string,"group_id"?: string,"id"?: string,"name"?: string,"position"?: number,"quantity"?: number | null,"split_method"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "expense_bill_items_expense"
+      columns: ["expense_id","group_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id","group_id"]
+    }
+                  ]
                 },"expense_item_consumers": {
                   Row: {
                     "expense_id": string,"group_id": string,"item_id": string,"member_id": string,"share_paise": number,"units": number | null
@@ -513,17 +617,23 @@ isOneToOne: false
                   ]
                 },"receipts": {
                   Row: {
-                    "confirmed_at": string | null,"created_at": string,"creation_request_id": string,"currency": string | null,"extraction": Json | null,"id": string,"image_bytes": number | null,"image_path": string | null,"image_type": string | null,"merchant": string | null,"payment_method": string | null,"receipt_date": string | null,"receipt_number": string | null,"round_off_minor": number | null,"status": string,"subtotal_minor": number | null,"total_minor": number | null,"uncertain_fields": (string)[],"updated_at": string,"user_id": string
+                    "confirmed_at": string | null,"created_at": string,"creation_request_id": string,"currency": string | null,"expense_id": string | null,"extraction": Json | null,"id": string,"image_bytes": number | null,"image_path": string | null,"image_type": string | null,"merchant": string | null,"payment_method": string | null,"receipt_date": string | null,"receipt_number": string | null,"round_off_minor": number | null,"status": string,"subtotal_minor": number | null,"total_minor": number | null,"uncertain_fields": (string)[],"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id": string,"currency"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id": string
+                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id": string,"currency"?: string | null,"expense_id"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id"?: string,"currency"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id"?: string
+                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id"?: string,"currency"?: string | null,"expense_id"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
+      foreignKeyName: "receipts_expense"
+      columns: ["expense_id"]
+isOneToOne: true
+      referencedRelation: "expenses"
+      referencedColumns: ["id"]
+    },{
       foreignKeyName: "receipts_user_id_fkey"
       columns: ["user_id"]
 isOneToOne: false
@@ -810,6 +920,9 @@ isOneToOne: false
                            },
 "save_receipt":
 { Args: { "p_bill": Json,"p_confirm": boolean,"p_receipt_id": string }; Returns: string
+                           },
+"save_receipt_split":
+{ Args: { "p_category": string,"p_charges": Json,"p_description": string,"p_expense_date": string,"p_group_id": string,"p_items": Json,"p_paid_by": string,"p_participants": Json,"p_receipt_id": string,"p_request_id": string,"p_title": string,"p_user_id": string }; Returns: string
                            },
 "save_settlement_round":
 { Args: { "p_as_of_entry_id": number,"p_balances": Json,"p_carry_forward": boolean,"p_group_id": string,"p_request_id": string,"p_transfers": Json,"p_user_id": string }; Returns: string

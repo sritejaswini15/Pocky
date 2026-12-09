@@ -75,6 +75,7 @@ export function ReceiptsPage() {
                       <span className="flex flex-wrap items-center gap-1.5 text-[13px] text-mute">
                         <span>{when}</span>
                         <ReceiptStatusPill status={r.status} />
+                        {r.split && <span className="inline-block rounded-lg bg-pink px-2 py-px text-[13px] font-extrabold whitespace-nowrap text-pinkink">Split</span>}
                       </span>
                     </span>
                     {r.totalMinor !== null && <span className="font-extrabold tabular-nums">{formatMinor(r.totalMinor, r.currency)}</span>}

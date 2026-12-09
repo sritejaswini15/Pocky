@@ -10,6 +10,8 @@ import type { Profile } from '../../src/lib/profile'
 import { createFakeGroups } from './fake-groups'
 import { createFakeRealtime } from './fake-realtime'
 import { createFakeReceipts } from './fake-receipts'
+import { handleSplitReceipt } from '../../supabase/functions/_shared/split-receipt.ts'
+import type { BillChargeKind } from '../../supabase/functions/_shared/bill-split.ts'
 
 export const TEST_CONFIG: PublicConfig = {
   supabaseUrl: 'http://supabase.test',
@@ -113,6 +115,53 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
     },
   })
   const receipts = createFakeReceipts({ id: TEST_USER_ID })
+  // split-receipt runs the real request handler (the same bill splitter and checks as the deployed
+  // function) against both in-memory backends: the receipt from one, the group from the other.
+  groups.defineFunction('split-receipt', (body) =>
+    handleSplitReceipt(body, {
+      authenticate: async () => TEST_USER_ID,
+      loadReceipt: async (id) => {
+        const r = receipts.receipts.find((x) => x.id === id)
+        if (!r) return null
+        return {
+          userId: r.user_id,
+          status: r.status,
+          currency: r.currency,
+          totalMinor: r.total_minor,
+          roundOffMinor: r.round_off_minor,
+          items: receipts.itemsOf(id).map((i) => ({ id: i.id, position: i.position, name: i.name, quantity: i.quantity, lineTotalMinor: i.line_total_minor })),
+          charges: receipts.chargesOf(id).map((c) => ({
+            id: c.id,
+            position: c.position,
+            kind: c.kind as BillChargeKind,
+            label: c.label,
+            amountMinor: c.amount_minor,
+            included: c.included,
+          })),
+        }
+      },
+      loadGroup: async (groupId) => groups.groupForExpense(groupId),
+      save: async (args) => {
+        const r = receipts.receipts.find((x) => x.id === args.p_receipt_id)
+        if (!r || r.user_id !== args.p_user_id) return { ok: false, code: '42501', message: 'You can only split your own receipts.' }
+        const saved = groups.saveReceiptSplit(args, {
+          status: r.status,
+          expenseId: r.expense_id,
+          currency: r.currency,
+          totalMinor: r.total_minor,
+          roundOffMinor: r.round_off_minor,
+          items: receipts.itemsOf(r.id).map((i) => ({ position: i.position, name: i.name, quantity: i.quantity, lineTotalMinor: i.line_total_minor })),
+          charges: receipts.chargesOf(r.id).map((c) => ({ kind: c.kind, label: c.label, amountMinor: c.amount_minor, included: c.included })),
+        })
+        if (saved.error) return { ok: false, code: saved.error.code ?? null, message: saved.error.message }
+        const id = saved.data as string
+        const name = groups.groupName(args.p_group_id)
+        r.expense_id = id
+        r.split = { id, group_id: args.p_group_id, title: args.p_title, group: name ? { name } : null }
+        return { ok: true, id }
+      },
+    }),
+  )
   const rpc = vi.fn((fn: string, args?: Record<string, unknown>) => (receipts.handles(fn) ? receipts.rpc(fn, args) : groups.rpc(fn, args)))
   const functions = { invoke: vi.fn(groups.invoke) }
   const realtime = createFakeRealtime()

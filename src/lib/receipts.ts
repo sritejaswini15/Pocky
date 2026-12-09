@@ -114,16 +114,34 @@ const ReceiptRowSchema = z.object({
   uncertain_fields: z.array(z.enum(HEADER_FIELDS)),
   confirmed_at: z.string().nullable(),
   created_at: z.string(),
+  expense_id: z.string().nullable(),
+  // The expense it was split into, when its owner can still see it (they may have left the group).
+  split: z
+    .object({ id: z.string(), group_id: z.string(), title: z.string(), group: z.object({ name: z.string() }).nullable() })
+    .nullable()
+    .optional(),
 })
 
-const SUMMARY_COLUMNS = 'id, status, image_path, merchant, receipt_date, currency, total_minor, created_at'
+const SUMMARY_COLUMNS = 'id, status, image_path, merchant, receipt_date, currency, total_minor, created_at, expense_id'
 const RECEIPT_COLUMNS =
   'id, status, image_path, image_type, extraction, merchant, receipt_date, receipt_number, payment_method, currency, ' +
-  'subtotal_minor, round_off_minor, total_minor, uncertain_fields, confirmed_at, created_at'
+  'subtotal_minor, round_off_minor, total_minor, uncertain_fields, confirmed_at, created_at, expense_id, ' +
+  'split:expenses(id, group_id, title, group:groups(name))'
 
-const SummaryRowSchema = ReceiptRowSchema.pick({ id: true, status: true, image_path: true, merchant: true, receipt_date: true, currency: true, total_minor: true, created_at: true })
+const SummaryRowSchema = ReceiptRowSchema.pick({
+  id: true,
+  status: true,
+  image_path: true,
+  merchant: true,
+  receipt_date: true,
+  currency: true,
+  total_minor: true,
+  created_at: true,
+  expense_id: true,
+})
 
 const ItemRowSchema = z.object({
+  id: z.string(),
   position: z.number().int(),
   name: z.string(),
   quantity: z.coerce.number().nullable(),
@@ -133,6 +151,7 @@ const ItemRowSchema = z.object({
 })
 
 const ChargeRowSchema = z.object({
+  id: z.string(),
   position: z.number().int(),
   kind: z.enum(CHARGE_KINDS),
   label: z.string(),
@@ -156,6 +175,19 @@ export interface Receipt {
   confirmedAt: string | null
   createdAt: string
   bill: ReceiptBill
+  /** The ids of the bill's items and charges, in order (new ones every time the receipt is saved). */
+  itemIds: string[]
+  chargeIds: string[]
+  /** The group expense it was split into (Phase 7B): a split receipt can't be changed. */
+  expense: ReceiptExpense | null
+}
+
+/** The group expense a receipt became; its details are null when its owner can't see it any more. */
+export interface ReceiptExpense {
+  id: string
+  groupId: string | null
+  title: string | null
+  groupName: string | null
 }
 
 export interface ReceiptSummary {
@@ -167,6 +199,8 @@ export interface ReceiptSummary {
   totalMinor: number | null
   hasPhoto: boolean
   createdAt: string
+  /** Split into a group expense. */
+  split: boolean
 }
 
 export class ReceiptError extends Error {
@@ -196,6 +230,7 @@ export async function fetchReceipts(client: PockyClient): Promise<ReceiptSummary
       totalMinor: r.total_minor,
       hasPhoto: r.image_path !== null,
       createdAt: r.created_at,
+      split: r.expense_id !== null,
     }))
 }
 
@@ -203,8 +238,8 @@ export async function fetchReceipts(client: PockyClient): Promise<ReceiptSummary
 export async function fetchReceipt(client: PockyClient, id: string): Promise<Receipt | null> {
   const [receipt, items, charges] = await Promise.all([
     client.from('receipts').select(RECEIPT_COLUMNS).eq('id', id).maybeSingle(),
-    client.from('receipt_items').select('position, name, quantity, unit_price_minor, line_total_minor, uncertain').eq('receipt_id', id).order('position'),
-    client.from('receipt_charges').select('position, kind, label, amount_minor, included, uncertain').eq('receipt_id', id).order('position'),
+    client.from('receipt_items').select('id, position, name, quantity, unit_price_minor, line_total_minor, uncertain').eq('receipt_id', id).order('position'),
+    client.from('receipt_charges').select('id, position, kind, label, amount_minor, included, uncertain').eq('receipt_id', id).order('position'),
   ])
   const error = receipt.error ?? items.error ?? charges.error
   if (error) {
@@ -224,6 +259,11 @@ export async function fetchReceipt(client: PockyClient, id: string): Promise<Rec
     extraction: extraction.success ? extraction.data : null,
     confirmedAt: r.confirmed_at,
     createdAt: r.created_at,
+    itemIds: itemRows.map((i) => i.id),
+    chargeIds: chargeRows.map((c) => c.id),
+    expense: r.expense_id
+      ? { id: r.expense_id, groupId: r.split?.group_id ?? null, title: r.split?.title ?? null, groupName: r.split?.group?.name ?? null }
+      : null,
     bill: {
       merchant: r.merchant,
       date: r.receipt_date,

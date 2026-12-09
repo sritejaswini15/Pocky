@@ -6,7 +6,7 @@ import { ArrowLeftIcon, PencilIcon, TrashIcon } from '../components/icons'
 import { PageHeader } from '../components/PageHeader'
 import { ReceiptEditor } from '../components/receipts/ReceiptEditor'
 import { BillSummary, ReadText, RECEIPTS_PATH, ReceiptPhoto, ReceiptStatusPill } from '../components/receipts/ReceiptParts'
-import { EmptyState, SectionCard, SectionError, Skeleton, UnavailableState } from '../components/states'
+import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import { useToast } from '../components/Toast'
 import { Button, Notice } from '../components/ui'
 import { receiptSource } from '../data/receipts'
@@ -14,9 +14,12 @@ import { useSource } from '../data/source'
 import { formatLedgerDate } from '../lib/ledger'
 import { forgetLocalPhoto } from '../lib/receiptPhotos'
 import { billToDraft, deleteReceipt, emptyItem, removeReceiptPhoto, type Receipt } from '../lib/receipts'
+import { cannotSplit, splitPath } from '../lib/receiptSplit'
 import { usePageTitle } from '../lib/usePageTitle'
 
 const backLink = 'mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-lg text-sm font-extrabold text-mute hover:text-ink'
+const pinkLink = 'inline-flex min-h-11 items-center gap-2 rounded-xl bg-pink px-4 font-extrabold text-pinkink shadow-soft'
+const plainLink = 'inline-flex min-h-11 items-center gap-2 rounded-xl border border-line bg-chip px-4 font-extrabold shadow-soft'
 
 /** One receipt (/app/receipts/:receiptId): its photo, and the bill to check, correct and confirm. */
 export function ReceiptPage() {
@@ -177,6 +180,8 @@ function ReceiptBody({ receipt, refresh }: { receipt: Receipt; refresh: () => vo
     )
   }
 
+  const split = receipt.expense
+  const blocked = cannotSplit(receipt)
   return (
     <div className="grid gap-[18px]">
       <SectionCard
@@ -184,17 +189,52 @@ function ReceiptBody({ receipt, refresh }: { receipt: Receipt; refresh: () => vo
         title="The bill"
         subtitle={receipt.confirmedAt ? `Confirmed ${formatLedgerDate(receipt.confirmedAt.slice(0, 10))}` : undefined}
         action={
-          <Button onClick={() => setEditing(true)}>
-            <PencilIcon className="size-4" /> Edit
-          </Button>
+          // A split receipt is the expense's record: changing it would make them disagree.
+          !split && (
+            <Button onClick={() => setEditing(true)}>
+              <PencilIcon className="size-4" /> Edit
+            </Button>
+          )
         }
       >
         <BillSummary bill={receipt.bill} />
       </SectionCard>
       <SectionCard id="receipt-split" title="Split it by item">
-        <UnavailableState feature="item-split" emoji="🧮" title="Not here yet">
-          Choosing who had which item.
-        </UnavailableState>
+        {split ? (
+          <div className="grid gap-3">
+            <p className="m-0 text-sm" data-testid="receipt-split-into">
+              {split.title && split.groupName ? (
+                <>
+                  Split into <b>“{split.title}”</b> in <b>{split.groupName}</b>.
+                </>
+              ) : (
+                'Split into a group expense.'
+              )}{' '}
+              <span className="text-mute">It can't be changed now, so it always matches the expense.</span>
+            </p>
+            {split.groupId && (
+              <div>
+                <Link to={`/app/groups/${encodeURIComponent(split.groupId)}`} className={plainLink}>
+                  Open the group
+                </Link>
+              </div>
+            )}
+          </div>
+        ) : blocked ? (
+          <Notice tone="info">{blocked}</Notice>
+        ) : (
+          <div className="grid gap-3">
+            <p className="m-0 text-sm text-mute">
+              Choose who had each item. Taxes, charges and discounts are shared in proportion, and everyone's share adds up exactly to the bill's total. It's saved as an
+              expense in one of your groups.
+            </p>
+            <div>
+              <Link to={splitPath(receipt.id)} className={pinkLink}>
+                🧮 Split by item
+              </Link>
+            </div>
+          </div>
+        )}
       </SectionCard>
     </div>
   )

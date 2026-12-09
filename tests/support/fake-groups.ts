@@ -8,6 +8,8 @@ import { handleCreateExpense, type SaveExpenseArgs } from '../../supabase/functi
 import { handleRecordRefund, type SaveRefundArgs } from '../../supabase/functions/_shared/record-refund.ts'
 import { handleFinalizeRound, type SettlementSnapshot } from '../../supabase/functions/_shared/finalize-round.ts'
 import { simplifyDebts } from '../../supabase/functions/_shared/debt-simplification.ts'
+import { CHARGE_LINE_NAMES, type ChargeLineKind } from '../../supabase/functions/_shared/bill-split.ts'
+import type { SaveReceiptSplitArgs } from '../../supabase/functions/_shared/split-receipt.ts'
 
 type DbError = { code: string; message: string }
 type Result = { data: unknown; error: DbError | null }
@@ -75,8 +77,44 @@ export type FakeExpense = {
   paid_by: string
   status: 'approved' | 'pending'
   created_at: string
-  args: SaveExpenseArgs
+  args: Omit<SaveExpenseArgs, 'p_split_type'> & { p_split_type: SaveExpenseArgs['p_split_type'] | 'RECEIPT' }
+  /** A receipt split item by item (split_type RECEIPT): its bill, as get_group_ledger returns it. */
+  bill?: FakeBill
 }
+
+/** An expense's bill (private.expense_bill_json). */
+export type FakeBill = {
+  items: {
+    position: number
+    name: string
+    quantity: number | null
+    amount_paise: number
+    split_method: 'equal' | 'units' | 'weights' | null
+    shares: { member_id: string; weight: number | null; share_paise: number }[]
+  }[]
+  charges: {
+    position: number
+    kind: ChargeLineKind
+    label: string
+    amount_paise: number
+    distribution: 'proportional' | 'equal'
+    shares: { member_id: string; share_paise: number }[]
+  }[]
+}
+
+/** The receipt save_receipt_split copies the bill from (as the database has it). */
+export type FakeSplitReceipt = {
+  status: 'review' | 'confirmed'
+  expenseId: string | null
+  currency: string | null
+  totalMinor: number | null
+  roundOffMinor: number | null
+  items: { position: number; name: string; quantity: number | null; lineTotalMinor: number | null }[]
+  charges: { kind: string; label: string; amountMinor: number | null; included: boolean }[]
+}
+
+/** An Edge Function's answer, as the handlers in supabase/functions/_shared return it. */
+type FunctionResult = { status: number; body: unknown }
 
 type PostingKind = 'paid' | 'share' | 'payment_sent' | 'payment_received' | 'refund_received' | 'refund_share'
 
@@ -285,6 +323,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const expenseRequests = new Map<string, string>()
   const holds = new Map<string, Promise<void>>()
   const calls: { fn: string; args: Record<string, unknown> }[] = []
+  /** Edge Functions added from outside (split-receipt needs the receipts too). */
+  const functions = new Map<string, (body: unknown) => Promise<FunctionResult>>()
   let activitySeq = 0
 
   const now = () => new Date().toISOString()
@@ -627,6 +667,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
               split_method: i.split,
               consumers: i.consumers,
             })),
+            ...(e.bill ? { bill: structuredClone(e.bill) } : {}),
           }
   }
 
@@ -1321,6 +1362,11 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       })
       return round.status === 200 ? { data: round.body, error: null } : httpError(round.status, (round.body as { error: unknown }).error)
     }
+    const added = functions.get(name)
+    if (added) {
+      const result = await added(body)
+      return result.status === 200 ? { data: result.body, error: null } : httpError(result.status, (result.body as { error: unknown }).error)
+    }
     if (name !== 'create-group-expense') return httpError(404, { code: 'not_found', message: `unknown function ${name}` })
     const result = await handleCreateExpense(body, {
       authenticate: async () => me.id,
@@ -1449,6 +1495,129 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     },
     members(groupId: string) {
       return listOf(groupId)
+    },
+    /** Adds an Edge Function to client.functions.invoke (calls, failNext and holdNext apply to it too). */
+    defineFunction(name: string, handler: (body: unknown) => Promise<FunctionResult>) {
+      functions.set(name, handler)
+    },
+    /** The group and its current and invited members, as the Edge Functions load them. */
+    groupForExpense(groupId: string) {
+      const g = find(groupId)
+      if (!g) return null
+      return {
+        status: g.status === 'archived' ? ('archived' as const) : ('active' as const),
+        members: listOf(g.id)
+          .filter((m) => m.status === 'active' || m.status === 'pending')
+          .map((m) => ({ id: m.member_id, userId: m.user_id, status: m.status as 'active' | 'pending' })),
+      }
+    },
+    /**
+     * public.save_receipt_split, for the split-receipt function: the checks the database makes
+     * (the same order and messages for the ones the app shows), the bill copied from the receipt,
+     * posted to the books with a card in the feed.
+     */
+    saveReceiptSplit(a: SaveReceiptSplitArgs, receipt: FakeSplitReceipt): Result {
+      const repeat = expenseRequests.get(a.p_request_id)
+      if (repeat) return { data: repeat, error: null }
+      if (receipt.status !== 'confirmed') return { data: null, error: { code: 'PKY28', message: 'Confirm the receipt before splitting it.' } }
+      if (receipt.expenseId) return { data: null, error: { code: 'PKY28', message: 'This receipt has already been split into a group expense.' } }
+      if (receipt.currency !== 'INR') return { data: null, error: { code: 'PKY28', message: 'Only a bill in rupees can be split in a group.' } }
+      const g = find(a.p_group_id)
+      if (!g || !listOf(g.id).some((m) => m.user_id === a.p_user_id && m.status === 'active')) return notAllowed
+      if (g.status === 'archived') return fail('PKY03')
+      const inGroup = (id: unknown) => listOf(g.id).find((m) => m.member_id === id && (m.status === 'active' || m.status === 'pending'))
+      if (!a.p_participants.length || !a.p_participants.every((p) => inGroup(p.member_id))) return fail('PKY14')
+      const payer = inGroup(a.p_paid_by)
+      if (!payer) return fail('PKY14')
+      if (a.p_items.length !== receipt.items.length) return fail('22023')
+      // The charges that change the bill, then the round-off, then what the lines don't explain.
+      const sum = (xs: number[]) => xs.reduce((t, x) => t + x, 0)
+      const lines: { kind: ChargeLineKind; label: string; amount: number }[] = receipt.charges
+        .filter((c) => !c.included && (c.amountMinor ?? 0) !== 0)
+        .map((c) => ({
+          kind: c.kind as ChargeLineKind,
+          label: c.label.trim() || CHARGE_LINE_NAMES[c.kind as ChargeLineKind],
+          amount: c.kind === 'discount' ? -(c.amountMinor ?? 0) : (c.amountMinor ?? 0),
+        }))
+      if (receipt.roundOffMinor) lines.push({ kind: 'round_off', label: CHARGE_LINE_NAMES.round_off, amount: receipt.roundOffMinor })
+      const total = receipt.totalMinor ?? 0
+      const difference = total - sum(receipt.items.map((i) => i.lineTotalMinor ?? 0)) - sum(lines.map((l) => l.amount))
+      if (difference) lines.push({ kind: 'difference', label: CHARGE_LINE_NAMES.difference, amount: difference })
+      if (a.p_charges.length !== lines.length || a.p_charges.some((c, i) => c.kind !== lines[i]!.kind)) return fail('22023')
+      // What the database checks before it commits: everything adds up.
+      const items = receipt.items.map((item, i) => ({ item, given: a.p_items[i]! }))
+      const shareOf = (id: string) => sum(items.flatMap((x) => x.given.shares.filter((s) => s.member_id === id).map((s) => s.share_paise))) +
+        sum(a.p_charges.flatMap((c) => c.shares.filter((s) => s.member_id === id).map((s) => s.share_paise)))
+      if (
+        sum(a.p_participants.map((p) => p.share_paise)) !== total ||
+        items.some(({ item, given }) => sum(given.shares.map((s) => s.share_paise)) !== (item.lineTotalMinor ?? 0)) ||
+        a.p_charges.some((c, i) => sum(c.shares.map((s) => s.share_paise)) !== lines[i]!.amount) ||
+        a.p_participants.some((p) => shareOf(p.member_id) !== p.share_paise)
+      )
+        return fail('PKY15')
+      const expense: FakeExpense = {
+        id: fakeExpenseId(),
+        group_id: g.id,
+        total_paise: total,
+        paid_by: payer.member_id,
+        status: 'approved',
+        created_at: now(),
+        args: {
+          p_user_id: a.p_user_id,
+          p_group_id: g.id,
+          p_request_id: a.p_request_id,
+          p_title: a.p_title,
+          p_description: a.p_description,
+          p_category: a.p_category,
+          p_expense_date: a.p_expense_date,
+          p_paid_by: payer.member_id,
+          p_split_type: 'RECEIPT',
+          p_total_paise: total,
+          p_participants: a.p_participants.map((p) => ({ member_id: p.member_id, share_paise: p.share_paise })),
+          p_items: null,
+        },
+        bill: {
+          items: items.map(({ item, given }) => ({
+            position: item.position,
+            name: item.name,
+            quantity: item.quantity,
+            amount_paise: item.lineTotalMinor ?? 0,
+            split_method: given.split,
+            shares: given.shares.map((s) => ({ member_id: s.member_id, weight: s.weight, share_paise: s.share_paise })),
+          })),
+          charges: a.p_charges.map((c, i) => ({
+            position: i + 1,
+            kind: c.kind,
+            label: lines[i]!.label,
+            amount_paise: lines[i]!.amount,
+            distribution: c.distribution,
+            shares: c.shares.map((s) => ({ member_id: s.member_id, share_paise: s.share_paise })),
+          })),
+        },
+      }
+      expenses.push(expense)
+      syncLedger(expense)
+      expenseRequests.set(a.p_request_id, expense.id)
+      log(
+        g.id,
+        'expense_created',
+        {
+          expense_id: expense.id,
+          title: a.p_title,
+          amount_paise: total,
+          category: a.p_category,
+          split_type: 'RECEIPT',
+          participant_count: a.p_participants.length,
+          payer_member_id: payer.member_id,
+          ...(payer.user_id ? { user_id: payer.user_id } : { name: payer.full_name }),
+        },
+        payer.full_name,
+      )
+      return { data: expense.id, error: null }
+    },
+    /** A group's name (for the split link a receipt shows). */
+    groupName(groupId: string) {
+      return find(groupId)?.name ?? null
     },
     /** Expenses saved so far, oldest first. */
     get expenses() {

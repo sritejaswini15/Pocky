@@ -602,6 +602,7 @@ describe('the feed card', () => {
     expect(split('UNEQUAL')).toBe('Split by exact amounts · 2 people')
     expect(split('PERCENTAGE')).toBe('Split by percentage · 2 people')
     expect(split('SHARES')).toBe('Split by shares · 2 people')
+    expect(split('RECEIPT')).toBe('Split by receipt items · 2 people')
     expect(split('toString')).toBeNull()
     expect(expenseCardFacts({ details: {}, subjectId: null, subjectName: null }, 'u1')).toEqual({ paidBy: null, split: null, category: null })
   })

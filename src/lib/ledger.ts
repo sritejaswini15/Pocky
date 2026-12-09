@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { SPLIT_METHODS, type SplitMethod } from '../../supabase/functions/_shared/expense-engine.ts'
-import { EXPENSE_CATEGORIES, formatBasisPoints, SPLIT_TYPES, type ExpenseCategory } from './expenses'
+import { CHARGE_LINE_KINDS, type ChargeLineKind } from '../../supabase/functions/_shared/bill-split.ts'
+import { EXPENSE_CATEGORIES, formatBasisPoints, SPLIT_SUMMARIES, type ExpenseCategory, type ExpenseSplitType } from './expenses'
 import { simplifyDebts, type Transfer } from './debtSimplification'
 import { describeGroupError, type MemberStatus } from './groups'
 import { formatPaise } from './money'
@@ -56,6 +56,27 @@ export type LedgerItem = {
   consumers: { memberId: string; units: number | null; sharePaise: number }[]
 }
 
+/** The bill of an expense split from a receipt (split type RECEIPT), as saved with it. */
+export type LedgerBill = {
+  items: {
+    name: string
+    /** As printed: null when the bill didn't say, possibly a decimal (0.5 kg). */
+    quantity: number | null
+    amountPaise: number
+    /** Null for a ₹0 line nobody had. */
+    split: 'equal' | 'units' | 'weights' | null
+    shares: { memberId: string; weight: number | null; sharePaise: number }[]
+  }[]
+  /** Taxes, charges and discounts (negative), then the round-off and anything the lines didn't explain. */
+  charges: {
+    kind: ChargeLineKind
+    label: string
+    amountPaise: number
+    distribution: 'proportional' | 'equal'
+    shares: { memberId: string; sharePaise: number }[]
+  }[]
+}
+
 export type LedgerExpense = {
   id: string
   title: string
@@ -64,7 +85,7 @@ export type LedgerExpense = {
   /** YYYY-MM-DD */
   expenseDate: string
   totalPaise: number
-  splitType: SplitMethod
+  splitType: ExpenseSplitType
   status: ExpenseStatus
   paidBy: string
   createdBy: string | null
@@ -73,6 +94,8 @@ export type LedgerExpense = {
   /** In the expense's own order. */
   participants: LedgerParticipant[]
   items: LedgerItem[]
+  /** Only for an expense split from a receipt. */
+  bill?: LedgerBill | null
 }
 
 /** A payment between two members to settle up. Posted to the books once confirmed. */
@@ -168,7 +191,7 @@ export const expenseSchema = z.object({
   category: z.string(),
   expense_date: z.string(),
   total_amount_paise: int,
-  split_type: z.enum(SPLIT_METHODS as [SplitMethod, ...SplitMethod[]]),
+  split_type: z.enum(Object.keys(SPLIT_SUMMARIES) as [ExpenseSplitType, ...ExpenseSplitType[]]),
   status: z.enum(['approved', 'pending']),
   paid_by: z.string(),
   created_by: z.string().nullable(),
@@ -187,6 +210,28 @@ export const expenseSchema = z.object({
       consumers: z.array(z.object({ member_id: z.string(), units: int.nullable(), share_paise: int })),
     }),
   ),
+  bill: z
+    .object({
+      items: z.array(
+        z.object({
+          name: z.string(),
+          quantity: z.coerce.number().nullable(),
+          amount_paise: int,
+          split_method: z.enum(['equal', 'units', 'weights']).nullable(),
+          shares: z.array(z.object({ member_id: z.string(), weight: int.nullable(), share_paise: int })),
+        }),
+      ),
+      charges: z.array(
+        z.object({
+          kind: z.enum(CHARGE_LINE_KINDS as [ChargeLineKind, ...ChargeLineKind[]]),
+          label: z.string(),
+          amount_paise: int,
+          distribution: z.enum(['proportional', 'equal']),
+          shares: z.array(z.object({ member_id: z.string(), share_paise: int })),
+        }),
+      ),
+    })
+    .optional(),
 })
 
 export const settlementSchema = z.object({
@@ -282,6 +327,24 @@ export const toExpense = (e: z.output<typeof expenseSchema>): LedgerExpense => (
     split: i.split_method,
     consumers: i.consumers.map((c) => ({ memberId: c.member_id, units: c.units, sharePaise: c.share_paise })),
   })),
+  bill: e.bill
+    ? {
+        items: e.bill.items.map((i) => ({
+          name: i.name,
+          quantity: i.quantity,
+          amountPaise: i.amount_paise,
+          split: i.split_method,
+          shares: i.shares.map((x) => ({ memberId: x.member_id, weight: x.weight, sharePaise: x.share_paise })),
+        })),
+        charges: e.bill.charges.map((c) => ({
+          kind: c.kind,
+          label: c.label,
+          amountPaise: c.amount_paise,
+          distribution: c.distribution,
+          shares: c.shares.map((x) => ({ memberId: x.member_id, sharePaise: x.share_paise })),
+        })),
+      }
+    : null,
 })
 
 export const toSettlement = (s: z.output<typeof settlementSchema>): LedgerSettlement => ({
@@ -798,6 +861,9 @@ export function paiseLabel(paise: number): string {
   return `${paise} ${paise === 1 ? 'paisa' : 'paise'}`
 }
 
+/** 2 → "2", 0.535 → "0.535". */
+const formatQuantity = (quantity: number) => String(Math.round(quantity * 1000) / 1000)
+
 /** floor(a × b / c) for whole numbers whose product stays exact. */
 function floorShare(amount: number, weight: number, totalWeight: number): number {
   const exact = amount * weight
@@ -830,7 +896,7 @@ export type Explanation = {
  */
 export function explainExpense(expense: LedgerExpense): Explanation {
   const total = formatPaise(expense.totalPaise)
-  const method = SPLIT_TYPES[expense.splitType].summary
+  const method = SPLIT_SUMMARIES[expense.splitType]
   const n = expense.participants.length
   const byWeight = (weightOf: (p: LedgerParticipant) => number | null, describe: (p: LedgerParticipant, weight: number, totalWeight: number) => string) => {
     const weights = expense.participants.map((p) => weightOf(p))
@@ -902,6 +968,41 @@ export function explainExpense(expense: LedgerExpense): Explanation {
         return { memberId: p.memberId, sharePaise: p.sharePaise, basis: line?.basis ?? [], leftoverPaise: line?.leftover ?? 0 }
       })
       summary = `${expense.items.length} ${expense.items.length === 1 ? 'item' : 'items'} adding up to ${total}, each shared by the people who had it.`
+      break
+    }
+    case 'RECEIPT': {
+      if (!expense.bill) {
+        summary = `A receipt of ${total}, split item by item.`
+        break
+      }
+      const { items, charges } = expense.bill
+      const lines = new Map(expense.participants.map((p) => [p.memberId, [] as string[]]))
+      for (const item of items) {
+        const sharers = item.shares.length
+        const totalWeight = sum(item.shares.map((x) => x.weight ?? 0))
+        for (const x of item.shares) {
+          let portion = ''
+          if (sharers > 1 && item.split === 'units') portion = ` (${x.weight ?? 0} of ${formatQuantity(item.quantity ?? 1)})`
+          else if (sharers > 1 && item.split === 'weights') portion = ` (${x.weight ?? 0} of ${totalWeight} parts)`
+          else if (sharers > 1) portion = ` (${formatPaise(item.amountPaise)} ÷ ${sharers})`
+          lines.get(x.memberId)?.push(`${item.name}${portion}: ${formatPaise(x.sharePaise)}`)
+        }
+      }
+      for (const charge of charges) {
+        const how = charge.distribution === 'equal' ? 'split equally' : 'in proportion'
+        for (const x of charge.shares) {
+          if (x.sharePaise === 0) continue
+          const amount = x.sharePaise < 0 ? `−${formatPaise(-x.sharePaise)}` : formatPaise(x.sharePaise)
+          lines.get(x.memberId)?.push(`${charge.label} (${how}): ${amount}`)
+        }
+      }
+      people = expense.participants.map((p) => ({ memberId: p.memberId, sharePaise: p.sharePaise, basis: lines.get(p.memberId) ?? [], leftoverPaise: 0 }))
+      const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+      summary =
+        `${n(items.length, 'item', 'items')}` +
+        (charges.length ? ` and ${n(charges.length, 'charge', 'charges')}` : '') +
+        ` from a receipt, adding up to ${total}. Each item is shared by the people who had it` +
+        (charges.length ? '; taxes, charges and discounts in proportion to what each had, unless split equally.' : '.')
       break
     }
   }

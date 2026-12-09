@@ -611,6 +611,76 @@ describe('explainExpense', () => {
     expect(explained.leftoverPaise).toBe(2)
   })
 
+  it('explains a receipt split item by item: each item, then each charge, as saved', () => {
+    // Pizza ₹400 Hari · Burger ₹200 Rahul · Pasta ₹300 Priya · Cold Coffee (2) one each for Hari and Rahul;
+    // GST in proportion, a discount in proportion, delivery equally.
+    const e = expense('x', 'Spice Garden', 102750, 'h', [share('h', 46125), share('r', 27125), share('p', 29500)], {
+      splitType: 'RECEIPT',
+      bill: {
+        items: [
+          { name: 'Pizza', quantity: null, amountPaise: 40000, split: 'equal', shares: [{ memberId: 'h', weight: null, sharePaise: 40000 }] },
+          { name: 'Burger', quantity: 1, amountPaise: 20000, split: 'equal', shares: [{ memberId: 'r', weight: null, sharePaise: 20000 }] },
+          { name: 'Pasta', quantity: 1, amountPaise: 30000, split: 'equal', shares: [{ memberId: 'p', weight: null, sharePaise: 30000 }] },
+          {
+            name: 'Cold Coffee',
+            quantity: 2,
+            amountPaise: 15000,
+            split: 'units',
+            shares: [
+              { memberId: 'h', weight: 1, sharePaise: 7500 },
+              { memberId: 'r', weight: 1, sharePaise: 7500 },
+            ],
+          },
+          { name: 'Water', quantity: 1, amountPaise: 0, split: null, shares: [] },
+        ],
+        charges: [
+          { kind: 'tax', label: 'GST 5%', amountPaise: 5250, distribution: 'proportional', shares: [{ memberId: 'h', sharePaise: 2375 }, { memberId: 'r', sharePaise: 1375 }, { memberId: 'p', sharePaise: 1500 }] },
+          { kind: 'service_charge', label: 'Service charge', amountPaise: 10500, distribution: 'proportional', shares: [{ memberId: 'h', sharePaise: 4750 }, { memberId: 'r', sharePaise: 2750 }, { memberId: 'p', sharePaise: 3000 }] },
+          { kind: 'discount', label: 'Happy hour', amountPaise: -21000, distribution: 'proportional', shares: [{ memberId: 'h', sharePaise: -9500 }, { memberId: 'r', sharePaise: -5500 }, { memberId: 'p', sharePaise: -6000 }] },
+          { kind: 'delivery_fee', label: 'Delivery fee', amountPaise: 3000, distribution: 'equal', shares: [{ memberId: 'h', sharePaise: 1000 }, { memberId: 'r', sharePaise: 1000 }, { memberId: 'p', sharePaise: 1000 }] },
+        ],
+      },
+    })
+    const explained = explainExpense(e)
+    expect(explained.method).toBe('Split by receipt items')
+    expect(explained.summary).toBe(
+      '5 items and 4 charges from a receipt, adding up to ₹1,027.50. Each item is shared by the people who had it; taxes, charges and discounts in proportion to what each had, unless split equally.',
+    )
+    expect(explained.leftoverPaise).toBe(0)
+    expect(explained.people.find((p) => p.memberId === 'h')!.basis).toEqual([
+      'Pizza: ₹400',
+      'Cold Coffee (1 of 2): ₹75',
+      'GST 5% (in proportion): ₹23.75',
+      'Service charge (in proportion): ₹47.50',
+      'Happy hour (in proportion): −₹95',
+      'Delivery fee (split equally): ₹10',
+    ])
+    expect(explained.people.find((p) => p.memberId === 'p')!.basis[0]).toBe('Pasta: ₹300')
+  })
+
+  it('explains items shared equally and by weight, and skips a part of nothing', () => {
+    const e = expense('x', 'Lunch', 10000, 'h', [share('h', 6667), share('r', 3333)], {
+      splitType: 'RECEIPT',
+      bill: {
+        items: [
+          { name: 'Thali', quantity: null, amountPaise: 6000, split: 'equal', shares: [{ memberId: 'h', weight: null, sharePaise: 3000 }, { memberId: 'r', weight: null, sharePaise: 3000 }] },
+          { name: 'Cake', quantity: 0.5, amountPaise: 4000, split: 'weights', shares: [{ memberId: 'h', weight: 3, sharePaise: 3667 }, { memberId: 'r', weight: 1, sharePaise: 333 }] },
+        ],
+        charges: [{ kind: 'round_off', label: 'Round-off', amountPaise: 0, distribution: 'proportional', shares: [{ memberId: 'h', sharePaise: 0 }, { memberId: 'r', sharePaise: 0 }] }],
+      },
+    })
+    expect(explainExpense(e).people.map((p) => p.basis)).toEqual([
+      ['Thali (₹60 ÷ 2): ₹30', 'Cake (3 of 4 parts): ₹36.67'],
+      ['Thali (₹60 ÷ 2): ₹30', 'Cake (1 of 4 parts): ₹3.33'],
+    ])
+  })
+
+  it('still names a receipt split whose bill it was not sent', () => {
+    const e = expense('x', 'Old', 5000, 'h', [share('h', 5000)], { splitType: 'RECEIPT' })
+    expect(explainExpense(e)).toMatchObject({ method: 'Split by receipt items', summary: 'A receipt of ₹50, split item by item.' })
+    expect(explainExpense(e).people[0]!.basis).toEqual([])
+  })
+
   it("doesn't claim a calculation a share doesn't fit", () => {
     const e = expense('x', 'Odd', 10000, 'h', [share('h', 9000), share('r', 1000)])
     expect(at(e)).toEqual([
@@ -702,6 +772,28 @@ describe('parseGroupLedger', () => {
       { memberId: 'h', kind: 'paid', amountPaise: 90000 },
       { memberId: 'h', kind: 'share', amountPaise: -90000 },
     ])
+  })
+
+  it("reads a receipt split's bill, and only that expense has one", () => {
+    const withBill = structuredClone(raw) as typeof raw & { expenses: Record<string, unknown>[] }
+    withBill.expenses.push({
+      ...raw.expenses[0]!,
+      id: 'e2',
+      split_type: 'RECEIPT',
+      bill: {
+        items: [{ position: 1, name: 'Dosa', quantity: '2.500', amount_paise: 90000, split_method: 'equal', shares: [{ member_id: 'h', weight: null, share_paise: 90000 }] }],
+        charges: [{ position: 1, kind: 'difference', label: 'Not itemised on the bill', amount_paise: -10, distribution: 'proportional', shares: [{ member_id: 'h', share_paise: -10 }] }],
+      },
+    })
+    const ledger = parseGroupLedger(withBill)
+    expect(ledger.expenses[0]!.bill).toBeNull()
+    expect(ledger.expenses[1]).toMatchObject({
+      splitType: 'RECEIPT',
+      bill: {
+        items: [{ name: 'Dosa', quantity: 2.5, amountPaise: 90000, split: 'equal', shares: [{ memberId: 'h', weight: null, sharePaise: 90000 }] }],
+        charges: [{ kind: 'difference', label: 'Not itemised on the bill', amountPaise: -10, distribution: 'proportional', shares: [{ memberId: 'h', sharePaise: -10 }] }],
+      },
+    })
   })
 
   it('rejects amounts that aren\'t whole paise', () => {

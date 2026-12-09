@@ -59,6 +59,19 @@ export const SPLIT_TYPES = {
 
 export const PERSON_SPLIT_TYPES: readonly PersonSplitType[] = ['SPLIT', 'UNEQUAL', 'PERCENTAGE', 'SHARES']
 
+/** How a saved expense was split: a method of the form, or a receipt split item by item (Phase 7B). */
+export type ExpenseSplitType = SplitType | 'RECEIPT'
+
+/** How a saved expense was split, in a few words (the feed card, the ledger). */
+export const SPLIT_SUMMARIES: Record<ExpenseSplitType, string> = {
+  SPLIT: SPLIT_TYPES.SPLIT.summary,
+  UNEQUAL: SPLIT_TYPES.UNEQUAL.summary,
+  PERCENTAGE: SPLIT_TYPES.PERCENTAGE.summary,
+  SHARES: SPLIT_TYPES.SHARES.summary,
+  DUTCH: SPLIT_TYPES.DUTCH.summary,
+  RECEIPT: 'Split by receipt items',
+}
+
 export const EXPENSE_CATEGORIES = {
   food: { label: 'Food', emoji: '🍜' },
   groceries: { label: 'Groceries', emoji: '🛒' },
@@ -670,7 +683,7 @@ export function expenseCardFacts(activity: Pick<GroupActivity, 'details' | 'subj
   const d = activity.details
   const payer = activity.subjectId && activity.subjectId === me ? 'you' : activity.subjectName
   const count = typeof d.participant_count === 'number' && d.participant_count > 0 ? d.participant_count : null
-  const method = typeof d.split_type === 'string' && Object.hasOwn(SPLIT_TYPES, d.split_type) ? SPLIT_TYPES[d.split_type as SplitType].summary : null
+  const method = typeof d.split_type === 'string' && Object.hasOwn(SPLIT_SUMMARIES, d.split_type) ? SPLIT_SUMMARIES[d.split_type as ExpenseSplitType] : null
   const category = typeof d.category === 'string' && d.category in EXPENSE_CATEGORIES ? EXPENSE_CATEGORIES[d.category as ExpenseCategory] : null
   return {
     paidBy: payer ? `Paid by ${payer}` : null,

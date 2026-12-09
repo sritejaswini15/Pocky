@@ -31,10 +31,14 @@ export type FakeReceiptRow = {
   uncertain_fields: string[]
   confirmed_at: string | null
   created_at: string
+  /** The group expense it was split into (Phase 7B). */
+  expense_id: string | null
+  /** That expense as the receipts query embeds it (split:expenses(id, group_id, title, group:groups(name))). */
+  split: { id: string; group_id: string; title: string; group: { name: string } | null } | null
 }
 
-type ItemRow = { receipt_id: string; position: number; name: string; quantity: number | null; unit_price_minor: number | null; line_total_minor: number | null; uncertain: boolean }
-type ChargeRow = { receipt_id: string; position: number; kind: string; label: string; amount_minor: number | null; included: boolean; uncertain: boolean }
+type ItemRow = { id: string; receipt_id: string; position: number; name: string; quantity: number | null; unit_price_minor: number | null; line_total_minor: number | null; uncertain: boolean }
+type ChargeRow = { id: string; receipt_id: string; position: number; kind: string; label: string; amount_minor: number | null; included: boolean; uncertain: boolean }
 
 /** A bill as read: two teas and a samosa at Chai Point, adding up. */
 export const CHAI_POINT: ReceiptBill = {
@@ -110,8 +114,9 @@ export function createFakeReceipts(me: { id: string }) {
     for (const list of [items, charges]) {
       for (let i = list.length - 1; i >= 0; i--) if (list[i]!.receipt_id === r.id) list.splice(i, 1)
     }
-    bill.items.forEach((item, i) => items.push({ receipt_id: r.id, position: i + 1, ...item }))
-    bill.charges.forEach((charge, i) => charges.push({ receipt_id: r.id, position: i + 1, ...charge }))
+    // New ids every save, like the database (it deletes the lines and inserts them again).
+    bill.items.forEach((item, i) => items.push({ id: fakeId(), receipt_id: r.id, position: i + 1, ...item }))
+    bill.charges.forEach((charge, i) => charges.push({ id: fakeId(), receipt_id: r.id, position: i + 1, ...charge }))
   }
 
   /** What save_receipt asks for before confirming (the same messages as the database). */
@@ -151,6 +156,7 @@ export function createFakeReceipts(me: { id: string }) {
     save_receipt(args) {
       const r = find(args.p_receipt_id)
       if (!r || r.user_id !== me.id) return fail('42501', 'You can only change your own receipts.')
+      if (r.expense_id) return fail('PKY28', "This receipt has been split into a group expense, so it can't be changed.")
       const before = structuredClone({ r, items, charges })
       writeBill(r, args.p_bill as ReceiptBill)
       if (args.p_confirm) {
@@ -199,6 +205,8 @@ export function createFakeReceipts(me: { id: string }) {
       image_path: null,
       image_type: null,
       image_bytes: null,
+      expense_id: null,
+      split: null,
       extraction: null,
       merchant: null,
       receipt_date: null,
