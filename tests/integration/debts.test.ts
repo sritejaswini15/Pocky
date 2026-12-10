@@ -15,7 +15,7 @@ import { fetchPersonalLedger, mySettlementPlan } from '../../src/lib/personalLed
 import { recordPayment, resolvePayment } from '../../src/lib/settlements'
 import { SmsSink } from '../support/sms-sink'
 import { readLocalStack } from '../support/local-stack'
-import { deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { approveExpense, deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 
@@ -54,7 +54,10 @@ async function save(by: Person, groupId: string, members: ExpenseMember[], d: Pa
   const full: ExpenseDraft = { ...newExpenseDraft(), title: 'Expense', ...d }
   const evaluation = evaluateDraft(full, members)
   expect(evaluation.issues).toEqual([])
-  return createGroupExpense(by.client, toCreateExpenseRequest(groupId, randomUUID(), full, evaluation))
+  const id = await createGroupExpense(by.client, toCreateExpenseRequest(groupId, randomUUID(), full, evaluation))
+  // Everyone in it agrees (Phase 8): only then is it in the balances.
+  await approveExpense(id)
+  return id
 }
 
 /** The plan as the Settlements page works it out for `person`: from list_my_group_balances. */

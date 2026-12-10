@@ -333,7 +333,7 @@ describe('GroupLedgerPage', () => {
     expect(within(region('Who owes whom')).getByText('Nobody owes anybody')).toBeInTheDocument()
     expect(within(region('Balances')).getByText('Nobody owes anything.')).toBeInTheDocument()
     expect(within(region('Balances')).getByText('Nobody is owed anything.')).toBeInTheDocument()
-    expect(within(region('Pending expenses')).getByText('Arrives with expense approvals.')).toBeInTheDocument()
+    expect(within(region('Pending expenses')).getByText('Nothing awaiting approval')).toBeInTheDocument()
   })
 
   it('an unknown member, or a failed load, says so', async () => {

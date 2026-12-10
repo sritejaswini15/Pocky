@@ -4,17 +4,20 @@ import { personalExpenseEditPath } from '../components/ledger/PersonalLedgerPart
 import { NAV } from '../components/nav'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
+import { myReviewsSource } from '../data/approvals'
 import { personalLedgerSource } from '../data/ledger'
 import { useSource } from '../data/source'
-import { EXPENSE_CATEGORIES } from '../lib/expenses'
+import type { ReviewItem } from '../lib/approvals'
+import { EXPENSE_CATEGORIES, type ExpenseCategory } from '../lib/expenses'
 import { formatLedgerDate } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
 import { usePageTitle } from '../lib/usePageTitle'
 import { newPersonalExpensePath } from './LedgersPage'
 
 /**
- * Expenses: add a personal expense or a group one, and your personal expenses, each one to change or
- * delete. (Group expenses live in their groups; everything is together in your ledger.)
+ * Expenses: add a personal expense or a group one; the group expenses waiting for you (to answer,
+ * or yours to correct: Phase 8); and your personal expenses, each one to change or delete. (Group
+ * expenses live in their groups; everything is together in your ledger.)
  */
 export function ExpensesPage() {
   usePageTitle('Expenses')
@@ -40,6 +43,7 @@ export function ExpensesPage() {
           </div>
         }
       />
+      <ReviewsCard />
       <SectionCard
         id="personal-expenses"
         title="Your personal expenses"
@@ -113,5 +117,68 @@ export function ExpensesPage() {
         <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-mute" />
       </Link>
     </>
+  )
+}
+
+const categoryOf = (key: string) => EXPENSE_CATEGORIES[(key in EXPENSE_CATEGORIES ? key : 'other') as ExpenseCategory]
+
+/** Group expenses waiting for you: shown only when there are some. */
+function ReviewsCard() {
+  const reviews = useSource(myReviewsSource)
+  if (reviews.status === 'error') {
+    return (
+      <SectionCard id="expense-reviews" title="Waiting for you" className="mb-[18px]">
+        <SectionError message={reviews.message} onRetry={reviews.retry} />
+      </SectionCard>
+    )
+  }
+  if (reviews.status !== 'ready' || reviews.data.length === 0) return null
+  const items = reviews.data
+  return (
+    <SectionCard
+      id="expense-reviews"
+      title="Waiting for you"
+      subtitle="Group expenses to check before they count in anyone's balance"
+      className="mb-[18px]"
+    >
+      <ul className="m-0 grid list-none gap-2 p-0">
+        {items.map((r) => (
+          <li key={r.expenseId}>
+            <ReviewLink item={r} />
+          </li>
+        ))}
+      </ul>
+    </SectionCard>
+  )
+}
+
+function ReviewLink({ item }: { item: ReviewItem }) {
+  const category = categoryOf(item.category)
+  const why = item.mineToFix
+    ? 'Disputed: yours to correct'
+    : item.correction
+      ? `A correction (version ${item.version}) to answer`
+      : item.status === 'disputed'
+        ? 'Disputed by someone: your answer is still needed'
+        : 'Waiting for your answer'
+  return (
+    <Link
+      to={`/app/groups/${item.groupId}/expenses/${item.expenseId}`}
+      aria-label={`Review ${item.title} in ${item.groupName}`}
+      className="flex min-h-14 items-center gap-3 rounded-xl border border-line bg-bg px-3 py-2.5 hover:border-mute/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bar"
+    >
+      <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-chip text-lg">
+        {category.emoji}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-extrabold">{item.title}</span>
+        <span className="block text-[13px] text-mute">
+          {item.groupEmoji ?? '👯'} {item.groupName} · {why}
+          {item.mySharePaise !== null && !item.mineToFix ? ` · your share ${formatPaise(item.mySharePaise)}` : ''}
+        </span>
+      </span>
+      <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(item.totalPaise)}</b>
+      <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-mute" />
+    </Link>
   )
 }

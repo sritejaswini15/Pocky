@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { GroupForExpense } from './create-expense.ts'
-import { handleSplitReceipt, parseSplitReceiptRequest, storedReceiptBill, type SaveReceiptSplitArgs, type SplitReceiptDeps, type StoredReceipt } from './split-receipt.ts'
+import {
+  handleReviseReceiptSplit,
+  handleSplitReceipt,
+  parseReviseReceiptSplitRequest,
+  parseSplitReceiptRequest,
+  storedReceiptBill,
+  versionBill,
+  type ReviseReceiptSplitArgs,
+  type ReviseReceiptSplitDeps,
+  type SaveReceiptSplitArgs,
+  type SplitReceiptDeps,
+  type StoredReceipt,
+  type StoredSplitVersion,
+} from './split-receipt.ts'
 
 const USER = '00000000-0000-4000-8000-000000000001'
 const OTHER_USER = '00000000-0000-4000-8000-000000000009'
@@ -285,5 +298,159 @@ describe('storedReceiptBill', () => {
     expect(bill.items).toHaveLength(1)
     expect(Number.isNaN(bill.items[0]!.amountPaise)).toBe(true)
     expect(storedReceiptBill(receipt()).items.map((i) => i.name)).toEqual(['Pizza', 'Burger', 'Pasta', 'Cold Coffee'])
+  })
+})
+
+/* ---------- Correcting an expense split from a receipt (Phase 8) ---------- */
+
+const EXPENSE = '70000000-0000-4000-8000-000000000001'
+
+/** Version 3 of the dinner, as stored: GST, delivery, a ₹20 discount, round-off and ₹1 not itemised. */
+const stored = (patch: Partial<StoredSplitVersion> = {}): StoredSplitVersion => ({
+  groupId: GROUP,
+  createdBy: USER,
+  splitType: 'RECEIPT',
+  version: 3,
+  totalPaise: 111_500,
+  items: [
+    { position: 1, name: 'Pizza', quantity: null, amountPaise: 40_000 },
+    { position: 2, name: 'Burger', quantity: 1, amountPaise: 20_000 },
+    { position: 3, name: 'Pasta', quantity: 1, amountPaise: 30_000 },
+    { position: 4, name: 'Cold Coffee', quantity: 2, amountPaise: 15_000 },
+  ],
+  charges: [
+    { position: 1, kind: 'tax', label: 'GST 5%', amountPaise: 5_250 },
+    { position: 2, kind: 'delivery_fee', label: 'Delivery fee', amountPaise: 3_000 },
+    { position: 3, kind: 'discount', label: 'Happy hour', amountPaise: -2_000 },
+    { position: 4, kind: 'round_off', label: 'Round-off', amountPaise: 150 },
+    { position: 5, kind: 'difference', label: 'Not itemised on the bill', amountPaise: 100 },
+  ],
+  ...patch,
+})
+
+function reviseDeps(overrides: Partial<ReviseReceiptSplitDeps> = {}) {
+  const revised: ReviseReceiptSplitArgs[] = []
+  const d = {
+    authenticate: vi.fn(async () => USER as string | null),
+    loadExpense: vi.fn(async () => stored() as StoredSplitVersion | null),
+    loadGroup: vi.fn(async () => group() as GroupForExpense | null),
+    revise: vi.fn(async (args: ReviseReceiptSplitArgs) => {
+      revised.push(args)
+      return { ok: true as const, id: args.p_expense_id, version: args.p_base_version + 1, status: 'pending' }
+    }),
+    ...overrides,
+  }
+  return { deps: d as ReviseReceiptSplitDeps & typeof d, revised }
+}
+
+const correction = (patch: Record<string, unknown> = {}) => ({
+  expenseId: EXPENSE,
+  baseVersion: 3,
+  changeNote: 'Ben had the pasta, not Asha',
+  requestId: REQUEST,
+  title: 'Dinner at Spice Garden',
+  note: null,
+  category: 'food',
+  date: '2026-12-08',
+  paidBy: ME,
+  participants: [ME, ASHA, BEN],
+  items: [
+    { position: 1, sharing: 'equal', people: everyone(ME) },
+    { position: 2, sharing: 'equal', people: everyone(ASHA) },
+    { position: 3, sharing: 'equal', people: everyone(BEN) },
+    { position: 4, sharing: 'units', people: [{ participantId: ME, weight: 1 }, { participantId: ASHA, weight: 1 }] },
+  ],
+  fees: [{ position: 2, distribution: 'equal' }],
+  ...patch,
+})
+
+describe('versionBill', () => {
+  it('turns a stored version back into the bill it divided', () => {
+    expect(versionBill(stored())).toEqual({
+      currency: 'INR',
+      items: [
+        { id: 'item-1', name: 'Pizza', quantity: null, amountPaise: 40_000 },
+        { id: 'item-2', name: 'Burger', quantity: 1, amountPaise: 20_000 },
+        { id: 'item-3', name: 'Pasta', quantity: 1, amountPaise: 30_000 },
+        { id: 'item-4', name: 'Cold Coffee', quantity: 2, amountPaise: 15_000 },
+      ],
+      // A discount as printed (what it takes off); the round-off on its own; the difference follows from the total.
+      charges: [
+        { id: 'charge-1', kind: 'tax', label: 'GST 5%', amountPaise: 5_250, included: false },
+        { id: 'charge-2', kind: 'delivery_fee', label: 'Delivery fee', amountPaise: 3_000, included: false },
+        { id: 'charge-3', kind: 'discount', label: 'Happy hour', amountPaise: 2_000, included: false },
+      ],
+      roundOffPaise: 150,
+      totalPaise: 111_500,
+    })
+    expect(versionBill(stored({ charges: [] })).roundOffPaise).toBeNull()
+  })
+})
+
+describe('handleReviseReceiptSplit', () => {
+  it('divides the stored bill again and records a new version, line by line', async () => {
+    const { deps: d, revised } = reviseDeps()
+    expect(await handleReviseReceiptSplit(correction(), d)).toEqual({ status: 200, body: { id: EXPENSE, version: 4, status: 'pending' } })
+    expect(d.loadExpense).toHaveBeenCalledWith(EXPENSE)
+    expect(d.loadGroup).toHaveBeenCalledWith(GROUP)
+    const args = revised[0]!
+    expect(args).toMatchObject({
+      p_user_id: USER,
+      p_expense_id: EXPENSE,
+      p_base_version: 3,
+      p_change_note: 'Ben had the pasta, not Asha',
+      p_request_id: REQUEST,
+      p_paid_by: ME,
+    })
+    expect(args.p_items.map((i) => i.position)).toEqual([1, 2, 3, 4])
+    // The same lines as the stored version, in its order: the charges, the round-off, the difference.
+    expect(args.p_charges.map((c) => c.kind)).toEqual(['tax', 'delivery_fee', 'discount', 'round_off', 'difference'])
+    expect(args.p_charges[1]!.distribution).toBe('equal')
+    expect(args.p_participants.reduce((t, p) => t + p.share_paise, 0)).toBe(111_500)
+  })
+
+  it('refuses someone who didn’t add it, another kind of expense, and an old version', async () => {
+    const theirs = reviseDeps({ loadExpense: vi.fn(async () => stored({ createdBy: OTHER_USER })) })
+    expect(await handleReviseReceiptSplit(correction(), theirs.deps)).toMatchObject({ status: 403, body: { error: { code: '42501' } } })
+    const missing = reviseDeps({ loadExpense: vi.fn(async () => null) })
+    expect(await handleReviseReceiptSplit(correction(), missing.deps)).toMatchObject({ status: 403 })
+    const plain = reviseDeps({ loadExpense: vi.fn(async () => stored({ splitType: 'SPLIT' })) })
+    expect(await handleReviseReceiptSplit(correction(), plain.deps)).toMatchObject({ status: 422, body: { error: { code: '22023' } } })
+    const stale = reviseDeps()
+    expect(await handleReviseReceiptSplit(correction({ baseVersion: 2 }), stale.deps)).toMatchObject({
+      status: 409,
+      body: { error: { code: 'PKY31' } },
+    })
+    expect(stale.revised).toEqual([])
+  })
+
+  it('refuses a line that isn’t on the bill, and an item left with nobody', async () => {
+    const { deps: d, revised } = reviseDeps()
+    expect(await handleReviseReceiptSplit(correction({ fees: [{ position: 9, distribution: 'equal' }] }), d)).toMatchObject({
+      status: 422,
+      body: { error: { code: '22023', message: "That line isn't on this expense's bill." } },
+    })
+    const items = correction().items.slice(0, 3)
+    expect(await handleReviseReceiptSplit(correction({ items }), d)).toMatchObject({ status: 422, body: { error: { code: '22023' } } })
+    expect(revised).toEqual([])
+  })
+
+  it('passes on the database’s refusals, and hides unexpected errors', async () => {
+    const stale = reviseDeps({ revise: vi.fn(async () => ({ ok: false as const, code: 'PKY31', message: 'Changed since you opened it.' })) })
+    expect(await handleReviseReceiptSplit(correction(), stale.deps)).toMatchObject({ status: 409, body: { error: { code: 'PKY31' } } })
+    const broken = reviseDeps({ revise: vi.fn(async () => ({ ok: false as const, code: 'XX000', message: 'internal details' })) })
+    expect(await handleReviseReceiptSplit(correction(), broken.deps)).toEqual({
+      status: 500,
+      body: { error: { code: 'internal', message: "We couldn't save the correction. Please try again." } },
+    })
+  })
+
+  it.each([
+    ['no version', correction({ baseVersion: undefined })],
+    ['no expense', correction({ expenseId: 'e1' })],
+    ['an item without a position', correction({ items: [{ sharing: 'equal', people: everyone(ME) }] })],
+    ['a fee at position 0', correction({ fees: [{ position: 0, distribution: 'equal' }] })],
+  ])('refuses a correction with %s', (_, body) => {
+    expect(parseReviseReceiptSplitRequest(body).ok).toBe(false)
   })
 })

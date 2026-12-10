@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { expect, nationalDigits, newPhone, signUp, test } from './fixtures'
+import { approveWaiting, expect, nationalDigits, newPhone, signUp, test } from './fixtures'
 
 /**
  * Who owes whom in the real app against the local stack. Hari pays ₹900 for dinner for Hari, Rahul
@@ -74,6 +74,8 @@ test('the group sees who owes whom, simplified into one payment, and settles up 
   await rahul.getByLabel('Total amount').fill('600')
   await rahul.getByRole('button', { name: 'Save expense' }).click()
   await expect(rahul).toHaveURL(groupUrl)
+  // Everyone in them agrees (Phase 8; approving through the app is approvals.spec.ts).
+  expect(await approveWaiting(db, groupId)).toBe(2)
 
   // The workspace: one payment settles the group.
   await page.goto(groupUrl)

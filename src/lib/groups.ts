@@ -151,6 +151,7 @@ export const MONEY_ACTIVITY_KINDS = [
   'expense_created',
   'expense_approved',
   'expense_disputed',
+  'expense_revised',
   'payment_recorded',
   'settlement_completed',
   'expense_refunded',
@@ -762,6 +763,11 @@ export async function acceptInvite(client: PockyClient, token: string): Promise<
 
 /* ---------- Display ---------- */
 
+/** An expense waiting for answers (Phase 8): not in any balance yet. */
+function waitingText(status: unknown): string {
+  return status === 'pending' ? ', waiting for approval' : status === 'disputed' ? ', disputed' : ''
+}
+
 /** "You created the group", "Priya renamed the group to “Goa 2026”", "Rahul is now an admin". */
 export function activityText(activity: GroupActivity, myUserId: string | null): string {
   const who = activity.actorId && activity.actorId === myUserId ? 'You' : (activity.actorName ?? 'Someone')
@@ -778,11 +784,22 @@ export function activityText(activity: GroupActivity, myUserId: string | null): 
     case 'message':
       return activity.body ? `${who}: ${activity.body}` : `${who} sent a message`
     case 'expense_created':
-      return `${who} added an expense${money ? ` of${money}` : ''}${forTitle}`
+      return `${who} added an expense${money ? ` of${money}` : ''}${forTitle}${waitingText(activity.details.status)}`
     case 'expense_approved':
+      // The last answer needed approves it (Phase 8): everyone in it has agreed.
+      if (activity.details.corrected === true) return `${who} approved the correction${title ? ` of “${title}”` : ''}${money ? `, now${money}` : ''}`
       return `${who} approved an expense${money ? ` of${money}` : ''}${forTitle}`
-    case 'expense_disputed':
-      return `${who} disputed an expense${money ? ` of${money}` : ''}${forTitle}`
+    case 'expense_disputed': {
+      // Someone invited answers through a share link: no account, so their name is in the details.
+      const by = activity.actorId ? who : typeof activity.details.name === 'string' ? activity.details.name : who
+      const how = activity.details.via === 'link' ? ' (through a share link)' : ''
+      if (activity.details.correction === true) return `${by} asked for a correction to an expense${money ? ` of${money}` : ''}${forTitle}${how}`
+      return `${by} disputed an expense${money ? ` of${money}` : ''}${forTitle}${how}`
+    }
+    case 'expense_revised': {
+      const version = typeof activity.details.version === 'number' ? ` (version ${activity.details.version})` : ''
+      return `${who} corrected an expense${title ? ` “${title}”` : ''}${version}${money ? `: now${money}` : ''}${waitingText(activity.details.status)}`
+    }
     case 'payment_recorded': {
       if (!(activity.subjectId || activity.subjectName)) return `${who} recorded a payment${money ? ` of${money}` : ''}`
       const waiting = activity.details.status === 'pending' ? ', waiting to be confirmed' : ''

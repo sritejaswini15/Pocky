@@ -10,6 +10,11 @@
  *      amounts, percentages and shares it carries what was entered, which the engine checks).
  *   5. One database call saves the expense with those allocations, atomically. The database checks
  *      membership again under locks, and that everything adds up, before it commits.
+ *
+ * Correcting an expense (Phase 8) is the same request with a `revision`: the expense, the version it
+ * was corrected from and what changed. Steps 1–4 are the same; step 5 records a new version
+ * (public.revise_group_expense), which checks that the caller added the expense and that nobody has
+ * corrected it since (PKY31), and returns the version and where it stands.
  */
 import {
   calculateExpense,
@@ -56,17 +61,25 @@ export interface CreateExpenseRequest {
     sharing: ItemSharing
     consumers: { participantId: string; units: number | null }[]
   }[] | null
+  /** Only when correcting an expense: a new version of it, made from version `baseVersion`. */
+  revision?: { expenseId: string; baseVersion: number; changeNote: string | null }
 }
 
 /** The error body the function returns, and the codes the app maps to messages. */
 export interface ApiError {
-  /** 'unauthenticated' · '42501' not allowed · 'PKY03' archived · 'PKY14' not in the group · 'PKY15' amounts don't add up · '22023' invalid · 'internal' */
+  /**
+   * 'unauthenticated' · '42501' not allowed · 'PKY03' archived · 'PKY14' not in the group · 'PKY15' amounts don't add up ·
+   * 'PKY17' a correction leaves less than was refunded · 'PKY31' corrected since it was opened · '22023' invalid · 'internal'
+   */
   code: string
   message: string
   issues?: Issue[]
 }
 
-export type ApiResult = { status: 200; body: { id: string } } | { status: number; body: { error: ApiError } }
+/** A new expense: its id. A correction: also its version and where it stands ('pending', 'disputed' or 'approved'). */
+export type ApiResult =
+  | { status: 200; body: { id: string; version?: number; status?: string } }
+  | { status: number; body: { error: ApiError } }
 
 /** The arguments of public.save_group_expense (callable by the server only). */
 export interface SaveExpenseArgs {
@@ -91,6 +104,15 @@ export interface SaveExpenseArgs {
   }[] | null
 }
 
+/** The arguments of public.revise_group_expense (callable by the server only). */
+export type ReviseExpenseArgs = Omit<SaveExpenseArgs, 'p_group_id'> & {
+  p_expense_id: string
+  p_base_version: number
+  p_change_note: string | null
+}
+
+export type ReviseResult = { ok: true; id: string; version: number; status: string } | { ok: false; code: string | null; message: string }
+
 export interface GroupForExpense {
   status: 'active' | 'archived'
   /** Current and invited memberships. */
@@ -104,6 +126,8 @@ export interface CreateExpenseDeps {
   loadGroup(groupId: string): Promise<GroupForExpense | null>
   /** Calls save_group_expense; a database error comes back with its code. */
   save(args: SaveExpenseArgs): Promise<{ ok: true; id: string } | { ok: false; code: string | null; message: string }>
+  /** Calls revise_group_expense; a database error comes back with its code. */
+  revise(args: ReviseExpenseArgs): Promise<ReviseResult>
 }
 
 /* ---------- Parsing the request ---------- */
@@ -171,6 +195,9 @@ export function parseCreateExpenseRequest(body: unknown): Parsed {
     return bad('Only a Dutch expense has items.')
   }
 
+  const revision = parseRevision(b)
+  if (revision === 'invalid') return bad('Say which version of the expense you corrected.')
+
   return {
     ok: true,
     request: {
@@ -186,8 +213,21 @@ export function parseCreateExpenseRequest(body: unknown): Parsed {
       participants: b.participants as string[],
       values,
       items,
+      ...(revision ? { revision } : {}),
     },
   }
+}
+
+/**
+ * The correction part of a request, if any: expenseId, baseVersion and changeNote (up to 500
+ * characters once tidied; the database checks that).
+ */
+export function parseRevision(b: Record<string, unknown>): { expenseId: string; baseVersion: number; changeNote: string | null } | null | 'invalid' {
+  if (b.expenseId === undefined || b.expenseId === null) return null
+  if (!isUuid(b.expenseId)) return 'invalid'
+  if (typeof b.baseVersion !== 'number' || !Number.isInteger(b.baseVersion) || b.baseVersion < 1) return 'invalid'
+  if (b.changeNote !== null && b.changeNote !== undefined && (typeof b.changeNote !== 'string' || b.changeNote.length > 5000)) return 'invalid'
+  return { expenseId: b.expenseId, baseVersion: b.baseVersion, changeNote: typeof b.changeNote === 'string' ? b.changeNote : null }
 }
 
 /** The engine's view of a request. */
@@ -250,14 +290,16 @@ const fail = (status: number, code: string, message: string, issues?: Issue[]): 
 })
 
 /** Database error codes → HTTP statuses. */
-function statusFor(code: string | null): number {
+export function statusFor(code: string | null): number {
   switch (code) {
     case '42501':
       return 403
     case 'PKY03':
+    case 'PKY31':
       return 409
     case 'PKY14':
     case 'PKY15':
+    case 'PKY17':
     case '22023':
     case '23514':
     case '23503':
@@ -277,9 +319,11 @@ export async function handleCreateExpense(body: unknown, deps: CreateExpenseDeps
 
   const group = await deps.loadGroup(request.groupId)
   if (!group || !group.members.some((m) => m.userId === userId && m.status === 'active')) {
-    return fail(403, '42501', 'Only members can add expenses to this group.')
+    return fail(403, '42501', request.revision ? 'Only members can correct expenses in this group.' : 'Only members can add expenses to this group.')
   }
-  if (group.status === 'archived') return fail(409, 'PKY03', 'This group is archived. Restore it before adding expenses.')
+  if (group.status === 'archived') {
+    return fail(409, 'PKY03', `This group is archived. Restore it before ${request.revision ? 'correcting' : 'adding'} expenses.`)
+  }
 
   const memberIds = group.members.map((m) => m.id)
   if (!memberIds.includes(request.paidBy)) return fail(422, 'PKY14', 'Whoever paid must be in the group.')
@@ -294,7 +338,23 @@ export async function handleCreateExpense(body: unknown, deps: CreateExpenseDeps
     return fail(422, '22023', calculation.issues[0]!.message, calculation.issues)
   }
 
-  const saved = await deps.save(toSaveExpenseArgs(userId, request, calculation.allocation))
+  const args = toSaveExpenseArgs(userId, request, calculation.allocation)
+  if (request.revision) {
+    const { p_group_id: _group, ...rest } = args
+    const revised = await deps.revise({
+      ...rest,
+      p_expense_id: request.revision.expenseId,
+      p_base_version: request.revision.baseVersion,
+      p_change_note: request.revision.changeNote,
+    })
+    if (!revised.ok) {
+      const status = statusFor(revised.code)
+      return status === 500 ? fail(500, 'internal', "We couldn't save the correction. Please try again.") : fail(status, revised.code!, revised.message)
+    }
+    return { status: 200, body: { id: revised.id, version: revised.version, status: revised.status } }
+  }
+
+  const saved = await deps.save(args)
   if (!saved.ok) {
     const status = statusFor(saved.code)
     // Unexpected database errors aren't passed on as they are.

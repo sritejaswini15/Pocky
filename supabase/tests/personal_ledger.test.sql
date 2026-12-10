@@ -37,6 +37,32 @@ update public.profiles set full_name = 'Neel', onboarding_completed = true where
 --   pg_temp.lines(column, source)          the postings of a source's entries: entry number, entry kind, member, kind, amount
 --   pg_temp.balance(member)                private.member_balance_paise
 --   pg_temp.spending(user)                 the sum of a person's spending postings
+-- Phase 8: an expense counts once everyone in it has accepted it. pg_temp.approve(expense) records
+-- everyone's acceptance of its latest version (members themselves; anyone invited by phone,
+-- confirmed by whoever added it), as the app does, and returns the expense.
+create function pg_temp.approve(p_expense uuid) returns uuid
+language plpgsql security definer as $approve$
+declare
+  v_e public.expenses;
+  v_v public.expense_versions;
+  v_m public.group_members;
+begin
+  select * into v_e from public.expenses where id = p_expense;
+  select * into v_v from public.expense_versions where expense_id = p_expense and version_number = v_e.latest_version;
+  for v_m in
+    select m.* from public.group_members m
+     where m.id = any (private.version_approvers(v_v.expense_snapshot))
+       and not exists (select 1 from private.version_responses(p_expense, v_v.version_number) r
+                        where r.member_id = m.id and r.decision = 'accepted')
+  loop
+    insert into public.expense_approvals (expense_id, group_id, version_number, member_id, decision, via, responded_by)
+    values (p_expense, v_e.group_id, v_v.version_number, v_m.id, 'accepted',
+            case when v_m.user_id is null then 'on_behalf' else 'member' end, coalesce(v_m.user_id, v_e.created_by));
+  end loop;
+  perform private.review_expense(p_expense, v_e.created_by);
+  return p_expense;
+end
+$approve$;
 create function pg_temp.shares(p_members text[], p_amounts bigint[]) returns jsonb
 language sql as $$
   select coalesce(jsonb_agg(jsonb_build_object('member_id', t.m, 'share_paise', t.s) order by t.n), '[]'::jsonb)
@@ -49,8 +75,8 @@ language sql as $$
 $$;
 create function pg_temp.save(p_title text, p_total bigint, p_paid_by text, p_participants jsonb) returns uuid
 language sql as $$
-  select public.save_group_expense('f5b00000-0000-4000-8000-00000000000a'::uuid, current_setting('pocky.g')::uuid, gen_random_uuid(),
-                                   p_title, null, 'food', current_date, p_paid_by::uuid, 'SPLIT', p_total, p_participants, null)
+  select pg_temp.approve(public.save_group_expense('f5b00000-0000-4000-8000-00000000000a'::uuid, current_setting('pocky.g')::uuid, gen_random_uuid(),
+                                   p_title, null, 'food', current_date, p_paid_by::uuid, 'SPLIT', p_total, p_participants, null))
 $$;
 create function pg_temp.refund(p_expense text, p_received_by text, p_amount bigint, p_parts jsonb, p_date date default current_date) returns uuid
 language sql as $$
@@ -245,8 +271,10 @@ set constraints all deferred;
 set local role service_role;
 select set_config('pocky.dinner', pg_temp.save('Dinner', 90000, current_setting('pocky.ma'),
   pg_temp.shares(array[current_setting('pocky.ma'), current_setting('pocky.mb'), current_setting('pocky.mc')], array[30000, 30000, 30000]))::text, true);
-select set_config('pocky.kayaks', pg_temp.save('Kayaks', 40000, current_setting('pocky.ma'),
-  pg_temp.shares(array[current_setting('pocky.ma'), current_setting('pocky.mb')], array[20000, 20000]))::text, true);
+-- The kayaks wait for Rahul's answer (Phase 8): saved by Hari, not approved yet.
+select set_config('pocky.kayaks', public.save_group_expense('f5b00000-0000-4000-8000-00000000000a'::uuid, current_setting('pocky.g')::uuid,
+  gen_random_uuid(), 'Kayaks', null, 'food', current_date, current_setting('pocky.ma')::uuid, 'SPLIT', 40000,
+  pg_temp.shares(array[current_setting('pocky.ma'), current_setting('pocky.mb')], array[20000, 20000]), null)::text, true);
 
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"f5b00000-0000-4000-8000-00000000000a","role":"authenticated"}';
@@ -273,8 +301,8 @@ select results_eq(
 select results_eq(
   format('select pg_temp.balance(m) from unnest(array[%L, %L, %L]) with ordinality as t(m, n) order by n',
          current_setting('pocky.ma'), current_setting('pocky.mb'), current_setting('pocky.mc')),
-  $$values (60000::bigint), (-40000::bigint), (-20000::bigint)$$,
-  'Balances after the dinner, the kayaks and the refund: Hari +₹600, Rahul −₹400, Priya −₹200'
+  $$values (40000::bigint), (-20000::bigint), (-20000::bigint)$$,
+  'Balances after the dinner and the refund (the kayaks wait for approval): Hari +₹400, Rahul −₹200, Priya −₹200'
 );
 select results_eq(
   format($$select kind, details ->> 'title', (details ->> 'amount_paise')::bigint, details ->> 'refund_id'
@@ -320,36 +348,24 @@ select throws_ok(
   '22023', null, 'A refund can''t come before the expense'
 );
 
--- The kayaks go back to waiting for approval (as the approvals phase will allow).
-set local role postgres;
-update public.expenses set status = 'pending' where id = current_setting('pocky.kayaks')::uuid;
-set constraints all immediate;
-set constraints all deferred;
-set local role service_role;
+-- The kayaks are waiting for approval.
 select throws_ok(
   format($$select pg_temp.refund(%L, %L, 500, pg_temp.parts(array[%L], array[500]))$$,
          current_setting('pocky.kayaks'), current_setting('pocky.ma'), current_setting('pocky.mb')),
   'PKY18', null, 'A pending expense can''t be refunded'
 );
 
--- The dinner stops being approved, then is approved again: its refund follows it.
+-- An approved expense stays approved (Phase 8: it is corrected with a new version, never taken
+-- back), so its refund stays in the books.
 set local role postgres;
-update public.expenses set status = 'pending' where id = current_setting('pocky.dinner')::uuid;
-set constraints all immediate;
-set constraints all deferred;
-select results_eq(
-  format('select pg_temp.balance(m) from unnest(array[%L, %L, %L]) with ordinality as t(m, n) order by n',
-         current_setting('pocky.ma'), current_setting('pocky.mb'), current_setting('pocky.mc')),
-  $$values (0::bigint), (0::bigint), (0::bigint)$$,
-  'An expense that is no longer approved takes its refund out of the balances with it (both reversed)'
+select throws_ok(
+  format($$update public.expenses set status = 'pending' where id = %L$$, current_setting('pocky.dinner')),
+  '23514', null, 'An approved expense can''t go back to waiting for approval'
 );
-update public.expenses set status = 'approved' where id = current_setting('pocky.dinner')::uuid;
-set constraints all immediate;
-set constraints all deferred;
 select results_eq(
   format('select n, entry_kind from pg_temp.lines(''refund'', %L) group by n, entry_kind order by n', current_setting('pocky.refund')),
-  $$values (1::bigint, 'refund'), (2::bigint, 'reversal'), (3::bigint, 'refund')$$,
-  '… and approved again, both are posted again'
+  $$values (1::bigint, 'refund')$$,
+  '… so its refund is posted once, and stays'
 );
 select results_eq(
   format('select pg_temp.balance(m) from unnest(array[%L, %L, %L]) with ordinality as t(m, n) order by n',

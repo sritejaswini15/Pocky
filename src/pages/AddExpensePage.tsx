@@ -39,7 +39,9 @@ import {
   type PersonSplitType,
   type SplitType,
 } from '../lib/expenses'
+import { correctGroupExpense, draftFromExpense, VERSION_STATUS_LABELS } from '../lib/approvals'
 import { GroupActionError, type Group } from '../lib/groups'
+import type { LedgerExpense } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
 import { usePageTitle } from '../lib/usePageTitle'
 
@@ -91,16 +93,26 @@ export function AddExpensePage() {
   )
 }
 
-function ExpenseComposer({ groups }: { groups: Group[] }) {
+/** Correcting an expense (Phase 8): its group, and the version it's corrected from. */
+export type ExpenseCorrection = { group: Group; expense: LedgerExpense; baseVersion: number }
+
+/** The expense form; with `correction`, the expense's latest version to correct (a new version, answered afresh). */
+export function ExpenseComposer({ groups, correction }: { groups: Group[]; correction?: ExpenseCorrection }) {
   const { client, user } = useAuth()
   const toast = useToast()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const active = groups.filter((g) => g.status === 'active')
-  const requested = params.get('group')
+  const requested = correction ? null : params.get('group')
   const requestedGroup = requested ? (groups.find((g) => g.id === requested) ?? null) : null
   // With only one group there's nothing to choose.
-  const group = requestedGroup?.status === 'active' ? requestedGroup : !requested && active.length === 1 ? active[0]! : null
+  const group = correction
+    ? correction.group
+    : requestedGroup?.status === 'active'
+      ? requestedGroup
+      : !requested && active.length === 1
+        ? active[0]!
+        : null
   const groupId = group?.id ?? null
 
   const source = useMemo(() => (groupId ? membersSource(groupId) : NO_GROUP), [groupId])
@@ -112,8 +124,10 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
   const people = members ?? NO_PEOPLE
   const meId = people.find((p) => p.userId && p.userId === user?.id)?.memberId ?? null
 
-  const [draft, setDraft] = useState<ExpenseDraft>(() => newExpenseDraft())
-  const [membersFor, setMembersFor] = useState<string | null>(null)
+  const [draft, setDraft] = useState<ExpenseDraft>(() => (correction ? draftFromExpense(correction.expense) : newExpenseDraft()))
+  // A correction starts from the expense as it is, not from everyone in the group.
+  const [membersFor, setMembersFor] = useState<string | null>(correction ? correction.group.id : null)
+  const [changeNote, setChangeNote] = useState('')
   if (members && groupId && membersFor !== groupId) {
     // A newly chosen group: you paid, everyone's in. Adjusted while rendering, before it shows.
     setMembersFor(groupId)
@@ -154,6 +168,7 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
     itemsError: useId(),
     methodHint: useId(),
     panel: useId(),
+    change: useId(),
   }
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ SPLIT: null, DUTCH: null })
   // The Split tab's method, kept while Dutch is open so coming back restores it.
@@ -209,8 +224,26 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
     setSaving(true)
     setFormError(null)
     try {
+      if (correction) {
+        const done = await correctGroupExpense(client, request, {
+          expenseId: correction.expense.id,
+          baseVersion: correction.baseVersion,
+          changeNote: changeNote.trim() || null,
+        })
+        toast.show(
+          done.status === 'approved'
+            ? `${request.title}: version ${done.version} is approved`
+            : `${request.title}: version ${done.version} sent. ${VERSION_STATUS_LABELS[done.status]}.`,
+        )
+        navigate(`/app/groups/${group.id}/expenses/${correction.expense.id}`)
+        return
+      }
       await createGroupExpense(client, request)
-      toast.show(`${EXPENSE_CATEGORIES[request.category].emoji} ${request.title} added to ${group.name}`)
+      const others = new Set([...request.participants, request.paidBy])
+      if (meId) others.delete(meId)
+      toast.show(
+        `${EXPENSE_CATEGORIES[request.category].emoji} ${request.title} added to ${group.name}${others.size > 0 ? '. Everyone in it is asked to approve it' : ''}`,
+      )
       navigate(`/app/groups/${group.id}`)
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "We couldn't save the expense. Please try again.")
@@ -222,7 +255,11 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
     }
   }
 
-  const back = group ? { to: `/app/groups/${group.id}`, label: group.name } : { to: NAV.groups.to, label: 'All groups' }
+  const back = correction
+    ? { to: `/app/groups/${correction.group.id}/expenses/${correction.expense.id}`, label: correction.expense.title }
+    : group
+      ? { to: `/app/groups/${group.id}`, label: group.name }
+      : { to: NAV.groups.to, label: 'All groups' }
   const dutch = draft.splitType === 'DUTCH'
   const tab = tabOf(draft.splitType)
   const valueMethod = isValueSplit(draft.splitType) ? draft.splitType : null
@@ -233,7 +270,14 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
       <Link to={back.to} className={backLink}>
         <ArrowLeftIcon className="size-4" /> {back.label}
       </Link>
-      <PageHeader kicker={group ? `${group.emoji ?? '👯'} ${group.name}` : 'Groups'} title="Add an expense" />
+      <PageHeader kicker={group ? `${group.emoji ?? '👯'} ${group.name}` : 'Groups'} title={correction ? 'Correct an expense' : 'Add an expense'}>
+        {correction && (
+          <p className="m-0 mt-2 text-sm text-mute">
+            Correcting version {correction.baseVersion}. Your correction becomes version {correction.baseVersion + 1}, and everyone in it is asked again.
+            {correction.expense.status === 'approved' ? ' Until they agree, the approved version stays in the balances.' : ''}
+          </p>
+        )}
+      </PageHeader>
 
       {requested && !group && (
         <Notice tone="info">
@@ -248,7 +292,7 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
         onSubmit={submit}
         noValidate
         aria-busy={saving || undefined}
-        aria-label="New expense"
+        aria-label={correction ? 'Correct the expense' : 'New expense'}
         className="grid items-start gap-[18px] lg:grid-cols-[minmax(0,1fr)_360px]"
       >
         <div className="grid min-w-0 gap-[18px]">
@@ -265,7 +309,7 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
                     setParams({ group: e.target.value }, { replace: true })
                     setFormError(null)
                   }}
-                  disabled={saving}
+                  disabled={saving || !!correction}
                   aria-invalid={!!groupError || undefined}
                   aria-describedby={groupError ? ids.groupError : undefined}
                   data-invalid={groupError ? '' : undefined}
@@ -622,9 +666,26 @@ function ExpenseComposer({ groups }: { groups: Group[] }) {
             showIssues={attempted}
             footer={
               <div className="grid gap-2">
+                {correction && (
+                  <div className="grid gap-1.5">
+                    <label htmlFor={ids.change} className={labelClass}>
+                      What changed? <span className="font-semibold text-mute">(optional)</span>
+                    </label>
+                    <textarea
+                      id={ids.change}
+                      value={changeNote}
+                      onChange={(e) => setChangeNote(e.target.value)}
+                      maxLength={EXPENSE_NOTE_MAX}
+                      rows={2}
+                      placeholder="Took Priya off the cab, as she asked"
+                      disabled={saving}
+                      className={cx(inputClass, 'resize-y py-2.5 leading-snug')}
+                    />
+                  </div>
+                )}
                 {formError && <Notice className="mb-0">{formError}</Notice>}
                 <Button type="submit" variant="pink" wide loading={saving} disabled={membersMissing}>
-                  {saving ? 'Saving…' : 'Save expense'}
+                  {saving ? 'Saving…' : correction ? 'Send correction' : 'Save expense'}
                 </Button>
                 <Link
                   to={back.to}

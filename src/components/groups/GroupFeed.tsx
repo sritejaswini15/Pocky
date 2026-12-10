@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
+import { Link } from 'react-router'
 import { useAuth } from '../../auth/context'
 import { useGroupFeed } from '../../data/groupFeed'
 import type { LiveStatus } from '../../data/groupLive'
@@ -145,7 +146,7 @@ export function GroupFeed({ group, version, live }: { group: Group; version: num
               )}
               <div role="log" aria-label="Group activity">
                 {(feed.items.length > 0 || pending.length > 0) && (
-                  <FeedList items={feed.items} pending={pending} me={me} onRetry={outbox.retry} onRemove={outbox.remove} />
+                  <FeedList groupId={group.id} items={feed.items} pending={pending} me={me} onRetry={outbox.retry} onRemove={outbox.remove} />
                 )}
               </div>
               {noMessages && (
@@ -246,12 +247,14 @@ function sameRun(a: Entry | undefined, b: Entry | undefined, me: string | null):
 }
 
 function FeedList({
+  groupId,
   items,
   pending,
   me,
   onRetry,
   onRemove,
 }: {
+  groupId: string
   items: GroupActivity[]
   pending: OutgoingMessage[]
   me: string | null
@@ -282,7 +285,7 @@ function FeedList({
             {entry.type === 'pending' ? (
               <PendingMessage message={entry.message} continued={run.continued} onRetry={onRetry} onRemove={onRemove} />
             ) : (
-              <FeedItem item={entry.item} me={me} {...run} />
+              <FeedItem groupId={groupId} item={entry.item} me={me} {...run} />
             )}
           </Fragment>
         )
@@ -293,9 +296,9 @@ function FeedList({
 
 type RunPosition = { continued: boolean; continues: boolean }
 
-function FeedItem({ item, me, ...run }: { item: GroupActivity; me: string | null } & RunPosition) {
+function FeedItem({ groupId, item, me, ...run }: { groupId: string; item: GroupActivity; me: string | null } & RunPosition) {
   if (item.kind === 'message' && item.body) return <MessageItem item={item} me={me} {...run} />
-  if (isMoneyActivity(item)) return <MoneyItem item={item} me={me} />
+  if (isMoneyActivity(item)) return <MoneyItem groupId={groupId} item={item} me={me} />
   return <EventItem item={item} me={me} />
 }
 
@@ -379,6 +382,7 @@ const MONEY: Record<MoneyActivityKind, { label: string; icon: ComponentType<{ cl
   expense_created: { label: 'Expense added', icon: ReceiptIcon, tint: TINTS.peach, fallbackTitle: 'New expense' },
   expense_approved: { label: 'Expense approved', icon: CheckIcon, tint: TINTS.mint, fallbackTitle: 'Expense' },
   expense_disputed: { label: 'Expense disputed', icon: FlagIcon, tint: TINTS.blush, fallbackTitle: 'Expense' },
+  expense_revised: { label: 'Expense corrected', icon: ReceiptIcon, tint: TINTS.butter, fallbackTitle: 'Expense' },
   payment_recorded: { label: 'Payment recorded', icon: WalletIcon, tint: TINTS.sky, fallbackTitle: 'Payment' },
   settlement_completed: { label: 'Settlement completed', icon: SettleIcon, tint: TINTS.lavender, fallbackTitle: 'Settled up' },
   expense_refunded: { label: 'Refund recorded', icon: ArrowDownLeftIcon, tint: TINTS.mint, fallbackTitle: 'Refund' },
@@ -387,13 +391,17 @@ const MONEY: Record<MoneyActivityKind, { label: string; icon: ComponentType<{ cl
   settlement_round_settled: { label: 'Round settled', icon: CheckIcon, tint: TINTS.mint, fallbackTitle: 'Settlement round' },
 }
 
-function MoneyItem({ item, me }: { item: GroupActivity & { kind: MoneyActivityKind }; me: string | null }) {
+/** Kinds about one expense: their cards open it (its breakdown, answers and versions). */
+const EXPENSE_KINDS: readonly MoneyActivityKind[] = ['expense_created', 'expense_approved', 'expense_disputed', 'expense_revised', 'expense_refunded']
+
+function MoneyItem({ groupId, item, me }: { groupId: string; item: GroupActivity & { kind: MoneyActivityKind }; me: string | null }) {
   const id = useId()
   const style = MONEY[item.kind]
   const amount = activityAmount(item)
   const reason = typeof item.details.reason === 'string' && item.details.reason.trim() ? item.details.reason.trim() : null
   const facts = item.kind === 'expense_created' ? expenseCardFacts(item, me) : null
   const meta = facts ? [facts.paidBy, facts.split].filter(Boolean).join(' · ') : ''
+  const expenseId = EXPENSE_KINDS.includes(item.kind) && typeof item.details.expense_id === 'string' ? item.details.expense_id : null
   return (
     <li className="flex justify-center">
       <article aria-labelledby={id} className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-panel shadow-soft">
@@ -417,6 +425,16 @@ function MoneyItem({ item, me }: { item: GroupActivity & { kind: MoneyActivityKi
             <p className="mt-0.5 mb-0 text-sm text-mute">{activityText(item, me)}</p>
             {meta && <p className="mt-0.5 mb-0 text-[13px] font-bold text-mute">{meta}</p>}
             {reason && <p className="mt-1 mb-0 text-sm break-words">“{reason}”</p>}
+            {expenseId && (
+              <Link
+                to={`/app/groups/${groupId}/expenses/${expenseId}`}
+                // Names which expense, starting with the words shown (one name in every browser).
+                aria-label={`Open expense: ${activityTitle(item) ?? style.fallbackTitle}`}
+                className="mt-1.5 inline-flex min-h-8 items-center text-[13px] font-extrabold underline underline-offset-2 hover:text-ink"
+              >
+                Open expense
+              </Link>
+            )}
           </div>
           {amount !== null && <b className="shrink-0 text-xl font-black">{formatPaise(amount)}</b>}
         </div>

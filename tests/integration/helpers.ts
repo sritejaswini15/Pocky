@@ -102,3 +102,29 @@ export async function deleteReceiptPhotos(userIds: Iterable<string>): Promise<vo
     if (paths.length) await storage.remove(paths)
   }
 }
+
+/**
+ * Everyone in an expense's latest version who hasn't accepted it does (Phase 8): members for
+ * themselves, invited people confirmed for by whoever added it. The database then approves it and
+ * posts it. For tests whose subject is what an approved expense does, not how it's approved (that
+ * is expense-approvals.test.ts).
+ */
+export async function approveExpense(expenseId: string, db?: pg.Client): Promise<void> {
+  const client = db ?? (await dbClient())
+  try {
+    await client.query(
+      `insert into public.expense_approvals (expense_id, group_id, version_number, member_id, decision, via, responded_by)
+       select e.id, e.group_id, e.latest_version, m.id, 'accepted',
+              case when m.user_id is null then 'on_behalf' else 'member' end, coalesce(m.user_id, e.created_by)
+         from public.expenses e
+         join public.expense_versions v on v.expense_id = e.id and v.version_number = e.latest_version
+         join public.group_members m on m.id = any (private.version_approvers(v.expense_snapshot))
+        where e.id = $1
+          and not exists (select 1 from private.version_responses(e.id, e.latest_version) r where r.member_id = m.id and r.decision = 'accepted')`,
+      [expenseId],
+    )
+    await client.query('select private.review_expense($1, (select created_by from public.expenses where id = $1))', [expenseId])
+  } finally {
+    if (!db) await client.end()
+  }
+}

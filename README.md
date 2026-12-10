@@ -32,9 +32,18 @@ Intelligent group expense manager and personal finance tracker.
     the server); people pay by the plan by UPI, cash, bank transfer or another way, all at once or
     in parts, each payment counting once whoever was paid confirms it; rounds are settled or
     carried forward, and every round stays in the history.
+13. Receipt scanning and reading (Phase 7A): scan a bill, read on the device (no AI service),
+    then check, correct and confirm it.
+14. Splitting a receipt item by item (Phase 7B): a confirmed receipt divided between the people
+    who were there, item by item with its taxes and fees, saved as a group expense.
+15. Expense approvals and disputes (Phase 8): a shared expense counts only once everyone in it
+    agrees. Anyone in it can accept it, dispute it or ask for a correction. Whoever added it
+    corrects it with a new version, which is answered afresh; earlier versions are kept for good.
+    Invited people answer through a secure, expiring share link, or are confirmed for, with a
+    record of who did it.
 
-Expense approvals, bill scanning and insights are later phases. They are intentionally not built
-yet: the app shows labelled "coming soon" or empty states for them, never sample data.
+Insights is a later phase. It is intentionally not built yet: the app shows labelled "coming
+soon" or empty states for it, never sample data.
 
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS v4, React Router, Zod
 - Backend: Supabase (Auth, Postgres with Row Level Security, Realtime)
@@ -55,7 +64,7 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Personal expense (add / edit), Receipts (scan, check, split by item), Settlements, Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Expense (review, answers, versions; correct it), Shared review (share links), Personal expense (add / edit), Receipts (scan, check, split by item), Settlements, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
@@ -64,11 +73,12 @@ src/
                                entry, debts, payments and their actions, the payment and refund dialogs,
                                personal ledger transactions and breakdowns), settle/ (settlement cards,
                                the pay dialog with UPI), receipts/ (photo, bill editor, item-by-item
-                               split and its preview), states, OtpInput, PhoneNumberForm, AccountCard,
+                               split and its preview), approvals/ (your part, the answer form, a
+                               version's lines), states, OtpInput, PhoneNumberForm, AccountCard,
                                PaymentDetailsCard (your UPI ID), icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, receipts (reading on the device, checking, saving), receiptSplit (a receipt split item by item → the bill splitter, saving), money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, receipts (reading on the device, checking, saving), receiptSplit (a receipt split item by item → the bill splitter, saving), approvals (versions and answers, your part, answering, correcting, share links), money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
@@ -78,7 +88,8 @@ supabase/
                                expense splitting engine; split methods; group ledger; personal ledger: settlements,
                                refunds, personal expenses; debt calculation: every balance in your groups;
                                settlement rounds: finalizing, paying by the plan, UPI IDs; receipts;
-                               receipt splits: a receipt split item by item as a group expense)
+                               receipt splits: a receipt split item by item as a group expense;
+                               expense approvals: versions, answers, share links)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
     _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
@@ -116,10 +127,13 @@ tests/
 | `/app/groups/:id/settle` | signed-in member of that group | Settle up: finalize the group's expenses (admins; the proposed settlements first), the open round's settlement cards (pay all or part by UPI, cash, bank transfer or another way; confirm or decline what you were paid), carry a round forward (admins), and every past round with its payments |
 | `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, what they owe or are owed and their part in the settlement plan, person to person before simplifying, payments, refunds, and a statement of every posting with the running balance |
 | `/app/ledgers`   | signed-in                            | Your ledger: every money event that affects you, personal and shared, with filters (`?from=&to=&scope=&category=&group=&type=&status=`), pending items apart, each transaction opening to its breakdown; then every group's ledger |
-| `/app/expenses`  | signed-in                            | Your personal expenses (each opens to edit or delete), and buttons to add a personal or a group expense |
+| `/app/expenses`  | signed-in                            | Group expenses waiting for your answer or for you to correct, your personal expenses (each opens to edit or delete), and buttons to add a personal or a group expense |
 | `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add, change or delete a personal expense |
 | `/app/receipts`, `/app/receipts/new`, `/app/receipts/:id` | signed-in | Your receipts; scan one (read on the device); check, correct and confirm one |
 | `/app/receipts/:id/split?group=<id>` | signed-in, the receipt's owner | Split a confirmed receipt item by item into one of your groups: who was there, who had each item, how fees are divided, a live preview of everyone's part |
+| `/app/groups/:id/expenses/:expenseId` | signed-in member of that group | One group expense: where it is in its review, your part of it (your items, your part of taxes and fees, what you owe whom), your answer (accept, dispute, ask for a correction), the bill or how it's split, who has answered (confirm for someone invited, share link), and every version with its answers |
+| `/app/groups/:id/expenses/:expenseId/edit` | signed-in, whoever added that expense | Correct it: the expense form (or, for a receipt split, the bill splitter) filled with the latest version; sending it makes a new version |
+| `/review#<token>` | anyone with a share link | One expense, for one invited person: their part of it and their answer, without signing in. The token stays in the URL fragment and leaves the address bar at once. |
 | `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, your payments in open settlement rounds, who you owe and who owes you (your part in each group's settlement plan; record a payment), payment history |
 | `/app/inbox`     | signed-in                            | Placeholder page for a later phase |
 | `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
@@ -240,8 +254,8 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npm run test:ocr          # the real Tesseract (WebAssembly, in Node) reading the receipt photos in tests/fixtures/receipts: no network, no AI
 npx playwright install chromium   # once
@@ -655,7 +669,8 @@ post them through `post_group_message(group, body, request_id)`:
 
 **Money events.** The feed displays `expense_created`, `expense_approved`,
 `expense_disputed`, `payment_recorded` and `settlement_completed`. `create_group_expense` writes
-`expense_created` (Phase 4A); the approval and settlement phases will write the others. The contract, enforced by a constraint:
+`expense_created` (Phase 4A); approvals (Phase 8) write `expense_approved`, `expense_disputed`
+and `expense_revised` (a correction), and settling up writes the rest. The contract, enforced by a constraint:
 `details.amount_paise` must be a whole number of paise from 1 to 10^13. The details may also hold
 a `title`, an `expense_id`, a `user_id` (the other person, such as who was paid) and a `reason`
 (for disputes).
@@ -1078,9 +1093,9 @@ Hari's balance is +₹600 (he gets money back); Rahul's and Priya's are −₹30
   reversal must undo exactly the entry it names; an entry can be reversed only once.
 - **Pending expenses don't count.** Expenses now have a `status`: `approved` or `pending`. Only
   approved ones are posted. At commit, every approved expense has exactly one entry in force
-  (posted and not reversed) matching it, and every pending one has none. Reviewing expenses before
-  they count is a later phase (approvals); until then every expense is approved as it's saved, and
-  the migration approved and posted the ones that existed.
+  (posted and not reversed) matching it, and every pending one has none. Until Phase 8 every
+  expense was approved as it was saved, and this migration approved and posted the ones that
+  existed. Since Phase 8 an expense is approved once everyone in it agrees.
 - **Traceable.** Every entry names its expense; every posting its entry and account.
 
 **Reading the books:** `get_group_ledger(group)` (active members only; null for anyone else) returns
@@ -1135,7 +1150,7 @@ API. Posting sends a `ledger` signal on the group's live channel, so open pages 
 
 **Not included:** expense approvals, editing or deleting group expenses in the app, and debt
 simplification. (Recording settlements and refunds arrived with Phase 5B, debt simplification with
-Phase 6A.)
+Phase 6A, approvals and corrections with Phase 8.)
 
 ## Personal financial ledger (Phase 5B)
 
@@ -1268,8 +1283,8 @@ personal expense that was deleted).
 Function with `npx supabase functions deploy record-expense-refund --no-verify-jwt` (like
 create-group-expense, it verifies the session itself).
 
-**Not included:** expense approvals (pending expenses are supported throughout, but nothing in the
-app creates them yet), editing or deleting group expenses, refunds of personal expenses (edit the
+**Not included:** expense approvals (pending expenses are supported throughout; Phase 8 creates
+them), editing or deleting group expenses (correcting arrived with Phase 8), refunds of personal expenses (edit the
 expense instead), debt simplification (arrived with Phase 6A), and receipts.
 
 ## Debt calculation and who owes whom (Phase 6A)
@@ -1733,7 +1748,8 @@ are divided equally: never an amount. The `split-receipt` Edge Function
    bill are its members (invited people included).
 4. Divides the stored bill with the same splitter.
 5. Saves everything in one call to `save_receipt_split` (server only):
-   - a group expense (split type `RECEIPT`, approved, for the receipt's total) with its
+   - a group expense (split type `RECEIPT`, for the receipt's total; since Phase 8 it waits for
+     everyone in it to agree before it counts) with its
      participants and their shares;
    - the bill with it. `expense_bill_items` holds each item's name, quantity and amount, copied
      from the receipt by the database, and how it was shared; `expense_bill_item_shares` holds
@@ -1822,6 +1838,169 @@ session itself, like the others).
 
 **Not included:**
 - splitting a bill in another currency (groups keep their books in rupees);
-- changing or deleting a split expense (as for every expense so far);
+- changing or deleting a split expense (as for every expense so far; Phase 8 adds correcting it);
 - splitting a receipt again, or into several groups;
 - units of a fractional quantity (0.5 kg is shared equally or by weight).
+
+## Expense approvals and disputes (Phase 8)
+
+A shared expense counts only once **everyone in it agrees**. Until then it waits, apart from
+everyone's balances. Anyone in it can accept it, dispute it or ask for a correction, and whoever
+added it corrects it with a **new version**, which everyone answers again. Nothing about an
+earlier version is ever changed. Migration: `supabase/migrations/20261219120000_expense_approvals.sql`.
+
+```
+Draft → Pending → Approved
+Pending → Disputed → New version → Pending → Approved
+```
+
+- **Draft:** the expense as it's being entered in the app. Nothing is saved or shared.
+- **Pending:** saved as version 1 and waiting for answers. Whoever added it accepted it by adding
+  it. Everyone in it, and whoever paid, is asked. An expense with nobody in it but whoever added
+  it is approved at once.
+- **Disputed:** someone disputed it, or asked for a correction (with a note, and optionally the
+  share they think is right). It stays out of every balance.
+- **Approved:** everyone in it accepted this version. Only then is it posted to the group's books.
+
+Expenses saved before Phase 8 stay approved: each has a `legacy` version 1.
+
+### Reviewing an expense
+
+Each group expense has its own page, `/app/groups/:id/expenses/:expenseId`, opened from its card in
+the group's feed (*Open expense*), from the group's ledger (*Answers and versions*) or from *Waiting
+for you* on the Expenses page. It shows:
+
+- where it is in its review, in words;
+- **your part:** the expense total, who paid, your items, your part of every tax and fee, your share,
+  and what you owe whom (or are owed);
+- **your answer:** *Accept*, *Dispute* (say what's wrong) or *Ask for a correction* (say what should
+  change, and optionally what your share should be). You can change your answer while the version
+  waits; every answer is kept;
+- **the bill**, line by line, or how the expense is split;
+- **who has answered**, with their notes and suggested shares (*2 of 3 agreed*);
+- the **history**: every version, who made it and why, and every answer to it.
+
+The Expenses page lists what is waiting for you: expenses to answer, corrections to answer, and
+your own disputed expenses to correct. The dashboard's *Pending approvals* counts them.
+
+### Correcting
+
+Only **whoever added an expense** can correct it (*Correct it*). The same form opens, filled with
+the latest version: the expense form, or for a receipt split, the bill splitter, with the bill as
+saved (its lines can't change; who had them, and how they're shared, can). A note says what
+changed. The server works out every share again, exactly as when adding an expense: the
+`create-group-expense` and `split-receipt` Edge Functions take an `expenseId` and the `baseVersion`
+the correction was made from. Then:
+
+- the correction is a **new version** (2, 3…). The version it replaces, if still waiting, is
+  *Replaced by a correction*; its answers stay with it;
+- answers belong to the **exact version** they were given for, so a new version needs fresh
+  answers from everyone (whoever corrected it accepts it by sending it);
+- a correction made from an out-of-date version is refused (`PKY31`), and so is one that changes
+  nothing;
+- an **approved expense can be corrected too**. The approved version stays in force, in the books
+  and in every balance, until the correction is approved. Then its journal entry is reversed and
+  the corrected version posted (Phase 5A). Whoever added it can withdraw a correction that is
+  still waiting.
+
+### People who aren't on Pocky
+
+Someone invited by phone has no account yet. For them, whoever added the expense can:
+
+- **Confirm for them.** The answer records who gave it (*confirmed for Priya by Hari Menon*).
+  Only for what they've said themselves, the app reminds you.
+- **Send a share link** (`/review#<token>`). It's secure and single-expense: the token is 32
+  random bytes, shown once, and only its SHA-256 hash is stored. It lasts **7 days** and shows only
+  this expense: their part of it, the bill, and their answer, without signing in (each new
+  version of it, too). It stops working when a new link is made for them, or when they join Pocky
+  (they then answer in the app). Once the expense is approved it says so, with nothing left to
+  answer. Answers given through it are recorded as such. The token stays
+  in the URL fragment (never sent to a server) and leaves the address bar as soon as the page
+  opens.
+
+### In the books
+
+Only **approved versions** are posted. Pending and disputed amounts are never in a balance, who
+owes whom or a settlement plan. The group's ledger lists them apart, with *Disputed* or *Pending*,
+and a correction waiting on an approved expense shows its proposed total beside the one in force.
+Refunds belong to the version in force: no refund can be recorded while a correction waits
+(`PKY18`), and a correction must still cover what was refunded (`PKY17`).
+
+### In the database
+
+- `expenses.status` is `pending`, `disputed` or `approved`. `latest_version` and `approved_version`
+  (the version in force) are new. An expense's own rows always match the version it shows. This is
+  checked at commit whoever writes (`PKY33`), so an expense changes only through a new version.
+- `expense_versions` gains `status` (pending, disputed, approved, superseded, withdrawn), `origin`
+  (created, corrected, legacy, membership_merged), `change_note`, `decided_at` and `decided_by`.
+  Versions are kept for good.
+- `expense_approvals`: every answer, for one version. It's **append-only**: nobody can change or
+  delete one, not even the database owner (only deleting the whole group removes them). `via`
+  says how it was given: `member`, `proposer`, `on_behalf` (with who did it) or `link`.
+- `expense_share_links`: hashed tokens, for one person and one expense, with an expiry.
+- Functions:
+  - `respond_to_expense`, `confirm_expense_for_member`, `withdraw_expense_correction`,
+    `create_expense_share_link`, `get_expense_details`, `list_my_expense_reviews` (signed in);
+  - `get_shared_expense`, `respond_to_shared_expense` (anyone with a share link's token);
+  - `revise_group_expense`, `revise_receipt_split` (server only, called by the Edge Functions).
+- Errors: `PKY30` (this version isn't waiting for answers), `PKY31` (there's a newer version: look
+  at it again), `PKY32` (the share link doesn't work any more), `PKY33` (versions and rows must
+  agree).
+- Who can read what: members of the group read its expenses, versions and answers (RLS). Share
+  links can't be read through the API at all (and only their hashes are stored). Answers and links
+  are written only through the functions above.
+- The feed gains *Expense corrected* cards. Disputes and correction requests carry their note.
+  Approving a correction says so (*approved the correction of “Dinner”, now ₹960*). A version
+  proposed or decided, or an answer given, refreshes open ledgers and expense pages live.
+
+### Tests
+
+- **Unit:**
+  - `src/lib/approvals.test.ts`: your part of an expense (items, taxes and fees, what you owe),
+    who has answered, how an answer was given, a version filling the expense form and the bill
+    splitter so that an unchanged correction is exactly the same expense (every split method), a
+    correction naming bill lines by position, share links in every state, error messages.
+  - `ExpensePage.test.tsx`: accepting until it's approved and posted; disputing, correcting
+    (version 2) and approving; confirming for someone and making a share link; correcting an
+    approved expense and withdrawing it; only whoever added it corrects it; a missing expense;
+    *Waiting for you*; answering through a share link signed out; replaced, expired and invalid
+    links.
+  - `ReceiptSplitPage.test.tsx`: correcting a receipt split from its saved bill.
+  - `create-expense.test.ts`, `split-receipt.test.ts`: corrections on the server.
+  - `groups.test.ts`, `AddExpensePage.test.tsx`, `GroupLedgerPage.test.tsx`,
+    `DashboardPage.test.tsx`: the feed's wording, the new expense waiting, the ledger's pending
+    section and the dashboard's count.
+- **Database** (`expense_approvals.test.sql`): privileges; version 1 pending (approved at once
+  when nobody else is in it); answers (notes required for disputes, suggested shares, changing an
+  answer, only the latest version, only people in it); approving and posting; disputing;
+  corrections (whoever added it, from the latest version, something must change, fresh answers,
+  versions kept); corrections of approved expenses (the approved version in force, withdrawing);
+  confirming for someone; share links (hashed, expiring, replaced, following a correction, signed
+  out, no longer working once their person joins); someone who left; archived groups; append-only
+  answers and versions; commit-time checks against direct writes; refunds during a correction;
+  invited people merged into a membership; live signals. The earlier suites approve their
+  expenses as everyone in them would.
+- **Integration** (`expense-approvals.test.ts`): through the real Edge Functions and Data API, a
+  dinner waits for everyone, is disputed with a note, corrected into version 2 (version 1 kept;
+  an out-of-date correction refused), accepted by Rahul and, signed out, through Priya's share
+  link (a replaced link refused), then posted; an approved expense's correction leaves balances
+  alone and is withdrawn; Hari confirms for Priya; a receipt split corrected from its bill. The
+  earlier suites approve their expenses with `approveExpense` (`tests/integration/helpers.ts`).
+- **E2E** (`approvals.spec.ts`, on a phone and on desktop): Hari adds a dinner; Rahul, in his own
+  browser, asks for a correction; Hari reads why and corrects it; Rahul accepts; Priya accepts
+  through a share link in a signed-out browser; only then does it count. Then Hari confirms a boat
+  ride for Priya, with his name on the record. `ledger.spec.ts` now corrects the dinner through
+  the app, and the other specs approve with `approveWaiting` (`tests/e2e/fixtures.ts`).
+
+**Hosted project:** apply the migration with `npx supabase db push`, and redeploy the two changed
+Edge Functions: `npx supabase functions deploy create-group-expense --no-verify-jwt` and
+`npx supabase functions deploy split-receipt --no-verify-jwt`.
+
+**Not included:**
+- deleting a group expense (correct it instead);
+- notifications outside the app (the Inbox is a later phase): people see what's waiting for them
+  on the Expenses page, the dashboard and the group's feed;
+- sending share links for you: you copy the link and send it yourself;
+- answers on behalf of members who are on Pocky (they answer themselves);
+- automatic approval after a deadline: an expense waits until everyone in it has answered, or is
+  corrected without whoever has left the group.

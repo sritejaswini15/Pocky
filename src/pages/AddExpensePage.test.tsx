@@ -73,7 +73,7 @@ describe('AddExpensePage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Save expense' }))
     await waitFor(() => expect(location()).toBe(`/app/groups/${g.id}`))
-    expect(await screen.findByText('🛺 Cab to the airport added to Goa Trip')).toBeInTheDocument()
+    expect(await screen.findByText('🛺 Cab to the airport added to Goa Trip. Everyone in it is asked to approve it')).toBeInTheDocument()
     expect(fake.groups.expenses).toHaveLength(1)
     // Saved through the create-group-expense function, which worked the shares out itself.
     expect(fake.functions.invoke).toHaveBeenCalledWith('create-group-expense', { body: expect.not.objectContaining({ shares: expect.anything() }) })
@@ -96,14 +96,15 @@ describe('AddExpensePage', () => {
       p_items: null,
     })
 
-    // The group shows the new spending and the expense card.
+    // Phase 8: it waits for Rahul and Priya, so it's in nobody's balance yet; the card says so.
+    expect(fake.groups.expenses[0]!.status).toBe('pending')
     const money = await screen.findByRole('region', { name: 'Your money here' })
     const figure = (label: string) => within(money).getByText(label).closest('li')!
-    expect(figure('Total group spending')).toHaveTextContent('₹100')
-    expect(figure('You paid')).toHaveTextContent('₹100')
+    expect(figure('Total group spending')).toHaveTextContent('₹0')
     const feed = await screen.findByRole('log', { name: 'Group activity' })
     const card = (await within(feed).findByText('Cab to the airport')).closest('article')!
-    expect(card).toHaveTextContent('You added an expense of ₹100 for “Cab to the airport”')
+    expect(card).toHaveTextContent('You added an expense of ₹100 for “Cab to the airport”, waiting for approval')
+    expect(within(card).getByRole('link', { name: 'Open expense: Cab to the airport' })).toHaveAttribute('href', `/app/groups/${g.id}/expenses/${fake.groups.expenses[0]!.id}`)
     expect(card).toHaveTextContent('Paid by you · Split equally · 3 people')
   })
 

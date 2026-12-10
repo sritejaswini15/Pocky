@@ -11,7 +11,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(67);
+select plan(69);
 
 -- ---------------------------------------------------------------------------------------------
 -- Fixtures: Asha (admin of Dinner Club, who scans the bills), Ben and Chitra (members), Isha
@@ -36,6 +36,32 @@ update public.profiles set full_name = 'Sam', onboarding_completed = true where 
 --   pg_temp.items() / pg_temp.charges()       the parts of the dinner, as the bill splitter works them out
 --   pg_temp.split(receipt, …)                 save_receipt_split into Dinner Club, as Asha, paid by Asha
 --   pg_temp.dinner_bill(patch)                the dinner's bill, for create_receipt / save_receipt
+-- Phase 8: an expense counts once everyone in it has accepted it. pg_temp.approve(expense) records
+-- everyone's acceptance of its latest version (members themselves; anyone invited by phone,
+-- confirmed by whoever added it), as the app does, and returns the expense.
+create function pg_temp.approve(p_expense uuid) returns uuid
+language plpgsql security definer as $approve$
+declare
+  v_e public.expenses;
+  v_v public.expense_versions;
+  v_m public.group_members;
+begin
+  select * into v_e from public.expenses where id = p_expense;
+  select * into v_v from public.expense_versions where expense_id = p_expense and version_number = v_e.latest_version;
+  for v_m in
+    select m.* from public.group_members m
+     where m.id = any (private.version_approvers(v_v.expense_snapshot))
+       and not exists (select 1 from private.version_responses(p_expense, v_v.version_number) r
+                        where r.member_id = m.id and r.decision = 'accepted')
+  loop
+    insert into public.expense_approvals (expense_id, group_id, version_number, member_id, decision, via, responded_by)
+    values (p_expense, v_e.group_id, v_v.version_number, v_m.id, 'accepted',
+            case when v_m.user_id is null then 'on_behalf' else 'member' end, coalesce(v_m.user_id, v_e.created_by));
+  end loop;
+  perform private.review_expense(p_expense, v_e.created_by);
+  return p_expense;
+end
+$approve$;
 create function pg_temp.as(p_user uuid) returns void
 language sql as $$
   select set_config('request.jwt.claims', jsonb_build_object('sub', p_user, 'role', 'authenticated')::text, true)
@@ -252,8 +278,8 @@ select set_config('pocky.e', pg_temp.split(current_setting('pocky.dinner'), curr
 set local role postgres;
 select results_eq(
   format('select split_type, total_amount_paise, title, paid_by, status, category, expense_date from public.expenses where id = %L', current_setting('pocky.e')),
-  format($$values ('RECEIPT', 105000::bigint, 'Dinner at Spice Garden', %L::uuid, 'approved', 'food', date '2026-12-08')$$, pg_temp.m('a')),
-  'The split is saved as an approved group expense of the receipt''s total'
+  format($$values ('RECEIPT', 105000::bigint, 'Dinner at Spice Garden', %L::uuid, 'pending', 'food', date '2026-12-08')$$, pg_temp.m('a')),
+  'The split is saved as a group expense of the receipt''s total, waiting for Ben and Chitra to accept it (Phase 8)'
 );
 select results_eq(
   format('select member_id, position, share_paise from public.expense_participants where expense_id = %L order by position', current_setting('pocky.e')),
@@ -295,12 +321,17 @@ select is(
   (select expense_id from public.receipts where id = current_setting('pocky.dinner')::uuid)::text, current_setting('pocky.e'),
   'The receipt remembers the expense it was split into'
 );
+select is(
+  (select count(*) from public.journal_entries where expense_id = current_setting('pocky.e')::uuid), 0::bigint,
+  'Until they do, it isn''t in the books'
+);
+select pg_temp.approve(current_setting('pocky.e')::uuid);
 select results_eq(
   format($$select a.member_id, p.kind, p.amount_paise from public.journal_entries j join public.postings p on p.entry_id = j.id
             join public.accounts a on a.id = p.account_id where j.expense_id = %L order by p.id$$, current_setting('pocky.e')),
   format($$values (%1$L::uuid, 'paid', 105000::bigint), (%1$L::uuid, 'share', -47143::bigint), (%2$L::uuid, 'share', -27714::bigint), (%3$L::uuid, 'share', -30143::bigint)$$,
          pg_temp.m('a'), pg_temp.m('b'), pg_temp.m('c')),
-  'It is posted to the group''s books like any expense: Asha credited ₹1,050, everyone debited what they owe'
+  'Once they accept, it is posted to the group''s books like any expense: Asha credited ₹1,050, everyone debited what they owe'
 );
 select ok(
   (select jsonb_array_length(expense_snapshot -> 'bill' -> 'items') = 4 and jsonb_array_length(expense_snapshot -> 'bill' -> 'charges') = 6
@@ -309,7 +340,8 @@ select ok(
   'Version 1 keeps the whole bill'
 );
 select is(
-  (select details ->> 'split_type' from public.group_activity where group_id = current_setting('pocky.g')::uuid and details ->> 'expense_id' = current_setting('pocky.e')),
+  (select details ->> 'split_type' from public.group_activity
+    where group_id = current_setting('pocky.g')::uuid and kind = 'expense_created' and details ->> 'expense_id' = current_setting('pocky.e')),
   'RECEIPT', 'The feed has a card for it'
 );
 
@@ -397,6 +429,8 @@ select set_config('pocky.ce', public.save_receipt_split('f7b00000-0000-4000-8000
     jsonb_build_object('member_id', pg_temp.m('i'), 'share_paise', 600)))))::text, true);
 
 set local role postgres;
+-- Everyone accepts (Isha, invited by phone, confirmed by Asha).
+select pg_temp.approve(current_setting('pocky.ce')::uuid);
 select results_eq(
   format('select kind, label, amount_paise from public.expense_bill_charges where expense_id = %L', current_setting('pocky.ce')),
   $$values ('difference', 'Not itemised on the bill', 1000::bigint)$$,
@@ -472,6 +506,12 @@ select results_eq(
   format('select member_id, share_paise from public.expense_bill_charge_shares where expense_id = %L order by share_paise', current_setting('pocky.ce')),
   format($$values (%L::uuid, 200::bigint), (%L::uuid, 800::bigint)$$, pg_temp.m('a'), pg_temp.m('b')),
   'Their parts of the difference are one'
+);
+select results_eq(
+  format($$select version_number, origin, status, (select approved_version from public.expenses where id = %1$L)
+             from public.expense_versions where expense_id = %1$L order by version_number$$, current_setting('pocky.ce')),
+  $$values (1, 'created', 'approved', 2), (2, 'membership_merged', 'approved', 2)$$,
+  'The approved Chai gets a version as it now stands (Phase 8): approved, without asking anyone again'
 );
 select lives_ok('set constraints all immediate', 'Everything still adds up after the move');
 

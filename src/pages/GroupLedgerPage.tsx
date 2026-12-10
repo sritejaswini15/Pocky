@@ -6,7 +6,7 @@ import { ExpenseDetails, memberLedgerPath, MemberChip, NetPill, PaymentRow, paym
 import { PaymentActions, RecordPaymentDialog, type PaymentPerson } from '../components/ledger/PaymentDialog'
 import { RefundDialog } from '../components/ledger/RefundDialog'
 import { PageHeader } from '../components/PageHeader'
-import { EmptyState, SectionCard, SectionError, Skeleton, UnavailableState } from '../components/states'
+import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import { Avatar, Button } from '../components/ui'
 import type { Group } from '../lib/groups'
 import {
@@ -17,6 +17,7 @@ import {
   pendingPayments,
   positions,
   refundable,
+  underReview,
   type GroupLedger,
   type LedgerExpense,
   type LedgerMember,
@@ -79,7 +80,8 @@ function Ledger({ group, ledger, refresh }: { group: Group; ledger: GroupLedger;
   const balances = useMemo(() => groupBalances(ledger, byMember), [ledger, byMember])
   const { plan } = balances
   const approved = ledger.expenses.filter((e) => e.status === 'approved')
-  const pending = ledger.expenses.filter((e) => e.status === 'pending')
+  // Waiting for answers or disputed (Phase 8): in nobody's balance until everyone in it agrees.
+  const pending = ledger.expenses.filter((e) => e.status !== 'approved')
   const myMember = ledger.members.find((m) => m.userId === me && m.status === 'active') ?? null
   const myBalance = myMember ? (byMember.get(myMember.memberId)?.balancePaise ?? 0) : 0
   const writable = group.status === 'active' && myMember !== null
@@ -92,7 +94,8 @@ function Ledger({ group, ledger, refresh }: { group: Group; ledger: GroupLedger;
   const [refunding, setRefunding] = useState<LedgerExpense | null>(null)
   const settleUp = (t: Transfer) =>
     setPaying({ open: true, initial: { direction: t.fromId === myMember?.memberId ? 'paid' : 'received', otherId: t.fromId === myMember?.memberId ? t.toId : t.fromId, amountPaise: t.amountPaise } })
-  const canRefund = (e: LedgerExpense) => writable && e.status === 'approved' && refundable(ledger, e).some((r) => r.leftPaise > 0)
+  // Not while a correction waits: the refund would be against a version that may be replaced.
+  const canRefund = (e: LedgerExpense) => writable && e.status === 'approved' && !underReview(e) && refundable(ledger, e).some((r) => r.leftPaise > 0)
   // Current and invited members always; past members only while they have something in the books.
   const rows = ledger.members.filter((m) => {
     const p = byMember.get(m.memberId)
@@ -350,6 +353,7 @@ function Ledger({ group, ledger, refresh }: { group: Group; ledger: GroupLedger;
                 {approved.map((e) => (
                   <li key={e.id}>
                     <ExpenseDetails
+                      groupId={group.id}
                       ledger={ledger}
                       expense={e}
                       nameOf={nameOf}
@@ -399,16 +403,16 @@ function Ledger({ group, ledger, refresh }: { group: Group; ledger: GroupLedger;
             )}
           </SectionCard>
 
-          <SectionCard id="ledger-pending" title="Pending expenses" subtitle="Not in anyone's balance until approved">
+          <SectionCard id="ledger-pending" title="Pending expenses" subtitle="Not in anyone's balance until everyone in them agrees">
             {pending.length === 0 ? (
-              <UnavailableState feature="approvals" emoji="⏳" title="Nothing awaiting approval">
-                Expenses are approved as they're added.
-              </UnavailableState>
+              <EmptyState emoji="⏳" title="Nothing awaiting approval" compact>
+                A new expense waits here until everyone in it, and whoever paid, has accepted it.
+              </EmptyState>
             ) : (
               <ul className="m-0 grid list-none gap-2 p-0">
                 {pending.map((e) => (
                   <li key={e.id}>
-                    <ExpenseDetails ledger={ledger} expense={e} nameOf={nameOf} />
+                    <ExpenseDetails groupId={group.id} ledger={ledger} expense={e} nameOf={nameOf} />
                   </li>
                 ))}
               </ul>

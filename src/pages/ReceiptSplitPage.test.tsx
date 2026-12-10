@@ -312,4 +312,54 @@ describe('ReceiptSplitPage', () => {
     renderApp('/app/receipts/00000000-0000-4000-8000-799999999999/split', fake)
     expect(await screen.findByText("We couldn't find that receipt")).toBeInTheDocument()
   })
+
+  it('whoever split it corrects the split from the saved bill: a new version, answered afresh (Phase 8)', async () => {
+    const user = userEvent.setup()
+    const { fake, g, r } = setUp()
+    const items = fake.receipts.itemsOf(r.id)
+    const id = (name: string) => items.find((i) => i.name === name)!.id
+    const { data } = await fake.client.functions.invoke('split-receipt', {
+      body: {
+        receiptId: r.id,
+        groupId: g.id,
+        requestId: '5a1e0000-0000-4000-8000-000000000001',
+        title: 'Spice Garden',
+        note: null,
+        category: 'food',
+        date: '2026-12-08',
+        paidBy: ME.member_id,
+        participants: [ME.member_id, RAHUL.member_id],
+        items: [
+          { itemId: id('Pizza'), sharing: 'equal', people: [{ participantId: ME.member_id, weight: null }] },
+          { itemId: id('Burger'), sharing: 'equal', people: [{ participantId: RAHUL.member_id, weight: null }] },
+          { itemId: id('Pasta'), sharing: 'equal', people: [{ participantId: ME.member_id, weight: null }] },
+          { itemId: id('Cold Coffee'), sharing: 'equal', people: [{ participantId: ME.member_id, weight: null }, { participantId: RAHUL.member_id, weight: null }] },
+        ],
+        fees: [],
+      },
+    })
+    const expenseId = (data as { id: string }).id
+    const saved = fake.groups.expenses.find((e) => e.id === expenseId)!
+    expect(saved.status).toBe('pending')
+    const before = saved.args.p_participants.map((p) => [p.member_id, p.share_paise])
+
+    renderApp(`/app/groups/${g.id}/expenses/${expenseId}/edit`, fake)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Correct an expense' })).toBeInTheDocument()
+    expect(await screen.findByText(/The bill stays as it is/)).toBeInTheDocument()
+    // The pasta was Rahul's, not mine.
+    await waitFor(() => expect(within(whoHad('Pasta')).getByRole('button', { name: 'You' })).toHaveAttribute('aria-pressed', 'true'))
+    await giveOut(user, 'Pasta', 'You', 'Rahul')
+    await user.type(screen.getByLabelText(/What changed\?/), 'The pasta was Rahul’s')
+    await user.click(screen.getByRole('button', { name: 'Send correction' }))
+
+    await waitFor(() => expect(at()).toBe(`/app/groups/${g.id}/expenses/${expenseId}`))
+    expect(saved.latest_version).toBe(2)
+    expect(saved.versions.map((v) => v.status)).toEqual(['superseded', 'pending'])
+    // The same bill, divided again: Rahul's share went up by the pasta and its part of the fees.
+    const after = saved.args.p_participants.map((p) => [p.member_id, p.share_paise])
+    expect(after).not.toEqual(before)
+    expect(after.reduce((t, [, x]) => t + (x as number), 0)).toBe(102750)
+    expect(saved.bill!.items.find((i) => i.name === 'Pasta')!.shares.map((x) => x.member_id)).toEqual([RAHUL.member_id])
+    expect(saved.versions[0]!.content.bill!.items.find((i) => i.name === 'Pasta')!.shares.map((x) => x.member_id)).toEqual([ME.member_id])
+  })
 })

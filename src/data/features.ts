@@ -8,7 +8,6 @@ export const FEATURES = {
   expenses: { name: 'Expense tracking' },
   groups: { name: 'Groups' },
   settlements: { name: 'Settlements' },
-  approvals: { name: 'Expense approvals' },
   insights: { name: 'Insights' },
   budgets: { name: 'Budgets' },
   notifications: { name: 'Notifications' },

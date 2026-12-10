@@ -14,7 +14,9 @@ import { groupDetailSource, myGroupsSource, type GroupDetail } from '../data/gro
 import { receiptSource } from '../data/receipts'
 import { remote, useSource, type Source } from '../data/source'
 import { EARLIEST_EXPENSE_DATE, EXPENSE_CATEGORIES, EXPENSE_NOTE_MAX, EXPENSE_TITLE_MAX, expenseMembers, localDateInput, type ExpenseMember } from '../lib/expenses'
+import { correctReceiptSplit, splitDraftFromExpense, toReviseSplitRequest, VERSION_STATUS_LABELS } from '../lib/approvals'
 import { GroupActionError, type Group } from '../lib/groups'
+import type { LedgerExpense } from '../lib/ledger'
 import { formatLedgerDate } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
 import type { Receipt } from '../lib/receipts'
@@ -184,25 +186,37 @@ export function ReceiptSplitPage() {
   )
 }
 
-function SplitComposer({
+/** Correcting an expense split from a receipt (Phase 8): its group, and the version it's corrected from. */
+export type SplitCorrection = { group: Group; expense: LedgerExpense; baseVersion: number }
+
+/** The split form; with `correction`, the receipt is the expense's own bill (see receiptFromExpense). */
+export function SplitComposer({
   receipt,
   groups,
   allGroups,
   onReceiptChanged,
+  correction,
 }: {
   receipt: Receipt
   groups: Group[]
   allGroups: Group[]
   onReceiptChanged: (message: string) => void
+  correction?: SplitCorrection
 }) {
   const { client, user } = useAuth()
   const toast = useToast()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
-  const requested = params.get('group')
+  const requested = correction ? null : params.get('group')
   const requestedGroup = requested ? (allGroups.find((g) => g.id === requested) ?? null) : null
   // With only one group there's nothing to choose.
-  const group = requestedGroup?.status === 'active' ? requestedGroup : !requested && groups.length === 1 ? groups[0]! : null
+  const group = correction
+    ? correction.group
+    : requestedGroup?.status === 'active'
+      ? requestedGroup
+      : !requested && groups.length === 1
+        ? groups[0]!
+        : null
   const groupId = group?.id ?? null
 
   const source = useMemo(() => (groupId ? membersSource(groupId) : NO_GROUP), [groupId])
@@ -214,8 +228,10 @@ function SplitComposer({
   const order = useMemo(() => people.map((p) => p.memberId), [people])
   const meId = people.find((p) => p.userId && p.userId === user?.id)?.memberId ?? null
 
-  const [draft, setDraft] = useState<SplitDraft>(() => newSplitDraft(receipt))
-  const [membersFor, setMembersFor] = useState<string | null>(null)
+  const [draft, setDraft] = useState<SplitDraft>(() => (correction ? splitDraftFromExpense(correction.expense, receipt) : newSplitDraft(receipt)))
+  // A correction starts from the split as it is, not from everyone in the group.
+  const [membersFor, setMembersFor] = useState<string | null>(correction ? correction.group.id : null)
+  const [changeNote, setChangeNote] = useState('')
   if (members && groupId && membersFor !== groupId) {
     // A newly chosen group: you paid, everyone was there, nobody has had anything yet.
     setMembersFor(groupId)
@@ -253,6 +269,7 @@ function SplitComposer({
     whoHint: useId(),
     whoError: useId(),
     itemsError: useId(),
+    change: useId(),
   }
   const errors = attempted ? evaluation.errors : {}
   const itemErrors = attempted ? evaluation.itemErrors : {}
@@ -282,6 +299,19 @@ function SplitComposer({
     setSaving(true)
     setFormError(null)
     try {
+      if (correction) {
+        const done = await correctReceiptSplit(
+          client,
+          toReviseSplitRequest(request, { expenseId: correction.expense.id, baseVersion: correction.baseVersion, changeNote: changeNote.trim() || null }),
+        )
+        toast.show(
+          done.status === 'approved'
+            ? `${request.title}: version ${done.version} is approved`
+            : `${request.title}: version ${done.version} sent. ${VERSION_STATUS_LABELS[done.status]}.`,
+        )
+        navigate(`/app/groups/${group.id}/expenses/${correction.expense.id}`)
+        return
+      }
       await splitReceipt(client, request)
       toast.show(`${EXPENSE_CATEGORIES[request.category].emoji} ${request.title} added to ${group.name}`)
       navigate(`/app/groups/${group.id}`)
@@ -318,7 +348,7 @@ function SplitComposer({
         onSubmit={submit}
         noValidate
         aria-busy={saving || undefined}
-        aria-label="Split the receipt"
+        aria-label={correction ? 'Correct the split' : 'Split the receipt'}
         className="grid items-start gap-[18px] lg:grid-cols-[minmax(0,1fr)_380px]"
       >
         <div className="grid min-w-0 gap-[18px]">
@@ -335,7 +365,7 @@ function SplitComposer({
                     setParams({ group: e.target.value }, { replace: true })
                     setFormError(null)
                   }}
-                  disabled={saving}
+                  disabled={saving || !!correction}
                   aria-invalid={!!groupError || undefined}
                   aria-describedby={groupError ? ids.groupError : undefined}
                   data-invalid={groupError ? '' : undefined}
@@ -553,9 +583,26 @@ function SplitComposer({
             showIssues={attempted}
             footer={
               <>
+                {correction && (
+                  <div className="mb-3 grid gap-1.5">
+                    <label htmlFor={ids.change} className={labelClass}>
+                      What changed? <span className="font-semibold text-mute">(optional)</span>
+                    </label>
+                    <textarea
+                      id={ids.change}
+                      value={changeNote}
+                      onChange={(e) => setChangeNote(e.target.value)}
+                      maxLength={EXPENSE_NOTE_MAX}
+                      rows={2}
+                      placeholder="Gave the lassi to Priya"
+                      disabled={saving}
+                      className={cx(inputClass, 'resize-y py-2.5 leading-snug')}
+                    />
+                  </div>
+                )}
                 {formError && <Notice>{formError}</Notice>}
                 <Button type="submit" variant="pink" wide loading={saving} disabled={!members && !!group}>
-                  {saving ? 'Saving…' : group ? `Add to ${group.name}` : 'Add to the group'}
+                  {saving ? 'Saving…' : correction ? 'Send correction' : group ? `Add to ${group.name}` : 'Add to the group'}
                 </Button>
               </>
             }

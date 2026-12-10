@@ -2,7 +2,7 @@ import { test as base, expect, type Page } from '@playwright/test'
 import type pg from 'pg'
 import { SmsSink } from '../support/sms-sink'
 import { readLocalStack, randomIndianMobile } from '../support/local-stack'
-import { authPhone, backdateOtp, dbClient, deleteReceiptPhotos, deleteTestGroups } from '../integration/helpers'
+import { approveExpense, authPhone, backdateOtp, dbClient, deleteReceiptPhotos, deleteTestGroups } from '../integration/helpers'
 
 type WorkerFixtures = { sink: SmsSink; db: pg.Client; createdPhones: Set<string> }
 
@@ -82,3 +82,19 @@ export async function signUp(page: Page, sink: SmsSink, phone: string, name: str
 }
 
 export { backdateOtp }
+
+/**
+ * Everyone in each expense of the group still waiting for answers accepts it (Phase 8; invited
+ * people are confirmed for by whoever added it), so it's approved and posted. For specs about what
+ * approved expenses do; approving through the app is approvals.spec.ts.
+ */
+export async function approveWaiting(db: pg.Client, groupId: string): Promise<number> {
+  const { rows } = await db.query<{ id: string }>(
+    `select e.id from public.expenses e
+       join public.expense_versions v on v.expense_id = e.id and v.version_number = e.latest_version
+      where e.group_id = $1 and v.status in ('pending', 'disputed') order by e.created_at`,
+    [groupId],
+  )
+  for (const { id } of rows) await approveExpense(id, db)
+  return rows.length
+}

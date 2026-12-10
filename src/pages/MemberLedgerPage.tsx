@@ -263,7 +263,7 @@ function MemberLedger({ group, ledger, member, refresh }: { group: Group; ledger
             <ul className="m-0 grid list-none gap-2 p-0">
               {m.paid.map(({ expense }) => (
                 <li key={expense.id}>
-                  <ExpenseDetails ledger={ledger} expense={expense} nameOf={nameOf} highlight={member.memberId} />
+                  <ExpenseDetails groupId={group.id} ledger={ledger} expense={expense} nameOf={nameOf} highlight={member.memberId} />
                 </li>
               ))}
             </ul>

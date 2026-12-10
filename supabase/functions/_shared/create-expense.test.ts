@@ -1,9 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
-import { handleCreateExpense, parseCreateExpenseRequest, type CreateExpenseDeps, type GroupForExpense, type SaveExpenseArgs } from './create-expense.ts'
+import {
+  handleCreateExpense,
+  parseCreateExpenseRequest,
+  type CreateExpenseDeps,
+  type GroupForExpense,
+  type ReviseExpenseArgs,
+  type SaveExpenseArgs,
+} from './create-expense.ts'
 
 const USER = '00000000-0000-4000-8000-000000000001'
 const GROUP = '10000000-0000-4000-8000-000000000001'
 const REQUEST = '20000000-0000-4000-8000-000000000001'
+const EXPENSE = '40000000-0000-4000-8000-000000000001'
 const ME = '30000000-0000-4000-8000-00000000000a'
 const BILAL = '30000000-0000-4000-8000-00000000000b'
 const CHITRA = '30000000-0000-4000-8000-00000000000c'
@@ -23,6 +31,7 @@ const group = (patch: Partial<GroupForExpense> = {}): GroupForExpense => ({
 
 function deps(overrides: Partial<CreateExpenseDeps> = {}) {
   const saved: SaveExpenseArgs[] = []
+  const revised: ReviseExpenseArgs[] = []
   const d = {
     authenticate: vi.fn(async () => USER as string | null),
     loadGroup: vi.fn(async () => group() as GroupForExpense | null),
@@ -30,9 +39,13 @@ function deps(overrides: Partial<CreateExpenseDeps> = {}) {
       saved.push(args)
       return { ok: true as const, id: 'expense-1' }
     }),
+    revise: vi.fn(async (args: ReviseExpenseArgs) => {
+      revised.push(args)
+      return { ok: true as const, id: args.p_expense_id, version: args.p_base_version + 1, status: 'pending' }
+    }),
     ...overrides,
   }
-  return { deps: d as CreateExpenseDeps & typeof d, saved }
+  return { deps: d as CreateExpenseDeps & typeof d, saved, revised }
 }
 
 const split = (patch: Record<string, unknown> = {}) => ({
@@ -257,6 +270,84 @@ describe('handleCreateExpense', () => {
     expect(await handleCreateExpense(split(), broken.deps)).toEqual({
       status: 500,
       body: { error: { code: 'internal', message: "We couldn't save the expense. Please try again." } },
+    })
+  })
+})
+
+describe('handleCreateExpense: correcting an expense (Phase 8)', () => {
+  const correction = (patch: Record<string, unknown> = {}) =>
+    byValues('UNEQUAL', 90_000, [[ME, 40_000], [BILAL, 30_000], [CHITRA, 20_000]], {
+      expenseId: EXPENSE,
+      baseVersion: 2,
+      changeNote: 'Chitra only had soup',
+      ...patch,
+    })
+
+  it('works out the shares itself and records a new version, from the version it was corrected from', async () => {
+    const { deps: d, saved, revised } = deps()
+    expect(await handleCreateExpense(correction(), d)).toEqual({ status: 200, body: { id: EXPENSE, version: 3, status: 'pending' } })
+    expect(saved).toEqual([])
+    expect(revised).toEqual([
+      {
+        p_user_id: USER,
+        p_expense_id: EXPENSE,
+        p_base_version: 2,
+        p_change_note: 'Chitra only had soup',
+        p_request_id: REQUEST,
+        p_title: 'Dinner',
+        p_description: null,
+        p_category: 'food',
+        p_expense_date: '2026-12-01',
+        p_paid_by: ME,
+        p_split_type: 'UNEQUAL',
+        p_total_paise: 90_000,
+        p_participants: [
+          { member_id: ME, share_paise: 40_000 },
+          { member_id: BILAL, share_paise: 30_000 },
+          { member_id: CHITRA, share_paise: 20_000 },
+        ],
+        p_items: null,
+      },
+    ])
+  })
+
+  it('checks the correction like a new expense before anything is recorded', async () => {
+    const { deps: d, revised } = deps()
+    const result = await handleCreateExpense(correction({ values: [{ participantId: ME, value: 1 }, { participantId: BILAL, value: 1 }, { participantId: CHITRA, value: 1 }] }), d)
+    expect(result).toMatchObject({ status: 422, body: { error: { code: 'PKY15' } } })
+    expect(revised).toEqual([])
+    const archived = deps({ loadGroup: vi.fn(async () => group({ status: 'archived' })) })
+    expect(await handleCreateExpense(correction(), archived.deps)).toEqual({
+      status: 409,
+      body: { error: { code: 'PKY03', message: 'This group is archived. Restore it before correcting expenses.' } },
+    })
+  })
+
+  it('needs the version it was corrected from', async () => {
+    const { deps: d } = deps()
+    for (const baseVersion of [undefined, 0, 1.5, '2']) {
+      expect(await handleCreateExpense(correction({ baseVersion }), d)).toEqual({
+        status: 400,
+        body: { error: { code: '22023', message: 'Say which version of the expense you corrected.' } },
+      })
+    }
+    expect((await handleCreateExpense(correction({ expenseId: 'nope' }), d)).status).toBe(400)
+  })
+
+  it('passes on a newer version (PKY31) and other refusals, and hides unexpected errors', async () => {
+    const stale = deps({ revise: vi.fn(async () => ({ ok: false as const, code: 'PKY31', message: '“Dinner” has changed since you opened it.' })) })
+    expect(await handleCreateExpense(correction(), stale.deps)).toEqual({
+      status: 409,
+      body: { error: { code: 'PKY31', message: '“Dinner” has changed since you opened it.' } },
+    })
+    const notYours = deps({ revise: vi.fn(async () => ({ ok: false as const, code: '42501', message: 'Only whoever added “Dinner” can correct it.' })) })
+    expect(await handleCreateExpense(correction(), notYours.deps)).toMatchObject({ status: 403 })
+    const refunded = deps({ revise: vi.fn(async () => ({ ok: false as const, code: 'PKY17', message: 'More was refunded than that.' })) })
+    expect(await handleCreateExpense(correction(), refunded.deps)).toMatchObject({ status: 422, body: { error: { code: 'PKY17' } } })
+    const broken = deps({ revise: vi.fn(async () => ({ ok: false as const, code: 'XX000', message: 'internal details' })) })
+    expect(await handleCreateExpense(correction(), broken.deps)).toEqual({
+      status: 500,
+      body: { error: { code: 'internal', message: "We couldn't save the correction. Please try again." } },
     })
   })
 })

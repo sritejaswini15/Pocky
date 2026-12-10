@@ -15,6 +15,8 @@ import { LedgersPage } from './pages/LedgersPage'
 import { MemberLedgerPage } from './pages/MemberLedgerPage'
 import { SettleUpPage } from './pages/SettleUpPage'
 import { GroupPage } from './pages/GroupPage'
+import { ExpenseEditPage, ExpensePage } from './pages/ExpensePage'
+import { SharedReviewPage } from './pages/SharedReviewPage'
 import { GroupsPage } from './pages/GroupsPage'
 import { JoinPage } from './pages/JoinPage'
 import { AddExpensePage } from './pages/AddExpensePage'
@@ -44,6 +46,7 @@ export function AppRoutes() {
       <Route path="/auth/verify" element={<VerifyOtpPage />} />
       {/* Invitation links: open to everyone; joining needs an account (the page handles sign-in). */}
       <Route path="/join" element={<JoinPage />} />
+      <Route path="/review" element={<SharedReviewPage />} />
       <Route
         path="/onboarding"
         element={
@@ -75,6 +78,8 @@ export function AppRoutes() {
           <Route path="ledger" element={<GroupLedgerPage />} />
           <Route path="ledger/:memberId" element={<MemberLedgerPage />} />
           <Route path="settle" element={<SettleUpPage />} />
+          <Route path="expenses/:expenseId" element={<ExpensePage />} />
+          <Route path="expenses/:expenseId/edit" element={<ExpenseEditPage />} />
         </Route>
         <Route path="expenses" element={<ExpensesPage />} />
         {/* Add an expense to a group (?group=<id> preselects it). */}

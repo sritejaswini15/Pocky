@@ -494,7 +494,8 @@ function pendingTransactions(books: PersonalBooks, myUserId: string | null): Tra
   const nameOf = personalNamer(books, myUserId)
   const out: Transaction[] = []
   for (const e of books.expenses) {
-    if (e.status !== 'pending') continue
+    // Waiting for answers, or disputed (Phase 8): in no balance until everyone in it agrees.
+    if (e.status === 'approved') continue
     const paid = myMembers.has(e.paidBy) ? e.totalPaise : 0
     const share = sum(e.participants.filter((p) => myMembers.has(p.memberId)).map((p) => p.sharePaise))
     out.push({
@@ -506,7 +507,7 @@ function pendingTransactions(books: PersonalBooks, myUserId: string | null): Tra
       correction: null,
       ...expenseParts(paid, share),
       title: e.title,
-      note: 'Waiting for approval: not in any balance yet',
+      note: e.status === 'disputed' ? 'Disputed: not in any balance until it is corrected and approved' : 'Waiting for approval: not in any balance yet',
       date: e.expenseDate,
       postedAt: e.createdAt,
       category: e.category,

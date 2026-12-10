@@ -1,13 +1,14 @@
 import type { Locator, Page } from '@playwright/test'
-import { expect, nationalDigits, newPhone, signUp, test } from './fixtures'
+import { approveWaiting, expect, nationalDigits, newPhone, signUp, test } from './fixtures'
 
 /**
  * The group ledger in the real app against the local stack, with the spec's example: Hari pays
  * ₹900 for dinner for Hari, Rahul and Priya. Both members who are on Pocky open the books in their
  * own browsers: the group's overview, every member's position, the dinner's breakdown and its
- * balanced journal entry, and Rahul's own ledger, whose statement adds up to his balance. A
- * correction (made from Studio) arrives live as a reversal and a new entry; a pending expense is
- * listed but changes no balance. Runs on a phone and on desktop.
+ * balanced journal entry, and Rahul's own ledger, whose statement adds up to his balance. Nothing
+ * counts until everyone in an expense agrees (Phase 8). Hari's correction of the dinner changes
+ * nothing until it's approved, then arrives live in Rahul's open ledger as a reversal and a new
+ * entry; a pending expense is listed but changes no balance. Runs on a phone and on desktop.
  */
 
 const rows = (table: Locator) => table.getByRole('row')
@@ -60,9 +61,13 @@ test('every member can open the books and follow how their balance was worked ou
   await page.getByRole('button', { name: 'Save expense' }).click()
   await expect(page).toHaveURL(groupUrl)
 
-  // The workspace's money, all from the books.
+  // The workspace's money, all from the books: nothing counts until Rahul and Priya agree.
   const money = page.getByRole('region', { name: 'Your money here' })
   const figure = (label: string) => money.getByRole('listitem').filter({ hasText: label })
+  await expect(figure('Pending expenses')).toContainText('₹9001 expense awaiting approval')
+  await expect(figure('Owed to you')).toContainText('₹0')
+  expect(await approveWaiting(db, groupId)).toBe(1)
+  await page.reload()
   await expect(figure('Owed to you')).toContainText('₹600')
   await expect(figure('You owe')).toContainText('₹0')
   await expect(figure('Pending expenses')).toContainText('₹0None awaiting approval')
@@ -157,24 +162,28 @@ test('every member can open the books and follow how their balance was worked ou
   await expect(rahulPairs).toContainText('Your share of what Hari Menon paid')
   await expect(rahul.getByRole('region', { name: 'Settlements' })).toContainText('No payments yet')
 
-  // A correction from Studio: Rahul had less, Priya more. Nothing is rewritten: the entry is
-  // reversed and posted again, and both open ledgers follow without reloading.
-  await db.query(
-    `update public.expense_participants
-        set share_paise = case when member_id = (select id from public.group_members where group_id = $1 and invited_name = 'Priya') then 40000 else 20000 end
-      where expense_id = (select id from public.expenses where group_id = $1 and title = 'Dinner')
-        and member_id in (select m.id from public.group_members m left join public.profiles p on p.id = m.user_id
-                           where m.group_id = $1 and (p.full_name = 'Rahul Shah' or m.invited_name = 'Priya'))`,
-    [groupId],
-  )
-  await expect(rows(members)).toHaveText([
-    'MemberPaidShareOwesIs owedBalance',
-    '🦊You₹900₹300₹0₹600+₹600',
-    '🐼Rahul Shah₹0₹200₹200₹0−₹200',
-    'PPriyainvited₹0₹400₹400₹0−₹400',
-    'Total₹900₹900₹600₹600₹0',
+  // Hari corrects the dinner: Rahul had less, Priya more. Version 1 stays in force until everyone
+  // agrees to version 2.
+  await dinner.getByRole('link', { name: 'Answers and versions' }).click()
+  await page.getByRole('link', { name: 'Correct this expense' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Correct an expense' })).toBeVisible()
+  await page.locator('label').filter({ hasText: /^Exact amounts$/ }).click()
+  const amounts = page.getByRole('group', { name: 'Who owes how much?' })
+  await amounts.getByLabel('Amount for you').fill('300')
+  await amounts.getByLabel('Amount for Rahul Shah').fill('200')
+  await amounts.getByLabel('Amount for Priya').fill('400')
+  await page.getByLabel(/What changed\?/).fill('Priya had the lobster')
+  await page.getByRole('button', { name: 'Send correction' }).click()
+  await expect(page.getByText('Dinner: version 2 sent. Waiting for answers.')).toBeVisible()
+  expect(await balances()).toEqual([
+    { name: 'Hari Menon', balance: 60_000 },
+    { name: 'Priya', balance: -30_000 },
+    { name: 'Rahul Shah', balance: -30_000 },
   ])
-  await expect(settlements.locator('summary')).toHaveText(['Priya owes you₹400', 'Rahul Shah owes you₹200'])
+
+  // Everyone agrees. Nothing is rewritten: the entry is reversed and posted again, and Rahul's
+  // open ledger follows without reloading.
+  expect(await approveWaiting(db, groupId)).toBe(1)
   await expect(rows(statement)).toHaveText([
     'DateEntryPaidShareBalance',
     'Opening balance₹0',
@@ -183,6 +192,16 @@ test('every member can open the books and follow how their balance was worked ou
     /DinnerEntry #\d+ · Posted again, as changed−₹200−₹200$/,
     'Current balance−₹200',
   ])
+  await page.goto(`${groupUrl}/ledger`)
+  await dinner.locator('summary').click()
+  await expect(rows(members)).toHaveText([
+    'MemberPaidShareOwesIs owedBalance',
+    '🦊You₹900₹300₹0₹600+₹600',
+    '🐼Rahul Shah₹0₹200₹200₹0−₹200',
+    'PPriyainvited₹0₹400₹400₹0−₹400',
+    'Total₹900₹900₹600₹600₹0',
+  ])
+  await expect(settlements.locator('summary')).toHaveText(['Priya owes you₹400', 'Rahul Shah owes you₹200'])
   await expect(dinner.getByRole('heading', { name: 'Corrections' })).toBeVisible()
   await expect(dinner.getByRole('listitem')).toHaveText([/posted ₹900$/, /undid entry #\d+ \(the expense was changed\)$/, /posted ₹900 \(in force\)$/])
   const { rows: corrected } = await db.query(
@@ -201,19 +220,15 @@ test('every member can open the books and follow how their balance was worked ou
     { name: 'Rahul Shah', balance: -20_000 },
   ])
 
-  // A pending expense (as the approvals phase will record them): listed apart, in no balance.
-  await db.query(
-    `with e as (
-       insert into public.expenses (group_id, created_by, paid_by, title, total_amount_paise, category, expense_date, split_type, status)
-       select $1, m.user_id, m.id, 'Cab', 60000, 'travel', current_date, 'SPLIT', 'pending'
-         from public.group_members m join public.profiles p on p.id = m.user_id where m.group_id = $1 and p.full_name = 'Rahul Shah'
-       returning id, group_id, paid_by
-     )
-     insert into public.expense_participants (expense_id, group_id, member_id, position, share_paise)
-     select e.id, e.group_id, x.id, x.n, 30000 from e,
-            unnest(array[e.paid_by, (select id from public.group_members where group_id = $1 and invited_name = 'Priya')]) with ordinality as x(id, n)`,
-    [groupId],
-  )
+  // Rahul pays ₹600 for a cab for himself and Priya: waiting for Priya, so listed apart, in no balance.
+  await rahul.goto(`/app/expenses/new?group=${groupId}`)
+  const who = rahul.getByRole('group', { name: /Split between/ })
+  await who.getByRole('button', { name: /Hari Menon/ }).click()
+  await expect(who.getByRole('button', { pressed: true })).toHaveCount(2)
+  await rahul.getByLabel('What was it for?').fill('Cab')
+  await rahul.getByLabel('Total amount').fill('600')
+  await rahul.getByRole('button', { name: 'Save expense' }).click()
+  await expect(rahul).toHaveURL(groupUrl)
   await page.reload()
   await expect(stat('Pending expenses')).toContainText('₹6001 expense awaiting approval')
   await expect(stat('Approved spending')).toContainText('₹9001 approved expense')

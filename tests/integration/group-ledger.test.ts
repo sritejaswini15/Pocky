@@ -10,12 +10,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import type pg from 'pg'
+import { correctGroupExpense } from '../../src/lib/approvals'
 import { createGroupExpense, evaluateDraft, expenseMembers, newExpenseDraft, toCreateExpenseRequest, type ExpenseDraft, type ExpenseMember } from '../../src/lib/expenses'
 import { fetchGroupMembers, listMyGroups } from '../../src/lib/groups'
 import { debts, entriesInForce, expenseHistory, fetchGroupLedger, ledgerTotals, memberLedger, positions } from '../../src/lib/ledger'
 import { SmsSink } from '../support/sms-sink'
 import { randomIndianMobile, readLocalStack } from '../support/local-stack'
-import { anonClient, dbClient, deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { anonClient, approveExpense, dbClient, deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 
@@ -42,11 +43,14 @@ async function signUp(name: string): Promise<Person> {
   return { client, userId: user.id, phone }
 }
 
-async function save(d: Partial<ExpenseDraft>, by: Person = hari, groupId = goa, members = people) {
+async function save(d: Partial<ExpenseDraft>, by: Person = hari, groupId = goa, members = people, { approve = true } = {}) {
   const full: ExpenseDraft = { ...newExpenseDraft(), title: 'Expense', paidBy: mh, participants: [mh, mr, mp], ...d }
   const evaluation = evaluateDraft(full, members)
   expect(evaluation.issues).toEqual([])
-  return createGroupExpense(by.client, toCreateExpenseRequest(groupId, randomUUID(), full, evaluation))
+  const id = await createGroupExpense(by.client, toCreateExpenseRequest(groupId, randomUUID(), full, evaluation))
+  // Everyone in it agrees (Phase 8): only then is it in the books.
+  if (approve) await approveExpense(id, db)
+  return id
 }
 
 const ledgerFor = async (person: Person, groupId = goa) => (await fetchGroupLedger(person.client, groupId))!
@@ -124,11 +128,27 @@ describe('the books', () => {
     expect(rahulsLedger.statement.at(-1)!.balancePaise).toBe(p.get(mr)!.balancePaise)
   })
 
-  it('a correction is a reversal and a new entry; the original stays', async () => {
-    await db.query('begin')
-    await db.query('update public.expense_participants set share_paise = 20000 where expense_id = $1 and member_id = $2', [dinner, mr])
-    await db.query('update public.expense_participants set share_paise = 40000 where expense_id = $1 and member_id = $2', [dinner, mp])
-    await db.query('commit')
+  it('a correction is a reversal and a new entry once it is approved; the original stays', async () => {
+    // Hari corrects the dinner (version 2): nothing changes in the books until everyone agrees.
+    const draft: ExpenseDraft = {
+      ...newExpenseDraft(),
+      title: 'Dinner',
+      amount: '900',
+      paidBy: mh,
+      participants: [mh, mr, mp],
+      splitType: 'UNEQUAL',
+      amounts: { [mh]: '300', [mr]: '200', [mp]: '400' },
+    }
+    const evaluation = evaluateDraft(draft, people)
+    expect(evaluation.issues).toEqual([])
+    const corrected = await correctGroupExpense(hari.client, toCreateExpenseRequest(goa, randomUUID(), draft, evaluation), {
+      expenseId: dinner,
+      baseVersion: 1,
+      changeNote: 'Priya had the lobster',
+    })
+    expect(corrected).toEqual({ id: dinner, version: 2, status: 'pending' })
+    expect(expenseHistory(await ledgerFor(rahul), dinner).map((e) => e.kind)).toEqual(['expense'])
+    await approveExpense(dinner, db)
 
     const ledger = await ledgerFor(rahul)
     const history = expenseHistory(ledger, dinner)
@@ -141,19 +161,20 @@ describe('the books', () => {
     expect((await balanceIn(rahul)).myBalancePaise).toBe(p.get(mr)!.balancePaise)
   })
 
-  it('a pending expense is listed but not posted, and counts once approved', async () => {
+  it('a pending expense is listed but not posted, and counts once everyone in it agrees', async () => {
     const before = await balanceIn(hari)
-    await db.query("update public.expenses set status = 'pending' where id = $1", [dinner])
+    const snacks = await save({ title: 'Snacks', amount: '300' }, hari, goa, people, { approve: false })
     let ledger = await ledgerFor(hari)
-    expect(ledger.expenses.find((e) => e.id === dinner)!.status).toBe('pending')
-    expect(entriesInForce(ledger).some((e) => e.expenseId === dinner)).toBe(false)
-    expect(ledgerTotals(ledger)).toMatchObject({ pendingPaise: 90_000, pendingCount: 1, approvedPaise: 10_001 })
-    expect(await balanceIn(hari)).toMatchObject({ totalSpentPaise: 10_001, myPaidPaise: 0 })
-
-    await db.query("update public.expenses set status = 'approved' where id = $1", [dinner])
-    ledger = await ledgerFor(hari)
-    expect(expenseHistory(ledger, dinner).map((e) => e.kind)).toEqual(['expense', 'reversal', 'expense', 'reversal', 'expense'])
+    expect(ledger.expenses.find((e) => e.id === snacks)).toMatchObject({ status: 'pending', latestVersion: 1, approvedVersion: null })
+    expect(ledger.expenses.find((e) => e.id === snacks)!.review).toMatchObject({ version: 1, status: 'pending', approvers: [mh, mr, mp] })
+    expect(entriesInForce(ledger).some((e) => e.expenseId === snacks)).toBe(false)
+    expect(ledgerTotals(ledger)).toMatchObject({ pendingPaise: 30_000, pendingCount: 1, approvedPaise: 100_001 })
     expect(await balanceIn(hari)).toMatchObject({ myBalancePaise: before.myBalancePaise, totalSpentPaise: before.totalSpentPaise })
+
+    await approveExpense(snacks, db)
+    ledger = await ledgerFor(hari)
+    expect(expenseHistory(ledger, snacks).map((e) => e.kind)).toEqual(['expense'])
+    expect(await balanceIn(hari)).toMatchObject({ myBalancePaise: before.myBalancePaise + 20_000, totalSpentPaise: before.totalSpentPaise + 30_000 })
   })
 
   it('nobody can rewrite the books, not even the database owner', async () => {

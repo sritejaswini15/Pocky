@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(58);
+select plan(64);
 
 -- ---------------------------------------------------------------------------------------------
 -- Fixtures: Hari (admin of Goa Trip), Rahul, Priya; Isha invited by phone (never signs up); Neel
@@ -34,6 +34,33 @@ update public.profiles set full_name = 'Neel', onboarding_completed = true where
 --   pg_temp.save(title, total, paid_by, participants)   save_group_expense for Goa Trip, added by Hari
 --   pg_temp.lines(expense)                     the postings of an expense's entries: entry number (1, 2…), entry kind, member, kind, amount
 --   pg_temp.balance(member)                    private.member_balance_paise
+--   pg_temp.revise(expense, base, title, total, paid_by, participants, date)   revise_group_expense by Hari (UNEQUAL, food)
+-- Phase 8: an expense counts once everyone in it has accepted it. pg_temp.approve(expense) records
+-- everyone's acceptance of its latest version (members themselves; anyone invited by phone,
+-- confirmed by whoever added it), as the app does, and returns the expense.
+create function pg_temp.approve(p_expense uuid) returns uuid
+language plpgsql security definer as $approve$
+declare
+  v_e public.expenses;
+  v_v public.expense_versions;
+  v_m public.group_members;
+begin
+  select * into v_e from public.expenses where id = p_expense;
+  select * into v_v from public.expense_versions where expense_id = p_expense and version_number = v_e.latest_version;
+  for v_m in
+    select m.* from public.group_members m
+     where m.id = any (private.version_approvers(v_v.expense_snapshot))
+       and not exists (select 1 from private.version_responses(p_expense, v_v.version_number) r
+                        where r.member_id = m.id and r.decision = 'accepted')
+  loop
+    insert into public.expense_approvals (expense_id, group_id, version_number, member_id, decision, via, responded_by)
+    values (p_expense, v_e.group_id, v_v.version_number, v_m.id, 'accepted',
+            case when v_m.user_id is null then 'on_behalf' else 'member' end, coalesce(v_m.user_id, v_e.created_by));
+  end loop;
+  perform private.review_expense(p_expense, v_e.created_by);
+  return p_expense;
+end
+$approve$;
 create function pg_temp.shares(p_members text[], p_amounts bigint[]) returns jsonb
 language sql as $$
   select coalesce(jsonb_agg(jsonb_build_object('member_id', t.m, 'share_paise', t.s) order by t.n), '[]'::jsonb)
@@ -41,8 +68,8 @@ language sql as $$
 $$;
 create function pg_temp.save(p_title text, p_total bigint, p_paid_by text, p_participants jsonb) returns uuid
 language sql as $$
-  select public.save_group_expense('f5a00000-0000-4000-8000-00000000000a'::uuid, current_setting('pocky.g')::uuid, gen_random_uuid(),
-                                   p_title, null, 'food', current_date, p_paid_by::uuid, 'SPLIT', p_total, p_participants, null)
+  select pg_temp.approve(public.save_group_expense('f5a00000-0000-4000-8000-00000000000a'::uuid, current_setting('pocky.g')::uuid, gen_random_uuid(),
+                                   p_title, null, 'food', current_date, p_paid_by::uuid, 'SPLIT', p_total, p_participants, null))
 $$;
 create function pg_temp.lines(p_expense text) returns table (n bigint, entry_kind text, member_id uuid, kind text, amount_paise bigint)
 language sql as $$
@@ -55,6 +82,12 @@ language sql as $$
 $$;
 create function pg_temp.balance(p_member text) returns bigint
 language sql security definer as $$ select private.member_balance_paise(p_member::uuid) $$;
+create function pg_temp.revise(p_expense text, p_base integer, p_title text, p_total bigint, p_paid_by text, p_participants jsonb,
+                               p_date date default current_date) returns jsonb
+language sql as $$
+  select public.revise_group_expense('f5a00000-0000-4000-8000-00000000000a'::uuid, p_expense::uuid, p_base, gen_random_uuid(), 'Corrected',
+                                     p_title, null, 'food', p_date, p_paid_by::uuid, 'UNEQUAL', p_total, p_participants, null)
+$$;
 grant execute on all functions in schema pg_temp to service_role, authenticated, anon;
 
 -- ---------------------------------------------------------------------------------------------
@@ -199,15 +232,12 @@ select results_eq(
 -- ---------------------------------------------------------------------------------------------
 -- Pending expenses don't touch balances
 -- ---------------------------------------------------------------------------------------------
--- An expense recorded directly as pending (as a later approvals phase will) is never posted.
-with e as (
-  insert into public.expenses (group_id, created_by, paid_by, title, total_amount_paise, category, expense_date, split_type, status)
-  values (current_setting('pocky.g')::uuid, 'f5a00000-0000-4000-8000-00000000000a', current_setting('pocky.ma')::uuid, 'Kayaks', 40000, 'fun', current_date, 'SPLIT', 'pending')
-  returning id, group_id
-)
-insert into public.expense_participants (expense_id, group_id, member_id, position, share_paise)
-select e.id, e.group_id, m.id, m.n, 20000 from e, unnest(array[current_setting('pocky.ma')::uuid, current_setting('pocky.mb')::uuid]) with ordinality as m(id, n);
-select set_config('pocky.kayaks', (select id from public.expenses where title = 'Kayaks')::text, true);
+-- An expense waiting for answers (Phase 8: Hari added the kayaks; Rahul hasn't answered) is never posted.
+set local role service_role;
+select set_config('pocky.kayaks', public.save_group_expense('f5a00000-0000-4000-8000-00000000000a'::uuid, current_setting('pocky.g')::uuid,
+  gen_random_uuid(), 'Kayaks', null, 'fun', current_date, current_setting('pocky.ma')::uuid, 'SPLIT', 40000,
+  pg_temp.shares(array[current_setting('pocky.ma'), current_setting('pocky.mb')], array[20000, 20000]), null)::text, true);
+set local role postgres;
 select lives_ok('set constraints all immediate', 'A pending expense passes the commit-time checks');
 select is(
   (select count(*) from public.journal_entries where expense_id = current_setting('pocky.kayaks')::uuid), 0::bigint,
@@ -216,56 +246,87 @@ select is(
 select is(pg_temp.balance(current_setting('pocky.mb')), -3333336666::bigint, '… so Rahul''s balance doesn''t include it');
 set constraints all deferred;
 
--- An approved expense going back to pending: its entry is reversed.
-update public.expenses set status = 'pending' where id = current_setting('pocky.snacks')::uuid;
-select lives_ok('set constraints all immediate', 'Setting an approved expense back to pending is corrected at commit');
-select results_eq(
-  format('select n, entry_kind, member_id, kind, amount_paise from pg_temp.lines(%L)', current_setting('pocky.snacks')),
-  format($$values (1::bigint, 'expense', %1$L::uuid, 'paid', 10001::bigint), (1, 'expense', %2$L::uuid, 'share', -3334::bigint),
-                  (1, 'expense', %3$L::uuid, 'share', -3334::bigint), (1, 'expense', %1$L::uuid, 'share', -3333::bigint),
-                  (2, 'reversal', %1$L::uuid, 'paid', -10001::bigint), (2, 'reversal', %2$L::uuid, 'share', 3334::bigint),
-                  (2, 'reversal', %3$L::uuid, 'share', 3334::bigint), (2, 'reversal', %1$L::uuid, 'share', 3333::bigint)$$,
-         current_setting('pocky.mc'), current_setting('pocky.ma'), current_setting('pocky.mb')),
-  '… by a reversal entry that negates every posting; the original entry is untouched'
+-- An approved expense never goes back to waiting: it is corrected with a new version, and the
+-- version in force stays in the books until everyone has accepted the correction.
+select throws_ok(
+  format($$update public.expenses set status = 'pending' where id = %L$$, current_setting('pocky.snacks')),
+  '23514', null, 'An approved expense can''t go back to waiting for approval, even from Studio'
 );
-select is(pg_temp.balance(current_setting('pocky.mc')), -3333378334::bigint, 'Priya''s balance no longer counts the pending Snacks');
+set local role service_role;
+select set_config('pocky.fix', pg_temp.revise(current_setting('pocky.snacks'), 1, 'Snacks', 12000, current_setting('pocky.mc'),
+  pg_temp.shares(array[current_setting('pocky.ma'), current_setting('pocky.mb'), current_setting('pocky.mc')], array[4000, 4000, 4000]))::text, true);
+set local role postgres;
+select is(
+  current_setting('pocky.fix')::jsonb - 'id', '{"version": 2, "status": "pending"}'::jsonb,
+  'Hari corrects the approved Snacks (₹120, ₹40 each): version 2 waits for Rahul and Priya'
+);
+select results_eq(
+  format('select n, entry_kind, count(*) from pg_temp.lines(%L) group by n, entry_kind order by n', current_setting('pocky.snacks')),
+  $$values (1::bigint, 'expense', 4::bigint)$$,
+  'While the correction waits, the approved version''s entry stays in the books, untouched'
+);
+select results_eq(
+  format('select status, total_amount_paise, approved_version, latest_version from public.expenses where id = %L', current_setting('pocky.snacks')),
+  $$values ('approved', 10001::bigint, 1, 2)$$,
+  '… and the expense is still its approved version (version 1 in force, version 2 the latest)'
+);
+select is(pg_temp.balance(current_setting('pocky.mc')), -3333371666::bigint, '… so Priya''s balance is as it was');
+select lives_ok('set constraints all immediate', 'A correction waiting for answers passes the commit-time checks');
 set constraints all deferred;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"f5a00000-0000-4000-8000-00000000000c","role":"authenticated"}';
 select results_eq(
   format('select total_spent_paise, my_paid_paise from public.list_my_groups() where id = %L', current_setting('pocky.g')),
-  $$values (10000120001::bigint, 0::bigint)$$,
-  'Group spending counts approved expenses only'
+  $$values (10000130002::bigint, 10001::bigint)$$,
+  'Group spending counts approved versions only: not the pending Kayaks, nor the correction waiting'
 );
-
--- Approved again: posted again, as a new entry.
+select is(
+  public.respond_to_expense(current_setting('pocky.snacks')::uuid, 2, 'accepted'), 'pending',
+  'Priya accepts the correction: it still waits for Rahul'
+);
+set local request.jwt.claims = '{"sub":"f5a00000-0000-4000-8000-00000000000b","role":"authenticated"}';
+select is(
+  public.respond_to_expense(current_setting('pocky.snacks')::uuid, 2, 'accepted'), 'approved',
+  'Rahul accepts too: everyone in it agreed, so the correction is approved'
+);
 set local role postgres;
 reset request.jwt.claims;
-update public.expenses set status = 'approved' where id = current_setting('pocky.snacks')::uuid;
-select lives_ok('set constraints all immediate', 'Approving it again is posted at commit');
+select lives_ok('set constraints all immediate', 'The approved correction passes the commit-time checks');
 select results_eq(
   format('select entry_kind, count(*), sum(amount_paise) from pg_temp.lines(%L) group by n, entry_kind order by n', current_setting('pocky.snacks')),
   $$values ('expense', 4::bigint, 0::numeric), ('reversal', 4::bigint, 0::numeric), ('expense', 4::bigint, 0::numeric)$$,
-  '… so its history reads: posted, reversed, posted again; each entry balanced'
+  '… so its history reads: posted, reversed, posted again as corrected; each entry balanced'
 );
-select is(pg_temp.balance(current_setting('pocky.mc')), -3333371666::bigint, '… and Priya''s balance counts it again');
+select is(pg_temp.balance(current_setting('pocky.mc')), -3333370334::bigint,
+  '… and Priya''s balance counts the corrected Snacks (paid ₹120, her share ₹40)');
 set constraints all deferred;
 
 -- ---------------------------------------------------------------------------------------------
 -- Corrections are reversal entries
 -- ---------------------------------------------------------------------------------------------
--- Rahul's and Priya's shares of Dinner are corrected (from Studio): ₹200 and ₹400.
-update public.expense_participants
-   set share_paise = case member_id when current_setting('pocky.mb')::uuid then 20000 else 40000 end
- where expense_id = current_setting('pocky.dinner')::uuid and member_id in (current_setting('pocky.mb')::uuid, current_setting('pocky.mc')::uuid);
-select lives_ok('set constraints all immediate', 'Changing an expense''s shares is corrected at commit');
+-- An approved expense changes only through a new version, never in place.
+set constraints all immediate;
+select throws_ok(
+  format($$update public.expense_participants
+              set share_paise = case member_id when %2$L::uuid then 20000 else 40000 end
+            where expense_id = %1$L and member_id in (%2$L, %3$L)$$,
+         current_setting('pocky.dinner'), current_setting('pocky.mb'), current_setting('pocky.mc')),
+  'PKY33', null, 'Changing an approved expense''s shares in place is refused at commit, even from Studio'
+);
+set constraints all deferred;
+-- Rahul's and Priya's shares of Dinner are corrected to ₹200 and ₹400, and everyone accepts.
+set local role service_role;
+select pg_temp.approve((pg_temp.revise(current_setting('pocky.dinner'), 1, 'Dinner', 90000, current_setting('pocky.ma'),
+  pg_temp.shares(array[current_setting('pocky.ma'), current_setting('pocky.mb'), current_setting('pocky.mc')], array[30000, 20000, 40000])) ->> 'id')::uuid);
+set local role postgres;
+select lives_ok('set constraints all immediate', 'Correcting an expense''s shares passes the commit-time checks');
 select results_eq(
   format('select n, entry_kind, member_id, amount_paise from pg_temp.lines(%L) where kind = ''share''', current_setting('pocky.dinner')),
   format($$values (1::bigint, 'expense', %1$L::uuid, -30000::bigint), (1, 'expense', %2$L::uuid, -30000::bigint), (1, 'expense', %3$L::uuid, -30000::bigint),
                   (2, 'reversal', %1$L::uuid, 30000::bigint), (2, 'reversal', %2$L::uuid, 30000::bigint), (2, 'reversal', %3$L::uuid, 30000::bigint),
                   (3, 'expense', %1$L::uuid, -30000::bigint), (3, 'expense', %2$L::uuid, -20000::bigint), (3, 'expense', %3$L::uuid, -40000::bigint)$$,
          current_setting('pocky.ma'), current_setting('pocky.mb'), current_setting('pocky.mc')),
-  '… the old entry is reversed and the expense posted again as it stands'
+  '… once approved, the old entry is reversed and the expense posted again as corrected'
 );
 select is(
   (select reverses_entry_id from public.journal_entries where expense_id = current_setting('pocky.dinner')::uuid and kind = 'reversal'),
@@ -274,15 +335,23 @@ select is(
 );
 select results_eq(
   format('select pg_temp.balance(m) from unnest(array[%L, %L]) with ordinality as t(m, n) order by n', current_setting('pocky.mb'), current_setting('pocky.mc')),
-  $$values (-3333326666::bigint), (-3333381666::bigint)$$,
+  $$values (-3333327332::bigint), (-3333380334::bigint)$$,
   'Rahul is ₹100 better off and Priya ₹100 worse off'
 );
-update public.expenses set title = 'Dinner at Thalassa' where id = current_setting('pocky.dinner')::uuid;
+set constraints all deferred;
+set local role service_role;
+select pg_temp.approve((pg_temp.revise(current_setting('pocky.dinner'), 2, 'Dinner at Thalassa', 90000, current_setting('pocky.ma'),
+  pg_temp.shares(array[current_setting('pocky.ma'), current_setting('pocky.mb'), current_setting('pocky.mc')], array[30000, 20000, 40000])) ->> 'id')::uuid);
+set local role postgres;
 select is(
   (select count(*) from public.journal_entries where expense_id = current_setting('pocky.dinner')::uuid), 3::bigint,
-  'Renaming an expense posts nothing: its amounts haven''t changed'
+  'Renaming an expense (an approved version 3) posts nothing: its amounts haven''t changed'
 );
-update public.expenses set expense_date = current_date - 1 where id = current_setting('pocky.dinner')::uuid;
+set local role service_role;
+select pg_temp.approve((pg_temp.revise(current_setting('pocky.dinner'), 3, 'Dinner at Thalassa', 90000, current_setting('pocky.ma'),
+  pg_temp.shares(array[current_setting('pocky.ma'), current_setting('pocky.mb'), current_setting('pocky.mc')], array[30000, 20000, 40000]),
+  current_date - 1) ->> 'id')::uuid);
+set local role postgres;
 select results_eq(
   format($$select kind, entry_date from public.journal_entries where expense_id = %L order by id desc limit 2$$, current_setting('pocky.dinner')),
   $$values ('expense', current_date - 1), ('reversal', current_date)$$,

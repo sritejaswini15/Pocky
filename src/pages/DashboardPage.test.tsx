@@ -26,13 +26,12 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     expect(screen.getByText(formatLongDate(new Date()))).toBeInTheDocument()
   })
 
-  it('shows all six overview cards: group balances are real, the rest are labelled empty states', async () => {
+  it('shows all six overview cards: group balances and approvals are real, the rest are labelled empty states', async () => {
     renderDashboard()
     const overview = await screen.findByRole('region', { name: 'Your money at a glance' })
     const expectations: [string, string][] = [
       ['Available balance', 'Arrives with personal finance tracking'],
       ['Savings reserved', 'Arrives with savings goals'],
-      ['Pending approvals', 'Arrives with expense approvals'],
     ]
     const cards = within(overview).getAllByRole('listitem')
     expect(cards).toHaveLength(6)
@@ -47,6 +46,9 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     expect(card('You owe')).not.toHaveTextContent('No figure yet.')
     // Nothing spent yet: a real ₹0 from your ledger.
     await waitFor(() => expect(card('Total personal spending')).toHaveTextContent('Total personal spending₹0'))
+    // Nothing waiting for an answer (Phase 8): a real 0.
+    await waitFor(() => expect(card('Pending approvals')).toHaveTextContent('Pending approvals0'))
+    expect(card('Pending approvals')).not.toHaveTextContent('No figure yet.')
   })
 
   it('"You owe" and "You are owed" add up your balance in every group, archived ones too', async () => {

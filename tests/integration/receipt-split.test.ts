@@ -30,7 +30,7 @@ import {
 } from '../../src/lib/receiptSplit'
 import { SmsSink } from '../support/sms-sink'
 import { randomIndianMobile, readLocalStack } from '../support/local-stack'
-import { deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { approveExpense, deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 
@@ -220,9 +220,15 @@ describe('splitting a scanned bill item by item', () => {
     expect(sum(db.items.map((i) => i.amount_paise)) + sum(db.charges.map((c) => c.amount_paise))).toBe(105000)
   })
 
-  it("is in the group's books, with how each share was worked out", async () => {
-    const ledger = (await fetchGroupLedger(bilal.client, dinnerClub))!
+  it("is in the group's books once everyone in it agrees, with how each share was worked out", async () => {
+    // Waiting for Bilal and Esha (Phase 8): listed, but in nobody's balance yet.
+    let ledger = (await fetchGroupLedger(bilal.client, dinnerClub))!
+    expect(ledger.expenses.find((e) => e.id === dinnerId)!.status).toBe('pending')
+    expect(positions(ledger).get(ma)?.balancePaise ?? 0).toBe(0)
+    await approveExpense(dinnerId)
+    ledger = (await fetchGroupLedger(bilal.client, dinnerClub))!
     const expense = ledger.expenses.find((e) => e.id === dinnerId)!
+    expect(expense.status).toBe('approved')
     expect(expense.splitType).toBe('RECEIPT')
     expect(expense.bill!.items.map((i) => i.name)).toEqual(['Pizza', 'Burger', 'Pasta', 'Cold Coffee'])
     const explained = explainExpense(expense)

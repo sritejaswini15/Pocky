@@ -249,6 +249,22 @@ describe('the group feed', () => {
     expect(text({ kind: 'expense_created', details: { amount_paise: 240000, title: 'Groceries' } })).toBe('You added an expense of ₹2,400 for “Groceries”')
     expect(text({ kind: 'expense_approved', actorId: RAHUL, actorName: 'Rahul', details: { amount_paise: 99950 } })).toBe('Rahul approved an expense of ₹999.50')
     expect(text({ kind: 'expense_disputed', details: { title: 'Taxi' } })).toBe('You disputed an expense for “Taxi”')
+    // Phase 8: waiting for answers, corrections, answers through a share link.
+    expect(text({ kind: 'expense_created', details: { amount_paise: 240000, title: 'Groceries', status: 'pending' } })).toBe(
+      'You added an expense of ₹2,400 for “Groceries”, waiting for approval',
+    )
+    expect(text({ kind: 'expense_approved', actorId: RAHUL, actorName: 'Rahul', details: { amount_paise: 99950, title: 'Taxi', corrected: true } })).toBe(
+      'Rahul approved the correction of “Taxi”, now ₹999.50',
+    )
+    expect(text({ kind: 'expense_disputed', actorId: RAHUL, actorName: 'Rahul', details: { title: 'Taxi', correction: true } })).toBe(
+      'Rahul asked for a correction to an expense for “Taxi”',
+    )
+    expect(text({ kind: 'expense_disputed', actorId: null, actorName: null, details: { title: 'Taxi', via: 'link', name: 'Isha' } })).toBe(
+      'Isha disputed an expense for “Taxi” (through a share link)',
+    )
+    expect(text({ kind: 'expense_revised', details: { title: 'Taxi', amount_paise: 50000, version: 2, status: 'pending' } })).toBe(
+      'You corrected an expense “Taxi” (version 2): now ₹500, waiting for approval',
+    )
     expect(text({ kind: 'payment_recorded', actorId: RAHUL, actorName: 'Rahul', subjectId: ME, details: { amount_paise: 50000, user_id: ME } })).toBe(
       'Rahul paid you ₹500',
     )

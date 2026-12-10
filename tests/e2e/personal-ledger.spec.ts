@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { expect, nationalDigits, newPhone, signUp, test } from './fixtures'
+import { approveWaiting, expect, nationalDigits, newPhone, signUp, test } from './fixtures'
 
 /**
  * The personal ledger in the real app against the local stack. Hari logs a personal expense, pays
@@ -76,6 +76,8 @@ test('every money event that touches you, personal and shared, in one ledger', a
   await page.getByLabel('Total amount').fill('900')
   await page.getByRole('button', { name: 'Save expense' }).click()
   await expect(page).toHaveURL(groupUrl)
+  // Rahul accepts and Hari confirms for Priya (Phase 8; in the app: approvals.spec.ts).
+  expect(await approveWaiting(db, groupId)).toBe(1)
 
   // ₹300 of it comes back to Hari, for everyone: the server divides it, ₹100 each.
   await page.goto(`${groupUrl}/ledger`)

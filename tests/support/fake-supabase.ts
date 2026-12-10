@@ -10,7 +10,7 @@ import type { Profile } from '../../src/lib/profile'
 import { createFakeGroups } from './fake-groups'
 import { createFakeRealtime } from './fake-realtime'
 import { createFakeReceipts } from './fake-receipts'
-import { handleSplitReceipt } from '../../supabase/functions/_shared/split-receipt.ts'
+import { handleReviseReceiptSplit, handleSplitReceipt } from '../../supabase/functions/_shared/split-receipt.ts'
 import type { BillChargeKind } from '../../supabase/functions/_shared/bill-split.ts'
 
 export const TEST_CONFIG: PublicConfig = {
@@ -117,8 +117,16 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
   const receipts = createFakeReceipts({ id: TEST_USER_ID })
   // split-receipt runs the real request handler (the same bill splitter and checks as the deployed
   // function) against both in-memory backends: the receipt from one, the group from the other.
+  // A body naming an expense is a correction of one (Phase 8): the same bill, divided again.
   groups.defineFunction('split-receipt', (body) =>
-    handleSplitReceipt(body, {
+    typeof body === 'object' && body !== null && 'expenseId' in body
+      ? handleReviseReceiptSplit(body, {
+          authenticate: async () => TEST_USER_ID,
+          loadExpense: async (id) => groups.splitVersion(id),
+          loadGroup: async (groupId) => groups.groupForExpense(groupId),
+          revise: async (args) => groups.reviseReceiptSplit(args),
+        })
+      : handleSplitReceipt(body, {
       authenticate: async () => TEST_USER_ID,
       loadReceipt: async (id) => {
         const r = receipts.receipts.find((x) => x.id === id)

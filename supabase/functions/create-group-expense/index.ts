@@ -1,12 +1,15 @@
 /**
- * POST /functions/v1/create-group-expense: adds an expense to a group.
+ * POST /functions/v1/create-group-expense: adds an expense to a group, or corrects one (Phase 8).
  *
  * The body is the expense as entered (see CreateExpenseRequest in ../_shared/create-expense.ts),
  * never the shares: this function works those out with the same expense splitting engine the app
  * uses for its preview (../_shared/expense-engine.ts), then saves everything in one database call
  * (public.save_group_expense, which only the server may call).
  *
- * Responses: 200 { id } · 4xx/5xx { error: { code, message, issues? } }.
+ * A body with expenseId, baseVersion and changeNote corrects that expense instead: a new version of it
+ * (public.revise_group_expense), which everyone in it answers afresh.
+ *
+ * Responses: 200 { id } (a correction: { id, version, status }) · 4xx/5xx { error: { code, message, issues? } }.
  */
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { handleCreateExpense, type ApiResult } from '../_shared/create-expense.ts'
@@ -62,6 +65,12 @@ Deno.serve(async (req) => {
         const { data, error } = await admin.rpc('save_group_expense', args)
         if (error) return { ok: false, code: error.code ?? null, message: error.message }
         return { ok: true, id: data as string }
+      },
+      async revise(args) {
+        const { data, error } = await admin.rpc('revise_group_expense', args)
+        if (error) return { ok: false, code: error.code ?? null, message: error.message }
+        const result = data as { id: string; version: number; status: string }
+        return { ok: true, id: result.id, version: result.version, status: result.status }
       },
     })
     return json(result)

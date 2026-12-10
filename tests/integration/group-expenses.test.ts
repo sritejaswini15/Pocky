@@ -28,7 +28,7 @@ import {
 import { activityText, fetchGroupActivity, fetchGroupMembers, listMyGroups } from '../../src/lib/groups'
 import { SmsSink } from '../support/sms-sink'
 import { randomIndianMobile, readLocalStack } from '../support/local-stack'
-import { anonClient, deleteUsers, deleteTestGroups, signInWithPhone, type Client } from './helpers'
+import { anonClient, approveExpense, deleteUsers, deleteTestGroups, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 
@@ -73,6 +73,8 @@ async function save(d: ExpenseDraft, by: Person = asha, groupId = goa, members =
   const evaluation = evaluateDraft(d, members)
   expect(evaluation.issues).toEqual([])
   const id = await createGroupExpense(by.client, toCreateExpenseRequest(groupId, randomUUID(), d, evaluation))
+  // Everyone in it agrees (Phase 8): only then is it in the books.
+  await approveExpense(id)
   if (groupId === goa) saved.push({ total: evaluation.summary.totalPaise!, paidBy: d.paidBy! })
   return { id, evaluation }
 }
@@ -280,6 +282,7 @@ describe('adding expenses with the app’s code', () => {
     const input = request(draft({ title: 'Water', amount: '60', participants: [mb] }))
     const first = await createGroupExpense(asha.client, input)
     const again = await createGroupExpense(asha.client, input)
+    await approveExpense(first)
     saved.push({ total: 6000, paidBy: ma })
     expect(again).toBe(first)
     const { count } = await bilal.client.from('expenses').select('id', { count: 'exact', head: true }).eq('group_id', goa).eq('title', 'Water')
@@ -300,7 +303,7 @@ describe('adding expenses with the app’s code', () => {
   it('the feed card says what it was, who paid and how it was split', async () => {
     const feed = await fetchGroupActivity(bilal.client, goa, { limit: 100 })
     const dinner = feed.find((a) => a.kind === 'expense_created' && a.details.title === 'Dinner')!
-    expect(activityText(dinner, bilal.userId)).toBe('Asha added an expense of ₹900 for “Dinner”')
+    expect(activityText(dinner, bilal.userId)).toBe('Asha added an expense of ₹900 for “Dinner”, waiting for approval')
     expect(expenseCardFacts(dinner, bilal.userId)).toMatchObject({ paidBy: 'Paid by you', split: 'Dutch, item by item · 3 people' })
     const cab = feed.find((a) => a.kind === 'expense_created' && a.details.title === 'Cab')!
     expect(expenseCardFacts(cab, bilal.userId)).toMatchObject({ paidBy: 'Paid by Asha', split: 'Split equally · 3 people', category: { emoji: '🛺' } })

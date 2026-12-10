@@ -18,7 +18,7 @@ import { evaluateRefund, newRefundDraft, recordRefund, toRecordRefundRequest } f
 import { recordPayment, resolvePayment } from '../../src/lib/settlements'
 import { SmsSink } from '../support/sms-sink'
 import { randomIndianMobile, readLocalStack } from '../support/local-stack'
-import { deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { approveExpense, deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 
@@ -70,6 +70,8 @@ beforeAll(async () => {
   const draft = { ...newExpenseDraft(), title: 'Dinner', amount: '900', paidBy: mh, participants: [mh, mr, mp] }
   const evaluation = evaluateDraft(draft, people)
   dinner = await createGroupExpense(hari.client, toCreateExpenseRequest(goa, randomUUID(), draft, evaluation))
+  // Rahul accepts, and Hari confirms for Priya (invited): approved (Phase 8).
+  await approveExpense(dinner)
 }, 60_000)
 
 afterAll(async () => {

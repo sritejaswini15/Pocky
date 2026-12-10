@@ -22,9 +22,9 @@ export default defineConfig({
   },
   projects: [
     // Mobile-first: the full auth journeys and the phone navigation run on a phone viewport.
-    { name: 'mobile', use: { ...devices['Pixel 7'] }, testMatch: /(auth|shell|groups|members|expenses|ledger|debts|settle-up|receipts|receipt-split)\.spec\.ts/ },
+    { name: 'mobile', use: { ...devices['Pixel 7'] }, testMatch: /(auth|shell|groups|members|expenses|ledger|debts|settle-up|receipts|receipt-split|approvals)\.spec\.ts/ },
     // Desktop: sidebar navigation and layout checks, and two members in two browsers (realtime).
-    { name: 'desktop', use: { ...devices['Desktop Chrome'] }, testMatch: /(layout|shell|groups|members|realtime|expenses|ledger|debts|settle-up|receipts|receipt-split)\.spec\.ts/ },
+    { name: 'desktop', use: { ...devices['Desktop Chrome'] }, testMatch: /(layout|shell|groups|members|realtime|expenses|ledger|debts|settle-up|receipts|receipt-split|approvals)\.spec\.ts/ },
   ],
   webServer: {
     // --bypass-lock: Vite 8 otherwise refuses to start while `npm run dev` is running for this

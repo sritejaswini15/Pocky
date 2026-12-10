@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
-import { expect, nationalDigits, newPhone, signUp, test } from './fixtures'
+import type pg from 'pg'
+import { approveWaiting, expect, nationalDigits, newPhone, signUp, test } from './fixtures'
 
 /**
  * Finalizing a group's expenses and settling up in the real app against the local stack. Hari adds
@@ -45,12 +46,14 @@ async function addByPhone(page: Page, groupUrl: string, phone: string, name?: st
   await expect(page.getByRole('dialog')).toHaveCount(0)
 }
 
-async function addExpense(page: Page, groupId: string, title: string, amount: string) {
+/** Adds an expense for everyone, and everyone agrees to it (Phase 8: approvals.spec.ts does that in the app). */
+async function addExpense(page: Page, db: pg.Client, groupId: string, title: string, amount: string) {
   await page.goto(`/app/expenses/new?group=${groupId}`)
   await page.getByLabel('What was it for?').fill(title)
   await page.getByLabel('Total amount').fill(amount)
   await page.getByRole('button', { name: 'Save expense' }).click()
   await expect(page).toHaveURL(new RegExp(`/app/groups/${groupId}$`))
+  expect(await approveWaiting(db, groupId)).toBe(1)
 }
 
 test('the group finalizes its expenses, pays by the plan in parts, and settles up; a later round is carried forward', async ({ page, browser, sink, db, createdPhones }) => {
@@ -74,7 +77,7 @@ test('the group finalizes its expenses, pays by the plan in parts, and settles u
   const groupId = groupUrl.split('/').pop()!
   await addByPhone(page, groupUrl, rahulPhone)
   await addByPhone(page, groupUrl, newPhone(createdPhones), 'Priya')
-  await addExpense(page, groupId, 'Dinner', '900')
+  await addExpense(page, db, groupId, 'Dinner', '900')
 
   // Hari finalizes: the proposed settlements, then round 1.
   await page.getByRole('region', { name: 'Your money here' }).getByRole('link', { name: 'Settle up' }).click()
@@ -153,7 +156,7 @@ test('the group finalizes its expenses, pays by the plan in parts, and settles u
   await shot(page, '4-settled')
 
   // Round 2: a cab, finalized, then carried forward to the next trip. The history keeps both.
-  await addExpense(page, groupId, 'Cab', '600')
+  await addExpense(page, db, groupId, 'Cab', '600')
   await page.goto(`${groupUrl}/settle`)
   await finalize.getByRole('button', { name: 'Finalize group expenses' }).click()
   await confirm.getByRole('button', { name: 'Finalize and settle up' }).click()

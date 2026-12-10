@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, nationalDigits, newPhone, signUp, test } from './fixtures'
+import { approveWaiting, expect, nationalDigits, newPhone, signUp, test } from './fixtures'
 
 /**
  * Adding group expenses in the real app against the local stack: an equal split from the group's
@@ -84,12 +84,17 @@ test('adds an equal split and a Dutch expense to a group, and the group shows th
   await page.getByRole('button', { name: 'Save expense' }).click()
 
   await expect(page).toHaveURL(groupUrl)
-  await expect(page.getByText('🛺 Cab to the airport added to Goa Trip')).toBeVisible()
+  await expect(page.getByText('🛺 Cab to the airport added to Goa Trip. Everyone in it is asked to approve it')).toBeVisible()
   const money = page.getByRole('region', { name: 'Your money here' })
+  // It counts once Bilal and Esha agree (Phase 8; in the app: approvals.spec.ts).
+  await expect(money.getByRole('listitem').filter({ hasText: 'Pending expenses' })).toContainText('₹1001 expense awaiting approval')
+  await expect(money.getByRole('listitem').filter({ hasText: 'Total group spending' })).toContainText('₹0')
+  expect(await approveWaiting(db, groupId)).toBe(1)
+  await page.reload()
   await expect(money.getByRole('listitem').filter({ hasText: 'Total group spending' })).toContainText('₹100')
   await expect(money.getByRole('listitem').filter({ hasText: 'You paid' })).toContainText('₹100')
   const feed = page.getByRole('log', { name: 'Group activity' })
-  await expect(feed.getByRole('article').filter({ hasText: 'Cab to the airport' })).toContainText('Paid by you · Split equally · 3 people')
+  await expect(feed.getByRole('article', { name: 'Expense added' }).filter({ hasText: 'Cab to the airport' })).toContainText('Paid by you · Split equally · 3 people')
 
   // From the + sheet, while in the group: a Dutch expense that Bilal paid.
   if (testInfo.project.name === 'mobile') await page.getByRole('navigation', { name: 'Bottom' }).getByRole('button', { name: 'Add' }).click()
@@ -139,9 +144,11 @@ test('adds an equal split and a Dutch expense to a group, and the group shows th
   await page.getByRole('button', { name: 'Save expense' }).click()
 
   await expect(page).toHaveURL(groupUrl)
+  expect(await approveWaiting(db, groupId)).toBe(1)
+  await page.reload()
   await expect(money.getByRole('listitem').filter({ hasText: 'Total group spending' })).toContainText('₹950')
   await expect(money.getByRole('listitem').filter({ hasText: 'You paid' })).toContainText('₹100')
-  await expect(feed.getByRole('article').filter({ hasText: 'Dinner at Thalassa' })).toContainText('Paid by Bilal Khan · Dutch, item by item · 3 people')
+  await expect(feed.getByRole('article', { name: 'Expense added' }).filter({ hasText: 'Dinner at Thalassa' })).toContainText('Paid by Bilal Khan · Dutch, item by item · 3 people')
 
   // What the server saved: integer paise, exact shares, the items and who had them.
   const { rows: expenses } = await db.query(

@@ -497,6 +497,7 @@ describe('what is sent to the create-group-expense function', () => {
         authenticate: async () => 'user-1',
         loadGroup: async () => ({ status: 'active', members: members.map((m, i) => ({ id: m.memberId, userId: i === 1 ? 'user-1' : null, status: 'active' })) }),
         save: async (args) => (saved.push(args), { ok: true, id: 'e1' }),
+        revise: async () => ({ ok: false, code: null, message: 'not used' }),
       })
       expect(result.status).toBe(200)
       expect(saved[0]!.p_participants).toEqual(

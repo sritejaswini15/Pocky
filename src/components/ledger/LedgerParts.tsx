@@ -93,12 +93,14 @@ function debtSourceText(kind: Debt['sources'][number]['kind'], adds: boolean, fr
  * out, the journal entry it posted (or that it isn't posted while pending), and its corrections.
  */
 export function ExpenseDetails({
+  groupId,
   ledger,
   expense,
   nameOf,
   highlight,
   actions,
 }: {
+  groupId: string
   ledger: GroupLedger
   expense: LedgerExpense
   nameOf: (memberId: string) => string
@@ -111,7 +113,9 @@ export function ExpenseDetails({
   const explanation = explainExpense(expense)
   const entry = entryInForce(ledger, expense.id)
   const history = expenseHistory(ledger, expense.id)
-  const pending = expense.status === 'pending'
+  const pending = expense.status !== 'approved'
+  // An approved expense with a correction waiting (Phase 8): the version in force still counts.
+  const correction = expense.status === 'approved' && expense.review && (expense.review.status === 'pending' || expense.review.status === 'disputed') ? expense.review : null
   const leftovers = explanation.people.filter((p) => p.leftoverPaise > 0)
   const refunds = ledger.refunds.filter((r) => r.expenseId === expense.id)
   const refunded = refunds.reduce((sum, r) => sum + r.amountPaise, 0)
@@ -132,6 +136,7 @@ export function ExpenseDetails({
         <span className="flex shrink-0 flex-col items-end gap-0.5">
           <b className="font-black whitespace-nowrap tabular-nums">{formatPaise(expense.totalPaise)}</b>
           <StatusBadge status={expense.status} />
+          {correction && <span className="rounded-md border border-dashed border-mute/60 px-1.5 text-[11px] font-extrabold text-ink">Correction waiting</span>}
         </span>
         <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-mute transition-transform group-open:rotate-90" />
       </summary>
@@ -195,7 +200,9 @@ export function ExpenseDetails({
           <h4 className="m-0 text-[13px] font-extrabold tracking-wide text-mute uppercase">In the books</h4>
           {pending || !entry ? (
             <p className="mt-1 mb-0">
-              Not posted: this expense is waiting for approval, so it doesn't count towards anyone's balance yet.
+              {expense.status === 'disputed'
+                ? "Not posted: someone in it disputed this expense, so it doesn't count towards anyone's balance until it's corrected and approved."
+                : "Not posted: this expense is waiting for approval, so it doesn't count towards anyone's balance yet."}
             </p>
           ) : (
             <EntryPostings entry={entry} nameOf={nameOf} highlight={highlight} />
@@ -274,7 +281,20 @@ export function ExpenseDetails({
 
         <p className="m-0 text-[12px] text-mute">
           {expense.createdByName ? `Added by ${expense.createdByName}` : 'Added'} on {new Date(expense.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
-          {expense.status === 'approved' ? ' · Approved' : ' · Pending approval'}
+          {expense.status === 'approved' ? ' · Approved' : expense.status === 'disputed' ? ' · Disputed' : ' · Pending approval'}
+          {expense.approvedVersion && expense.approvedVersion > 1 ? ` · Version ${expense.approvedVersion} in force` : ''}
+        </p>
+        {correction && (
+          <p className="m-0 rounded-lg border border-dashed border-mute/60 px-2.5 py-2">
+            {correction.status === 'disputed' ? 'A correction (version ' + correction.version + ') was disputed' : `A correction (version ${correction.version}) is waiting for answers`}
+            {correction.proposal ? `: ${formatPaise(correction.proposal.totalPaise)} instead of ${formatPaise(expense.totalPaise)}` : ''}. Until everyone agrees, the version above stays in force.
+          </p>
+        )}
+        <p className="m-0">
+          <Link to={`/app/groups/${groupId}/expenses/${expense.id}`} className="inline-flex min-h-9 items-center font-extrabold underline underline-offset-2">
+            {pending || correction ? 'Review answers and versions' : 'Answers and versions'}
+            <span className="sr-only">: {expense.title}</span>
+          </Link>
         </p>
         {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
       </div>
@@ -440,6 +460,8 @@ export function PaymentRow({
 function StatusBadge({ status }: { status: LedgerExpense['status'] }) {
   return status === 'approved' ? (
     <span className="rounded-md bg-good px-1.5 text-[11px] font-extrabold text-goodi">Approved</span>
+  ) : status === 'disputed' ? (
+    <span className="rounded-md bg-bad px-1.5 text-[11px] font-extrabold text-badi">Disputed</span>
   ) : (
     <span className="rounded-md border border-dashed border-mute/60 px-1.5 text-[11px] font-extrabold text-ink">Pending</span>
   )

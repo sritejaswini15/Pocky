@@ -36,6 +36,32 @@ update public.profiles set full_name = 'Gita', avatar_emoji = '🦋', onboarding
 --   pg_temp.shares(members, amounts)  [{member_id, share_paise}, …] as the engine sends them
 --   pg_temp.save(user, title, total, paid_by, method, participants, items, …)
 --                                     save_group_expense for the Goa Trip with a new request id
+-- Phase 8: an expense counts once everyone in it has accepted it. pg_temp.approve(expense) records
+-- everyone's acceptance of its latest version (members themselves; anyone invited by phone,
+-- confirmed by whoever added it), as the app does, and returns the expense.
+create function pg_temp.approve(p_expense uuid) returns uuid
+language plpgsql security definer as $approve$
+declare
+  v_e public.expenses;
+  v_v public.expense_versions;
+  v_m public.group_members;
+begin
+  select * into v_e from public.expenses where id = p_expense;
+  select * into v_v from public.expense_versions where expense_id = p_expense and version_number = v_e.latest_version;
+  for v_m in
+    select m.* from public.group_members m
+     where m.id = any (private.version_approvers(v_v.expense_snapshot))
+       and not exists (select 1 from private.version_responses(p_expense, v_v.version_number) r
+                        where r.member_id = m.id and r.decision = 'accepted')
+  loop
+    insert into public.expense_approvals (expense_id, group_id, version_number, member_id, decision, via, responded_by)
+    values (p_expense, v_e.group_id, v_v.version_number, v_m.id, 'accepted',
+            case when v_m.user_id is null then 'on_behalf' else 'member' end, coalesce(v_m.user_id, v_e.created_by));
+  end loop;
+  perform private.review_expense(p_expense, v_e.created_by);
+  return p_expense;
+end
+$approve$;
 create function pg_temp.shares(p_members text[], p_amounts bigint[]) returns jsonb
 language sql as $$
   select coalesce(jsonb_agg(jsonb_build_object('member_id', t.m, 'share_paise', t.s) order by t.n), '[]'::jsonb)
@@ -47,8 +73,8 @@ create function pg_temp.save(
   p_description text default null, p_request uuid default gen_random_uuid(), p_group text default current_setting('pocky.g')
 ) returns uuid
 language sql as $$
-  select public.save_group_expense(p_user::uuid, p_group::uuid, p_request, p_title, p_description, p_category,
-                                   p_date, p_paid_by::uuid, p_method, p_total, p_participants, p_items)
+  select pg_temp.approve(public.save_group_expense(p_user::uuid, p_group::uuid, p_request, p_title, p_description, p_category,
+                                   p_date, p_paid_by::uuid, p_method, p_total, p_participants, p_items))
 $$;
 grant execute on all functions in schema pg_temp to service_role, authenticated, anon;
 
@@ -61,7 +87,7 @@ select set_config('pocky.ud', 'e5e00000-0000-4000-8000-00000000000d', true);
 -- Privileges
 -- ---------------------------------------------------------------------------------------------
 select ok(
-  (select bool_and(has_table_privilege('authenticated', t, 'select') or t = 'public.expenses')
+  (select bool_and(has_table_privilege('authenticated', t, 'select') or t in ('public.expenses', 'public.expense_versions'))
      from unnest(array['public.expenses', 'public.expense_participants', 'public.expense_items',
                        'public.expense_item_consumers', 'public.expense_versions']) as t)
   and not (select bool_or(has_table_privilege('authenticated', t, p))

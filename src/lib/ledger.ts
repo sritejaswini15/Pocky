@@ -25,7 +25,47 @@ import type { PockyClient } from './supabase'
  * Money is integer paise; nothing here uses floating point.
  * ---------------------------------------------------------------------------------------------- */
 
-export type ExpenseStatus = 'approved' | 'pending'
+/**
+ * pending: waiting for answers · disputed: someone in it disputed it or asked for a correction ·
+ * approved: everyone in it agreed (Phase 8), so it is posted. Pending and disputed expenses are in
+ * nobody's balance.
+ */
+export type ExpenseStatus = 'approved' | 'pending' | 'disputed'
+export type ReviewDecision = 'accepted' | 'disputed' | 'correction_requested'
+/** member: themselves · proposer: by adding or correcting it · on_behalf: confirmed for someone invited · link: through a share link */
+export type ResponseVia = 'member' | 'proposer' | 'on_behalf' | 'link'
+export type VersionStatus = 'pending' | 'disputed' | 'approved' | 'superseded' | 'withdrawn'
+export type VersionOrigin = 'created' | 'corrected' | 'legacy' | 'membership_merged'
+
+/** One person's answer to a version of an expense. */
+export type ReviewResponse = {
+  memberId: string
+  decision: ReviewDecision
+  note: string | null
+  suggestedSharePaise: number | null
+  via: ResponseVia
+  /** The account that gave it: themselves, or whoever confirmed for them; null through a link. */
+  respondedBy: string | null
+  respondedByName: string | null
+  at: string
+}
+
+/** Where an expense's latest version stands (get_group_ledger's `review`). */
+export type ExpenseReview = {
+  version: number
+  status: VersionStatus
+  origin: VersionOrigin
+  changeNote: string | null
+  proposedBy: string | null
+  proposedByName: string | null
+  proposedAt: string
+  /** Everyone who must agree: the people in it, in order, then whoever paid. */
+  approvers: string[]
+  /** Each person's latest answer to this version. */
+  responses: ReviewResponse[]
+  /** A correction of an approved expense, while it waits: what it would change. In no balance until approved. */
+  proposal: { title: string; totalPaise: number; paidBy: string; participants: { memberId: string; sharePaise: number }[] } | null
+}
 export type PostingKind = 'paid' | 'share' | 'payment_sent' | 'payment_received' | 'refund_received' | 'refund_share'
 export type EntryKind = 'expense' | 'settlement' | 'refund' | 'reversal'
 /** What an entry is for (for a reversal: what the entry it undoes was for). */
@@ -59,6 +99,8 @@ export type LedgerItem = {
 /** The bill of an expense split from a receipt (split type RECEIPT), as saved with it. */
 export type LedgerBill = {
   items: {
+    /** Its line on the bill (1, 2…): a correction names lines by it. */
+    position?: number
     name: string
     /** As printed: null when the bill didn't say, possibly a decimal (0.5 kg). */
     quantity: number | null
@@ -69,6 +111,7 @@ export type LedgerBill = {
   }[]
   /** Taxes, charges and discounts (negative), then the round-off and anything the lines didn't explain. */
   charges: {
+    position?: number
     kind: ChargeLineKind
     label: string
     amountPaise: number
@@ -96,6 +139,16 @@ export type LedgerExpense = {
   items: LedgerItem[]
   /** Only for an expense split from a receipt. */
   bill?: LedgerBill | null
+  /** The number of its latest version, and of the version in force (null until one is approved). */
+  latestVersion?: number
+  approvedVersion?: number | null
+  /** Where its latest version stands. */
+  review?: ExpenseReview | null
+}
+
+/** Waiting for answers: never approved yet, or an approved expense whose correction is waiting. */
+export function underReview(expense: Pick<LedgerExpense, 'status' | 'review'>): boolean {
+  return expense.status !== 'approved' || expense.review?.status === 'pending' || expense.review?.status === 'disputed'
 }
 
 /** A payment between two members to settle up. Posted to the books once confirmed. */
@@ -184,6 +237,71 @@ export const memberSchema = z.object({
   status: z.enum(['active', 'pending', 'left', 'removed']),
 })
 
+export const responseSchema = z.object({
+  member_id: z.string(),
+  decision: z.enum(['accepted', 'disputed', 'correction_requested']),
+  note: z.string().nullable(),
+  suggested_share_paise: int.nullable(),
+  via: z.enum(['member', 'proposer', 'on_behalf', 'link']),
+  responded_by: z.string().nullable(),
+  responded_by_name: z.string().nullable(),
+  at: z.string(),
+})
+
+export const toResponse = (r: z.output<typeof responseSchema>): ReviewResponse => ({
+  memberId: r.member_id,
+  decision: r.decision,
+  note: r.note,
+  suggestedSharePaise: r.suggested_share_paise,
+  via: r.via,
+  respondedBy: r.responded_by,
+  respondedByName: r.responded_by_name,
+  at: r.at,
+})
+
+export const versionStatusSchema = z.enum(['pending', 'disputed', 'approved', 'superseded', 'withdrawn'])
+export const versionOriginSchema = z.enum(['created', 'corrected', 'legacy', 'membership_merged'])
+
+const reviewSchema = z.object({
+  version: int,
+  status: versionStatusSchema,
+  origin: versionOriginSchema,
+  change_note: z.string().nullable(),
+  proposed_by: z.string().nullable(),
+  proposed_by_name: z.string().nullable(),
+  proposed_at: z.string(),
+  approvers: z.array(z.string()),
+  responses: z.array(responseSchema),
+  proposal: z
+    .object({
+      title: z.string(),
+      total_amount_paise: int,
+      paid_by: z.string(),
+      participants: z.array(z.object({ member_id: z.string(), share_paise: int })),
+    })
+    .nullable(),
+})
+
+const toReview = (r: z.output<typeof reviewSchema>): ExpenseReview => ({
+  version: r.version,
+  status: r.status,
+  origin: r.origin,
+  changeNote: r.change_note,
+  proposedBy: r.proposed_by,
+  proposedByName: r.proposed_by_name,
+  proposedAt: r.proposed_at,
+  approvers: r.approvers,
+  responses: r.responses.map(toResponse),
+  proposal: r.proposal
+    ? {
+        title: r.proposal.title,
+        totalPaise: r.proposal.total_amount_paise,
+        paidBy: r.proposal.paid_by,
+        participants: r.proposal.participants.map((p) => ({ memberId: p.member_id, sharePaise: p.share_paise })),
+      }
+    : null,
+})
+
 export const expenseSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -192,7 +310,7 @@ export const expenseSchema = z.object({
   expense_date: z.string(),
   total_amount_paise: int,
   split_type: z.enum(Object.keys(SPLIT_SUMMARIES) as [ExpenseSplitType, ...ExpenseSplitType[]]),
-  status: z.enum(['approved', 'pending']),
+  status: z.enum(['approved', 'pending', 'disputed']),
   paid_by: z.string(),
   created_by: z.string().nullable(),
   created_by_name: z.string().nullable(),
@@ -214,6 +332,7 @@ export const expenseSchema = z.object({
     .object({
       items: z.array(
         z.object({
+          position: int.optional(),
           name: z.string(),
           quantity: z.coerce.number().nullable(),
           amount_paise: int,
@@ -223,6 +342,7 @@ export const expenseSchema = z.object({
       ),
       charges: z.array(
         z.object({
+          position: int.optional(),
           kind: z.enum(CHARGE_LINE_KINDS as [ChargeLineKind, ...ChargeLineKind[]]),
           label: z.string(),
           amount_paise: int,
@@ -232,6 +352,9 @@ export const expenseSchema = z.object({
       ),
     })
     .optional(),
+  latest_version: int.optional(),
+  approved_version: int.nullable().optional(),
+  review: reviewSchema.nullable().optional(),
 })
 
 export const settlementSchema = z.object({
@@ -329,14 +452,16 @@ export const toExpense = (e: z.output<typeof expenseSchema>): LedgerExpense => (
   })),
   bill: e.bill
     ? {
-        items: e.bill.items.map((i) => ({
+        items: e.bill.items.map((i, n) => ({
+          position: i.position ?? n + 1,
           name: i.name,
           quantity: i.quantity,
           amountPaise: i.amount_paise,
           split: i.split_method,
           shares: i.shares.map((x) => ({ memberId: x.member_id, weight: x.weight, sharePaise: x.share_paise })),
         })),
-        charges: e.bill.charges.map((c) => ({
+        charges: e.bill.charges.map((c, n) => ({
+          position: c.position ?? n + 1,
           kind: c.kind,
           label: c.label,
           amountPaise: c.amount_paise,
@@ -345,6 +470,9 @@ export const toExpense = (e: z.output<typeof expenseSchema>): LedgerExpense => (
         })),
       }
     : null,
+  latestVersion: e.latest_version ?? 1,
+  approvedVersion: e.approved_version === undefined ? (e.status === 'approved' ? 1 : null) : e.approved_version,
+  review: e.review ? toReview(e.review) : null,
 })
 
 export const toSettlement = (s: z.output<typeof settlementSchema>): LedgerSettlement => ({
@@ -567,7 +695,8 @@ export type LedgerTotals = {
 }
 
 export function ledgerTotals(ledger: GroupLedger): LedgerTotals {
-  const pending = ledger.expenses.filter((e) => e.status === 'pending')
+  // Waiting for answers or disputed: in nobody's balance yet.
+  const pending = ledger.expenses.filter((e) => e.status !== 'approved')
   const postings = ledger.entries.flatMap((e) => e.postings)
   const waiting = ledger.settlements.filter((s) => s.status === 'pending')
   return {

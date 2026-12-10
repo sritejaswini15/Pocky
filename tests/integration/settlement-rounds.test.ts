@@ -25,7 +25,7 @@ import {
 import { recordPayment, resolvePayment } from '../../src/lib/settlements'
 import { SmsSink } from '../support/sms-sink'
 import { readLocalStack } from '../support/local-stack'
-import { anonClient, deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
+import { anonClient, approveExpense, deleteTestGroups, deleteUsers, signInWithPhone, type Client } from './helpers'
 
 type Person = { client: Client; userId: string; phone: string }
 
@@ -52,7 +52,10 @@ async function save(by: Person, d: Partial<ExpenseDraft>) {
   const full: ExpenseDraft = { ...newExpenseDraft(), title: 'Expense', ...d }
   const evaluation = evaluateDraft(full, people)
   expect(evaluation.issues).toEqual([])
-  return createGroupExpense(by.client, toCreateExpenseRequest(goa, randomUUID(), full, evaluation))
+  const id = await createGroupExpense(by.client, toCreateExpenseRequest(goa, randomUUID(), full, evaluation))
+  // Everyone in it agrees (Phase 8): only then is it in the balances.
+  await approveExpense(id)
+  return id
 }
 
 /** What the Settle up page shows `person`: the books, the rounds, and what finalizing would save. */

@@ -4,12 +4,12 @@
  * enough for the UI; the real rules are tested against Postgres in supabase/tests and
  * tests/integration. It must never be imported by app code.
  */
-import { handleCreateExpense, type SaveExpenseArgs } from '../../supabase/functions/_shared/create-expense.ts'
+import { handleCreateExpense, type ReviseExpenseArgs, type ReviseResult, type SaveExpenseArgs } from '../../supabase/functions/_shared/create-expense.ts'
 import { handleRecordRefund, type SaveRefundArgs } from '../../supabase/functions/_shared/record-refund.ts'
 import { handleFinalizeRound, type SettlementSnapshot } from '../../supabase/functions/_shared/finalize-round.ts'
 import { simplifyDebts } from '../../supabase/functions/_shared/debt-simplification.ts'
 import { CHARGE_LINE_NAMES, type ChargeLineKind } from '../../supabase/functions/_shared/bill-split.ts'
-import type { SaveReceiptSplitArgs } from '../../supabase/functions/_shared/split-receipt.ts'
+import type { ReviseReceiptSplitArgs, SaveReceiptSplitArgs, StoredSplitVersion } from '../../supabase/functions/_shared/split-receipt.ts'
 
 type DbError = { code: string; message: string }
 type Result = { data: unknown; error: DbError | null }
@@ -75,11 +75,51 @@ export type FakeExpense = {
   group_id: string
   total_paise: number
   paid_by: string
-  status: 'approved' | 'pending'
+  /** Phase 8: pending and disputed expenses aren't in the books. */
+  status: 'approved' | 'pending' | 'disputed'
   created_at: string
   args: Omit<SaveExpenseArgs, 'p_split_type'> & { p_split_type: SaveExpenseArgs['p_split_type'] | 'RECEIPT' }
   /** A receipt split item by item (split_type RECEIPT): its bill, as get_group_ledger returns it. */
   bill?: FakeBill
+  latest_version: number
+  approved_version: number | null
+  /** Every version, oldest first. The expense itself is the one in force (or, before any is approved, the latest). */
+  versions: FakeVersion[]
+  /** Every answer, oldest first. */
+  approvals: FakeApproval[]
+  /** Share links for invited people. */
+  links: { id: string; member_id: string; token: string; created_at: string; expires_at: string; revoked: boolean; created_by_name: string }[]
+}
+
+/** What a version of an expense is (the live expense's fields, as they were). */
+export type FakeContent = Pick<FakeExpense, 'total_paise' | 'paid_by' | 'args' | 'bill'>
+
+export type FakeVersion = {
+  version: number
+  status: 'pending' | 'disputed' | 'approved' | 'superseded' | 'withdrawn'
+  origin: 'created' | 'corrected' | 'legacy' | 'membership_merged'
+  change_note: string | null
+  request_id: string | null
+  created_by: string | null
+  created_by_name: string | null
+  created_at: string
+  decided_at: string | null
+  decided_by: string | null
+  decided_by_name: string | null
+  content: FakeContent
+}
+
+export type FakeApproval = {
+  id: number
+  version: number
+  member_id: string
+  decision: 'accepted' | 'disputed' | 'correction_requested'
+  note: string | null
+  suggested_share_paise: number | null
+  via: 'member' | 'proposer' | 'on_behalf' | 'link'
+  responded_by: string | null
+  responded_by_name: string | null
+  at: string
 }
 
 /** An expense's bill (private.expense_bill_json). */
@@ -217,7 +257,10 @@ export type FakeExpenseSeed = {
   totalPaise: number
   paidBy: string
   shares: [memberId: string, paise: number][]
+  /** 'pending' waits for everyone but whoever added it (the payer's account, or you). */
   status?: 'approved' | 'pending'
+  /** Whose account added it (default: the payer's, or yours for someone invited). */
+  createdBy?: string
   date?: string
   category?: string
   splitType?: SaveExpenseArgs['p_split_type']
@@ -452,6 +495,328 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     )
     for (const r of refunds.filter((x) => x.expense_id === e.id)) syncRefund(r)
   }
+  /* ---------- Phase 8: versions and answers, as the database keeps them ---------- */
+  let approvalSeq = 0
+  let shareSeq = 0
+  const contentOf = (x: FakeContent): FakeContent =>
+    structuredClone({ total_paise: x.total_paise, paid_by: x.paid_by, args: x.args, ...(x.bill ? { bill: x.bill } : {}) })
+  /** Everyone who must agree to a version: the people in it, in order, then whoever paid. */
+  const approversOf = (c: FakeContent) => {
+    const ids = c.args.p_participants.map((x) => x.member_id)
+    return ids.includes(c.paid_by) ? ids : [...ids, c.paid_by]
+  }
+  const latestOf = (e: FakeExpense) => e.versions[e.versions.length - 1]!
+  /** Each person's latest answer to a version. */
+  const answersTo = (e: FakeExpense, version: number) => {
+    const latest = new Map<string, FakeApproval>()
+    for (const a of e.approvals) if (a.version === version) latest.set(a.member_id, a)
+    return latest
+  }
+  const nameOfUser = (groupId: string, userId: string | null) =>
+    userId === null ? null : userId === me.id ? me.name : (listOf(groupId).find((m) => m.user_id === userId)?.full_name ?? null)
+  const comparable = (c: FakeContent) =>
+    JSON.stringify([
+      c.total_paise,
+      c.paid_by,
+      c.args.p_title,
+      c.args.p_description,
+      c.args.p_category,
+      c.args.p_expense_date,
+      c.args.p_split_type,
+      c.args.p_participants,
+      c.args.p_items ?? null,
+      c.bill ?? null,
+    ])
+  function applyContent(e: FakeExpense, c: FakeContent) {
+    const copy = contentOf(c)
+    e.total_paise = copy.total_paise
+    e.paid_by = copy.paid_by
+    e.args = copy.args
+    if (copy.bill) e.bill = copy.bill
+    else delete e.bill
+  }
+  const isUnderReview = (v: FakeVersion) => v.status === 'pending' || v.status === 'disputed'
+  function makeVersion(groupId: string, version: number, content: FakeContent, origin: FakeVersion['origin'], createdBy: string | null, note: string | null, requestId: string | null): FakeVersion {
+    return {
+      version,
+      status: 'pending',
+      origin,
+      change_note: note,
+      request_id: requestId,
+      created_by: createdBy,
+      created_by_name: nameOfUser(groupId, createdBy),
+      created_at: now(),
+      decided_at: null,
+      decided_by: null,
+      decided_by_name: null,
+      content: contentOf(content),
+    }
+  }
+  /** Something someone (not necessarily you) did, in the feed. */
+  function logBy(groupId: string, actor: string | null, kind: string, details: Record<string, unknown>, subjectName: string | null = null) {
+    const row = log(groupId, kind, Object.fromEntries(Object.entries(details).filter(([, v]) => v !== undefined && v !== null)), subjectName)
+    if (actor !== me.id) {
+      const m = actor ? listOf(groupId).find((x) => x.user_id === actor) : undefined
+      Object.assign(row, { actor_id: actor, actor_name: m?.full_name ?? null, actor_avatar_emoji: m?.avatar_emoji ?? null })
+    }
+    return row
+  }
+  function recordAnswer(e: FakeExpense, memberId: string, decision: FakeApproval['decision'], note: string | null, share: number | null, via: FakeApproval['via'], by: string | null) {
+    e.approvals.push({
+      id: ++approvalSeq,
+      version: e.latest_version,
+      member_id: memberId,
+      decision,
+      note,
+      suggested_share_paise: share,
+      via,
+      responded_by: by,
+      responded_by_name: nameOfUser(e.group_id, by),
+      at: now(),
+    })
+  }
+  /** private.review_expense: approved once everyone in the latest version accepted it (and is still in the group). */
+  function review(e: FakeExpense, actor: string | null, announce = true): FakeVersion['status'] {
+    const v = latestOf(e)
+    if (!isUnderReview(v)) return v.status
+    const approvers = approversOf(v.content)
+    const answers = answersTo(e, v.version)
+    const inGroup = (id: string) => listOf(e.group_id).some((m) => m.member_id === id && (m.status === 'active' || m.status === 'pending'))
+    const status = approvers.some((id) => answers.has(id) && answers.get(id)!.decision !== 'accepted')
+      ? 'disputed'
+      : approvers.every((id) => answers.get(id)?.decision === 'accepted' && inGroup(id))
+        ? 'approved'
+        : 'pending'
+    if (status !== 'approved') {
+      v.status = status
+      if (e.approved_version === null) e.status = status
+      return status
+    }
+    const corrected = e.approved_version !== null
+    if (corrected) applyContent(e, v.content)
+    Object.assign(v, { status: 'approved', decided_at: now(), decided_by: actor, decided_by_name: nameOfUser(e.group_id, actor) })
+    e.status = 'approved'
+    e.approved_version = v.version
+    syncLedger(e)
+    if (announce) {
+      logBy(e.group_id, actor, 'expense_approved', {
+        expense_id: e.id,
+        title: v.content.args.p_title,
+        amount_paise: v.content.total_paise,
+        category: v.content.args.p_category,
+        version: v.version,
+        corrected: corrected || undefined,
+      })
+    }
+    return 'approved'
+  }
+  /** private.start_review: whoever proposed a version agrees to it, if they're in it. */
+  function startReview(e: FakeExpense, userId: string) {
+    const mine = listOf(e.group_id).find((m) => m.user_id === userId && m.status === 'active')
+    if (mine && approversOf(latestOf(e).content).includes(mine.member_id)) recordAnswer(e, mine.member_id, 'accepted', null, null, 'proposer', userId)
+    return review(e, userId, false)
+  }
+  /** Everyone in the latest version who hasn't accepted it does (test helper). */
+  function approveAll(e: FakeExpense) {
+    const v = latestOf(e)
+    const answers = answersTo(e, v.version)
+    for (const id of approversOf(v.content)) {
+      if (answers.get(id)?.decision === 'accepted') continue
+      const m = listOf(e.group_id).find((x) => x.member_id === id)
+      if (m?.user_id) recordAnswer(e, id, 'accepted', null, null, 'member', m.user_id)
+      else recordAnswer(e, id, 'accepted', null, null, 'on_behalf', e.args.p_user_id)
+    }
+    return review(e, e.args.p_user_id, false)
+  }
+  /** A new expense: version 1, waiting for everyone in it but whoever added it. */
+  function newExpense(groupId: string, content: FakeContent, createdBy: string, requestId: string | null): FakeExpense {
+    const copy = contentOf(content)
+    const e: FakeExpense = {
+      id: fakeExpenseId(),
+      group_id: groupId,
+      total_paise: copy.total_paise,
+      paid_by: copy.paid_by,
+      status: 'pending',
+      created_at: now(),
+      args: { ...copy.args, p_user_id: createdBy },
+      ...(copy.bill ? { bill: copy.bill } : {}),
+      latest_version: 1,
+      approved_version: null,
+      versions: [],
+      approvals: [],
+      links: [],
+    }
+    e.versions.push(makeVersion(groupId, 1, e, 'created', createdBy, null, requestId))
+    expenses.push(e)
+    return e
+  }
+  const fault = (code: string, message: string): Result => ({ data: null, error: { code, message } })
+  /** private.record_response */
+  function respond(e: FakeExpense, version: unknown, memberId: string, decision: unknown, rawNote: unknown, suggested: unknown, via: FakeApproval['via'], by: string | null): Result {
+    const g = find(e.group_id)
+    if (!g) return notAllowed
+    if (g.status === 'archived') return fault('PKY03', "This group is archived, so its expenses can't be answered now.")
+    const title = e.args.p_title
+    if (version !== e.latest_version) return fault('PKY30', `There's a newer version of “${title}”. Look at it again before you answer.`)
+    const v = latestOf(e)
+    if (v.status === 'approved') return fault('PKY30', `“${v.content.args.p_title}” is already approved: everyone has agreed to it.`)
+    if (v.status === 'withdrawn') return fault('PKY30', `This correction of “${title}” was withdrawn.`)
+    if (!isUnderReview(v)) return fault('PKY30', `This version of “${title}” isn't waiting for answers.`)
+    if (!approversOf(v.content).includes(memberId)) return fault('42501', `Only the people in “${v.content.args.p_title}”, and whoever paid, can answer it.`)
+    if (decision !== 'accepted' && decision !== 'disputed' && decision !== 'correction_requested') return fault('22023', 'Say whether you accept it, dispute it or ask for a correction.')
+    const share = typeof suggested === 'number' ? suggested : null
+    let note = typeof rawNote === 'string' ? rawNote.trim() || null : null
+    if (decision === 'accepted') {
+      note = null
+      if (share !== null) return fault('22023', 'Only a correction request suggests a share.')
+    } else {
+      if (!note) return fault('22023', "Say what's wrong, so it can be put right.")
+      if ([...note].length > 500) return fault('22023', 'Keep the note under 500 characters.')
+      if (share !== null && (decision !== 'correction_requested' || share < 0 || share > v.content.total_paise)) {
+        return fault('22023', "The share you suggest must be between ₹0 and the expense's total.")
+      }
+    }
+    const prior = answersTo(e, v.version).get(memberId)
+    if (prior && prior.decision === decision && prior.note === note && prior.suggested_share_paise === share) return { data: v.status, error: null }
+    recordAnswer(e, memberId, decision, note, share, via, by)
+    if (decision !== 'accepted') {
+      const m = listOf(e.group_id).find((x) => x.member_id === memberId)
+      logBy(e.group_id, m?.user_id ?? null, 'expense_disputed', {
+        expense_id: e.id,
+        title: v.content.args.p_title,
+        amount_paise: v.content.total_paise,
+        category: v.content.args.p_category,
+        version: v.version,
+        reason: note,
+        correction: decision === 'correction_requested' || undefined,
+        suggested_share_paise: share,
+        member_id: memberId,
+        via: via === 'link' ? 'link' : undefined,
+        name: m && !m.user_id ? m.full_name : undefined,
+      })
+    }
+    return { data: review(e, by), error: null }
+  }
+  /** private.lock_expense_for_correction: only whoever added it, while they're in the group and it isn't archived. */
+  function lockForCorrection(e: FakeExpense | undefined, userId: string): Result | null {
+    const g = e ? find(e.group_id) : undefined
+    if (!e || !g || !listOf(g.id).some((m) => m.user_id === userId && m.status === 'active')) return fault('42501', 'Only members of the group can correct its expenses.')
+    if (e.args.p_user_id !== userId) return fault('42501', `Only whoever added “${e.args.p_title}” can correct it.`)
+    if (g.status === 'archived') return fault('PKY03', "This group is archived, so its expenses can't be corrected.")
+    return null
+  }
+  /** private.propose_expense_version: a correction, version N+1, answered afresh. */
+  function propose(e: FakeExpense, content: FakeContent, userId: string, requestId: string, rawNote: string | null): Result {
+    const note = rawNote?.trim() || null
+    const latest = latestOf(e)
+    if (comparable(content) === comparable(latest.content)) return fault('22023', 'Nothing has changed. Change something before sending a correction.')
+    if (isUnderReview(latest)) Object.assign(latest, { status: 'superseded', decided_at: now(), decided_by: userId, decided_by_name: nameOfUser(e.group_id, userId) })
+    const number = e.latest_version + 1
+    const fixed = contentOf(content)
+    fixed.args = { ...fixed.args, p_user_id: e.args.p_user_id, p_group_id: e.group_id, p_request_id: e.args.p_request_id }
+    e.versions.push(makeVersion(e.group_id, number, fixed, 'corrected', userId, note, requestId))
+    e.latest_version = number
+    if (e.approved_version === null) {
+      applyContent(e, fixed)
+      e.status = 'pending'
+    }
+    const status = startReview(e, userId)
+    logBy(e.group_id, userId, 'expense_revised', {
+      expense_id: e.id,
+      title: fixed.args.p_title,
+      amount_paise: fixed.total_paise,
+      previous_amount_paise: latest.content.total_paise,
+      category: fixed.args.p_category,
+      version: number,
+      reason: note,
+      status,
+    })
+    return { data: { id: e.id, version: number, status }, error: null }
+  }
+  /** The checks the database makes on what a version says: everyone in it is in the group, and it adds up. */
+  function checkContent(groupId: string, c: FakeContent): Result | null {
+    const inGroup = (id: unknown) => listOf(groupId).some((m) => m.member_id === id && (m.status === 'active' || m.status === 'pending'))
+    if (!c.args.p_participants.length || !c.args.p_participants.every((x) => inGroup(x.member_id)) || !inGroup(c.paid_by)) return fail('PKY14')
+    const sum = (xs: number[]) => xs.reduce((t, x) => t + x, 0)
+    if (sum(c.args.p_participants.map((x) => x.share_paise)) !== c.total_paise) return fail('PKY15')
+    if (c.args.p_items && sum(c.args.p_items.map((i) => i.unit_price_paise * i.quantity)) !== c.total_paise) return fail('PKY15')
+    if (c.args.p_split_type === 'PERCENTAGE' && sum(c.args.p_participants.map((x) => x.percentage_basis_points ?? 0)) !== 10_000) return fail('PKY15')
+    return null
+  }
+  /** A share link, if it works (private.usable_share_link): its expense and link. */
+  function linkFor(token: unknown) {
+    for (const e of expenses) {
+      const link = e.links.find((l) => l.token === token)
+      if (link) return { e, link }
+    }
+    return null
+  }
+  const memberName = (m: FakeMemberRow | undefined) => m?.full_name ?? (m?.phone_last4 ? `••••${m.phone_last4}` : null)
+
+  /** A version as private.expense_snapshot stores it. */
+  function contentJson(c: FakeContent) {
+    return {
+      title: c.args.p_title,
+      description: c.args.p_description,
+      category: c.args.p_category,
+      expense_date: c.args.p_expense_date,
+      total_amount_paise: c.total_paise,
+      split_type: c.args.p_split_type,
+      paid_by: c.paid_by,
+      participants: c.args.p_participants.map((x) => ({
+        member_id: x.member_id,
+        share_paise: x.share_paise,
+        percentage_basis_points: x.percentage_basis_points ?? null,
+        share_count: x.share_count ?? null,
+      })),
+      items: (c.args.p_items ?? []).map((i) => ({
+        name: i.name,
+        unit_price_paise: i.unit_price_paise,
+        quantity: i.quantity,
+        amount_paise: i.unit_price_paise * i.quantity,
+        split_method: i.split,
+        consumers: i.consumers,
+      })),
+      ...(c.bill ? { bill: structuredClone(c.bill) } : {}),
+    }
+  }
+  const answerJson = (a: FakeApproval) => ({
+    member_id: a.member_id,
+    decision: a.decision,
+    note: a.note,
+    suggested_share_paise: a.suggested_share_paise,
+    via: a.via,
+    responded_by: a.responded_by,
+    responded_by_name: a.responded_by_name,
+    at: a.at,
+  })
+  /** private.expense_review_json: where the latest version stands. */
+  function reviewJson(e: FakeExpense) {
+    const v = latestOf(e)
+    const approvers = approversOf(v.content)
+    const answers = answersTo(e, v.version)
+    return {
+      version: v.version,
+      status: v.status,
+      origin: v.origin,
+      change_note: v.change_note,
+      proposed_by: v.created_by,
+      proposed_by_name: v.created_by_name,
+      proposed_at: v.created_at,
+      approvers,
+      responses: approvers.flatMap((id) => (answers.has(id) ? [answerJson(answers.get(id)!)] : [])),
+      proposal:
+        e.approved_version !== null && isUnderReview(v)
+          ? {
+              title: v.content.args.p_title,
+              total_amount_paise: v.content.total_paise,
+              paid_by: v.content.paid_by,
+              participants: v.content.args.p_participants.map((x) => ({ member_id: x.member_id, share_paise: x.share_paise })),
+            }
+          : null,
+    }
+  }
+
   function syncSettlement(x: FakeSettlement) {
     sync(
       'settlement',
@@ -639,36 +1004,54 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   }
 
   function expenseJson(e: FakeExpense) {
-          const creator = listOf(e.group_id).find((m) => m.user_id === e.args.p_user_id)
-          return {
-            id: e.id,
-            title: e.args.p_title,
-            description: e.args.p_description,
-            category: e.args.p_category,
-            expense_date: e.args.p_expense_date,
-            total_amount_paise: e.total_paise,
-            split_type: e.args.p_split_type,
-            status: e.status,
-            paid_by: e.paid_by,
-            created_by: e.args.p_user_id,
-            created_by_name: creator?.full_name ?? null,
-            created_at: e.created_at,
-            participants: e.args.p_participants.map((p) => ({
-              member_id: p.member_id,
-              share_paise: p.share_paise,
-              percentage_basis_points: p.percentage_basis_points ?? null,
-              share_count: p.share_count ?? null,
-            })),
-            items: (e.args.p_items ?? []).map((i) => ({
-              name: i.name,
-              unit_price_paise: i.unit_price_paise,
-              quantity: i.quantity,
-              amount_paise: i.unit_price_paise * i.quantity,
-              split_method: i.split,
-              consumers: i.consumers,
-            })),
-            ...(e.bill ? { bill: structuredClone(e.bill) } : {}),
-          }
+    return {
+      id: e.id,
+      ...contentJson(e),
+      status: e.status,
+      created_by: e.args.p_user_id,
+      created_by_name: nameOfUser(e.group_id, e.args.p_user_id),
+      created_at: e.created_at,
+      latest_version: e.latest_version,
+      approved_version: e.approved_version,
+      review: reviewJson(e),
+    }
+  }
+
+  /** get_expense_details */
+  function expenseDetails(e: FakeExpense) {
+    const g = find(e.group_id)!
+    const named = new Set([...e.versions.flatMap((v) => approversOf(v.content)), ...e.approvals.map((a) => a.member_id)])
+    const order = { active: 0, pending: 1, left: 2, removed: 2 } as const
+    return {
+      expense: expenseJson(e),
+      group: { id: g.id, name: g.name, emoji: g.emoji, status: g.status },
+      my_member_id: myRow(g.id)?.member_id ?? null,
+      members: listOf(g.id)
+        .filter((m) => m.status === 'active' || m.status === 'pending' || named.has(m.member_id))
+        .sort((a, b) => order[a.status] - order[b.status])
+        .map(memberJson),
+      versions: [...e.versions].reverse().map((v) => ({
+        version: v.version,
+        status: v.status,
+        origin: v.origin,
+        change_note: v.change_note,
+        created_by: v.created_by,
+        created_by_name: v.created_by_name,
+        created_at: v.created_at,
+        decided_at: v.decided_at,
+        decided_by: v.decided_by,
+        decided_by_name: v.decided_by_name,
+        snapshot: { id: e.id, ...contentJson(v.content) },
+        approvers: approversOf(v.content),
+        responses: e.approvals.filter((a) => a.version === v.version).map((a) => ({ id: a.id, ...answerJson(a) })),
+      })),
+      share_links:
+        e.args.p_user_id === me.id
+          ? e.links
+              .filter((l) => !l.revoked)
+              .map((l) => ({ member_id: l.member_id, created_at: l.created_at, expires_at: l.expires_at, expired: Date.parse(l.expires_at) <= Date.now() }))
+          : [],
+    }
   }
 
   /** get_personal_ledger for the signed-in user. */
@@ -989,6 +1372,9 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       const e = expenses.find((x) => x.id === a.p_expense_id && x.group_id === g.id)
       if (!e) return fail('22023')
       if (e.status !== 'approved') return fail('PKY18')
+      if (isUnderReview(latestOf(e))) {
+        return fault('PKY18', "A correction of this expense is waiting for answers. Record the refund once it's approved or withdrawn.")
+      }
       if (a.p_shares.reduce((t, x) => t + x.amount_paise, 0) !== a.p_amount_paise) return fail('PKY15')
       const r: FakeRefund = {
         id: fakeExpenseId(),
@@ -1037,26 +1423,14 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       const repeat = expenseRequests.get(a.p_request_id)
       if (repeat) return { data: repeat, error: null }
       if (g.status === 'archived') return fail('PKY03')
-      const inGroup = (id: unknown) => listOf(g.id).find((m) => m.member_id === id && (m.status === 'active' || m.status === 'pending'))
-      if (!a.p_participants.length || !a.p_participants.every((p) => inGroup(p.member_id))) return fail('PKY14')
-      const payer = inGroup(a.p_paid_by)
-      if (!payer) return fail('PKY14')
-      // What the database checks before it commits: everything adds up.
-      const sum = (xs: number[]) => xs.reduce((t, x) => t + x, 0)
-      if (sum(a.p_participants.map((p) => p.share_paise)) !== a.p_total_paise) return fail('PKY15')
-      if (a.p_items && sum(a.p_items.map((i) => i.unit_price_paise * i.quantity)) !== a.p_total_paise) return fail('PKY15')
-      if (a.p_split_type === 'PERCENTAGE' && sum(a.p_participants.map((p) => p.percentage_basis_points ?? 0)) !== 10_000) return fail('PKY15')
-      const expense: FakeExpense = {
-        id: fakeExpenseId(),
-        group_id: g.id,
-        total_paise: a.p_total_paise,
-        paid_by: payer.member_id,
-        status: 'approved',
-        created_at: now(),
-        args: structuredClone(a),
-      }
-      expenses.push(expense)
-      syncLedger(expense)
+      // What the database checks before it commits: everyone is in the group, everything adds up.
+      const content: FakeContent = { total_paise: a.p_total_paise, paid_by: a.p_paid_by, args: structuredClone(a) }
+      const wrong = checkContent(g.id, content)
+      if (wrong) return wrong
+      const payer = listOf(g.id).find((m) => m.member_id === a.p_paid_by)!
+      // Phase 8: it waits for everyone in it (whoever added it agreed by adding it).
+      const expense = newExpense(g.id, content, a.p_user_id, a.p_request_id)
+      const status = startReview(expense, a.p_user_id)
       expenseRequests.set(a.p_request_id, expense.id)
       log(
         g.id,
@@ -1070,10 +1444,203 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
           participant_count: a.p_participants.length,
           payer_member_id: payer.member_id,
           ...(payer.user_id ? { user_id: payer.user_id } : { name: payer.full_name }),
+          status,
         },
         payer.full_name,
       )
       return { data: expense.id, error: null }
+    },
+    // Callable only by the create-group-expense function (see invoke below), like the real one.
+    revise_group_expense: (args) => {
+      const a = args as unknown as ReviseExpenseArgs
+      const e = expenses.find((x) => x.id === a.p_expense_id)
+      const locked = lockForCorrection(e, a.p_user_id)
+      if (locked || !e) return locked ?? notAllowed
+      const done = e.versions.find((v) => v.request_id === a.p_request_id && v.created_by === a.p_user_id)
+      if (done) return { data: { id: e.id, version: done.version, status: done.status }, error: null }
+      if (a.p_base_version !== e.latest_version) return fault('PKY31', `“${e.args.p_title}” has changed since you opened it. Look at it again, then correct it.`)
+      if (e.args.p_split_type === 'RECEIPT') return fault('22023', 'An expense split from a receipt is corrected item by item, from its bill.')
+      const { p_expense_id: _id, p_base_version: _base, p_change_note: note, ...rest } = structuredClone(a)
+      const content: FakeContent = { total_paise: a.p_total_paise, paid_by: a.p_paid_by, args: { ...rest, p_group_id: e.group_id } }
+      const wrong = checkContent(e.group_id, content)
+      if (wrong) return wrong
+      return propose(e, content, a.p_user_id, a.p_request_id, note)
+    },
+    // Callable only by the split-receipt function: the same bill, divided again.
+    revise_receipt_split: (args) => {
+      const a = args as unknown as ReviseReceiptSplitArgs
+      const e = expenses.find((x) => x.id === a.p_expense_id)
+      const locked = lockForCorrection(e, a.p_user_id)
+      if (locked || !e) return locked ?? notAllowed
+      const done = e.versions.find((v) => v.request_id === a.p_request_id && v.created_by === a.p_user_id)
+      if (done) return { data: { id: e.id, version: done.version, status: done.status }, error: null }
+      if (a.p_base_version !== e.latest_version) return fault('PKY31', `“${e.args.p_title}” has changed since you opened it. Look at it again, then correct it.`)
+      const bill = latestOf(e).content.bill
+      if (e.args.p_split_type !== 'RECEIPT' || !bill) return fault('22023', 'Only an expense split from a receipt is corrected from its bill.')
+      const sum = (xs: number[]) => xs.reduce((t, x) => t + x, 0)
+      if (a.p_items.length !== bill.items.length || a.p_charges.length !== bill.charges.length || a.p_charges.some((c, i) => c.kind !== bill.charges[i]!.kind)) return fail('22023')
+      const content: FakeContent = {
+        total_paise: e.total_paise,
+        paid_by: a.p_paid_by,
+        args: {
+          ...structuredClone(e.args),
+          p_title: a.p_title,
+          p_description: a.p_description,
+          p_category: a.p_category,
+          p_expense_date: a.p_expense_date,
+          p_paid_by: a.p_paid_by,
+          p_participants: a.p_participants.map((x) => ({ member_id: x.member_id, share_paise: x.share_paise })),
+        },
+        bill: {
+          items: bill.items.map((item) => {
+            const given = a.p_items.find((x) => x.position === item.position)!
+            return { ...item, split_method: given.split, shares: given.shares.map((x) => ({ member_id: x.member_id, weight: x.weight, share_paise: x.share_paise })) }
+          }),
+          charges: bill.charges.map((c, i) => ({ ...c, distribution: a.p_charges[i]!.distribution, shares: a.p_charges[i]!.shares.map((x) => ({ ...x })) })),
+        },
+      }
+      const wrong = checkContent(e.group_id, content)
+      if (wrong) return wrong
+      if (
+        bill.items.some((item) => sum(a.p_items.find((x) => x.position === item.position)?.shares.map((x) => x.share_paise) ?? []) !== item.amount_paise) ||
+        bill.charges.some((c, i) => sum(a.p_charges[i]!.shares.map((x) => x.share_paise)) !== c.amount_paise)
+      )
+        return fail('PKY15')
+      return propose(e, content, a.p_user_id, a.p_request_id, a.p_change_note)
+    },
+    respond_to_expense: (args) => {
+      const e = expenses.find((x) => x.id === args.p_expense_id)
+      const mine = e ? myRow(e.group_id) : undefined
+      if (!e || !mine) return fault('42501', 'Only members of the group can answer its expenses.')
+      return respond(e, args.p_version, mine.member_id, args.p_decision, args.p_note, args.p_suggested_share_paise ?? null, 'member', me.id)
+    },
+    confirm_expense_for_member: (args) => {
+      const e = expenses.find((x) => x.id === args.p_expense_id)
+      if (!e || !myRow(e.group_id)) return fault('42501', 'Only members of the group can answer its expenses.')
+      if (e.args.p_user_id !== me.id) return fault('42501', `Only whoever added “${e.args.p_title}” can confirm it for someone.`)
+      const m = listOf(e.group_id).find((x) => x.member_id === args.p_member_id)
+      if (!m || m.user_id || m.status !== 'pending') {
+        return fault('22023', "Only someone invited who hasn't joined Pocky yet can be confirmed for. Everyone else answers for themselves.")
+      }
+      return respond(e, args.p_version, m.member_id, 'accepted', null, null, 'on_behalf', me.id)
+    },
+    withdraw_expense_correction: (args) => {
+      const e = expenses.find((x) => x.id === args.p_expense_id)
+      const locked = lockForCorrection(e, me.id)
+      if (locked || !e) return locked ?? notAllowed
+      if (e.approved_version === null) return fault('22023', `Only a correction of an approved expense can be withdrawn. Correct “${e.args.p_title}” again instead.`)
+      const v = latestOf(e)
+      if (args.p_version !== e.latest_version || !isUnderReview(v)) return fault('PKY30', `That correction of “${e.args.p_title}” isn't waiting for answers any more.`)
+      Object.assign(v, { status: 'withdrawn', decided_at: now(), decided_by: me.id, decided_by_name: me.name })
+      return { data: 'withdrawn', error: null }
+    },
+    create_expense_share_link: (args) => {
+      const e = expenses.find((x) => x.id === args.p_expense_id)
+      const locked = lockForCorrection(e, me.id)
+      if (locked || !e) return locked ?? notAllowed
+      const m = listOf(e.group_id).find((x) => x.member_id === args.p_member_id)
+      if (!m || m.user_id || m.status !== 'pending') {
+        return fault('22023', "Only someone invited who hasn't joined Pocky yet needs a link. Everyone else answers in the app.")
+      }
+      const v = latestOf(e)
+      if (!isUnderReview(v)) return fault('PKY30', `“${e.args.p_title}” isn't waiting for answers.`)
+      if (!approversOf(v.content).includes(m.member_id)) return fault('22023', `Only someone in “${e.args.p_title}” can be asked to answer it.`)
+      for (const l of e.links) if (l.member_id === m.member_id) l.revoked = true
+      const link = {
+        id: `link-${++shareSeq}`,
+        member_id: m.member_id,
+        token: fakeInviteToken(),
+        created_at: now(),
+        expires_at: new Date(Date.now() + WEEK_MS).toISOString(),
+        revoked: false,
+        created_by_name: me.name,
+      }
+      e.links.push(link)
+      return { data: { token: link.token, expires_at: link.expires_at }, error: null }
+    },
+    get_expense_details: (args) => {
+      const e = expenses.find((x) => x.id === args.p_expense_id)
+      const mine = e ? listOf(e.group_id).some((m) => m.user_id === me.id && m.status !== 'pending') : false
+      return { data: e && mine ? expenseDetails(e) : null, error: null }
+    },
+    list_my_expense_reviews: () => {
+      const items = expenses.flatMap((e) => {
+        const g = find(e.group_id)
+        const mine = myRow(e.group_id)
+        const v = latestOf(e)
+        if (!g || g.status !== 'active' || !mine || !isUnderReview(v)) return []
+        const waiting = approversOf(v.content).includes(mine.member_id) && !e.approvals.some((a) => a.version === v.version && a.member_id === mine.member_id)
+        const mineToFix = e.args.p_user_id === me.id && v.status === 'disputed'
+        if (!waiting && !mineToFix) return []
+        return [
+          {
+            expense_id: e.id,
+            group_id: g.id,
+            group_name: g.name,
+            group_emoji: g.emoji,
+            title: v.content.args.p_title,
+            category: v.content.args.p_category,
+            total_amount_paise: v.content.total_paise,
+            version: v.version,
+            status: v.status,
+            correction: e.approved_version !== null,
+            my_share_paise: v.content.args.p_participants.find((x) => x.member_id === mine.member_id)?.share_paise ?? null,
+            paid_by_name: memberName(listOf(g.id).find((m) => m.member_id === v.content.paid_by)),
+            proposed_by_name: v.created_by_name,
+            proposed_at: v.created_at,
+            waiting_for_me: waiting,
+            mine_to_fix: mineToFix,
+          },
+        ]
+      })
+      return { data: items.sort((a, b) => b.proposed_at.localeCompare(a.proposed_at)), error: null }
+    },
+    get_shared_expense: (args) => {
+      const found = linkFor(args.p_token)
+      if (!found) return { data: { state: 'invalid' }, error: null }
+      const { e, link } = found
+      if (link.revoked) return { data: { state: 'replaced', shared_by: link.created_by_name }, error: null }
+      if (Date.parse(link.expires_at) <= Date.now()) return { data: { state: 'expired', shared_by: link.created_by_name }, error: null }
+      const m = listOf(e.group_id).find((x) => x.member_id === link.member_id)
+      if (m?.user_id) return { data: { state: 'joined', shared_by: link.created_by_name }, error: null }
+      if (!m || m.status !== 'pending') return { data: { state: 'invalid' }, error: null }
+      const g = find(e.group_id)!
+      const v = latestOf(e)
+      const approvers = approversOf(v.content)
+      const mine = answersTo(e, v.version).get(m.member_id)
+      return {
+        data: {
+          state: 'ok',
+          shared_by: link.created_by_name,
+          expires_at: link.expires_at,
+          group: { name: g.name, emoji: g.emoji, archived: g.status === 'archived' },
+          you: { member_id: m.member_id, name: memberName(m) },
+          expense: { status: e.status, approved_version: e.approved_version, created_by_name: nameOfUser(e.group_id, e.args.p_user_id) },
+          version: {
+            number: v.version,
+            status: v.status,
+            change_note: v.change_note,
+            proposed_at: v.created_at,
+            proposed_by_name: v.created_by_name,
+            snapshot: contentJson(v.content),
+            approvers,
+          },
+          people: approvers.map((id) => {
+            const row = listOf(e.group_id).find((x) => x.member_id === id)
+            return { member_id: id, name: memberName(row) }
+          }),
+          response: mine ? { decision: mine.decision, note: mine.note, suggested_share_paise: mine.suggested_share_paise, via: mine.via, at: mine.at } : null,
+        },
+        error: null,
+      }
+    },
+    respond_to_shared_expense: (args) => {
+      const found = linkFor(args.p_token)
+      const m = found ? listOf(found.e.group_id).find((x) => x.member_id === found.link.member_id) : undefined
+      if (!found || found.link.revoked || Date.parse(found.link.expires_at) <= Date.now() || !m || m.user_id || m.status !== 'pending') {
+        return fault('PKY32', "This link doesn't work any more. Ask whoever sent it for a new one.")
+      }
+      return respond(found.e, args.p_version, m.member_id, args.p_decision, args.p_note, args.p_suggested_share_paise ?? null, 'link', null)
     },
     get_group_invite_link: (args) => {
       const g = find(args.p_group_id)
@@ -1259,7 +1826,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         return { data: null, error: failure }
       }
       // Only the server (the create-group-expense function) may save expenses.
-      if (fn === 'save_group_expense' || fn === 'save_expense_refund') return { data: null, error: { code: '42501', message: `permission denied for function ${fn}` } }
+      if (fn === 'save_group_expense' || fn === 'save_expense_refund' || fn === 'revise_group_expense' || fn === 'revise_receipt_split') return { data: null, error: { code: '42501', message: `permission denied for function ${fn}` } }
       const handler = handlers[fn]
       if (!handler) return { data: null, error: { code: 'PGRST202', message: `unknown function ${fn}` } }
       const result = handler(args)
@@ -1322,7 +1889,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
               .map((m) => ({ id: m.member_id, userId: m.user_id, status: m.status as 'active' | 'pending' })),
             expense: e
               ? {
-                  status: e.status,
+                  status: e.status === 'approved' ? 'approved' : 'pending',
                   participants: e.args.p_participants.map((p) => ({ memberId: p.member_id, sharePaise: p.share_paise })),
                   refunded: refunds.filter((r) => r.expense_id === e.id).flatMap((r) => r.shares.map((x) => ({ memberId: x.member_id, amountPaise: x.amount_paise }))),
                 }
@@ -1384,8 +1951,16 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         const saved = handlers.save_group_expense!({ ...args })
         return saved.error ? { ok: false, code: saved.error.code ?? null, message: saved.error.message } : { ok: true, id: saved.data as string }
       },
+      revise: async (args) => revised(handlers.revise_group_expense!({ ...args })),
     })
     return result.status === 200 ? { data: result.body, error: null } : httpError(result.status, (result.body as { error: unknown }).error)
+  }
+
+  /** A correction's result, as the Edge Functions get it from the database. */
+  function revised(result: Result): ReviseResult {
+    if (result.error) return { ok: false, code: result.error.code ?? null, message: result.error.message }
+    const done = result.data as { id: string; version: number; status: string }
+    return { ok: true, id: done.id, version: done.version, status: done.status }
   }
 
   /** client.from('groups').update(patch).eq('id', id).select('id') */
@@ -1555,13 +2130,9 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         a.p_participants.some((p) => shareOf(p.member_id) !== p.share_paise)
       )
         return fail('PKY15')
-      const expense: FakeExpense = {
-        id: fakeExpenseId(),
-        group_id: g.id,
+      const expense = newExpense(g.id, {
         total_paise: total,
         paid_by: payer.member_id,
-        status: 'approved',
-        created_at: now(),
         args: {
           p_user_id: a.p_user_id,
           p_group_id: g.id,
@@ -1594,9 +2165,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
             shares: c.shares.map((s) => ({ member_id: s.member_id, share_paise: s.share_paise })),
           })),
         },
-      }
-      expenses.push(expense)
-      syncLedger(expense)
+      }, a.p_user_id, a.p_request_id)
+      const status = startReview(expense, a.p_user_id)
       expenseRequests.set(a.p_request_id, expense.id)
       log(
         g.id,
@@ -1610,6 +2180,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
           participant_count: a.p_participants.length,
           payer_member_id: payer.member_id,
           ...(payer.user_id ? { user_id: payer.user_id } : { name: payer.full_name }),
+          status,
         },
         payer.full_name,
       )
@@ -1630,15 +2201,12 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     /** An expense someone added earlier (approved unless `status` says otherwise), posted to the books. */
     seedExpense(groupId: string, seed: FakeExpenseSeed) {
       const payerRow = listOf(groupId).find((m) => m.member_id === seed.paidBy)
-      const expense: FakeExpense = {
-        id: fakeExpenseId(),
-        group_id: groupId,
+      const createdBy = seed.createdBy ?? payerRow?.user_id ?? me.id
+      const expense = newExpense(groupId, {
         total_paise: seed.totalPaise,
         paid_by: seed.paidBy,
-        status: seed.status ?? 'approved',
-        created_at: now(),
         args: {
-          p_user_id: payerRow?.user_id ?? me.id,
+          p_user_id: createdBy,
           p_group_id: groupId,
           p_request_id: `seed-${idSeq}`,
           p_title: seed.title,
@@ -1651,10 +2219,39 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
           p_participants: seed.shares.map(([member_id, share_paise]) => ({ member_id, share_paise, ...seed.extra?.[member_id] })),
           p_items: seed.items ?? null,
         },
-      }
-      expenses.push(expense)
-      syncLedger(expense)
+      }, createdBy, null)
+      startReview(expense, createdBy)
+      // Approved: everyone else accepted it too (themselves, or confirmed for someone invited).
+      if ((seed.status ?? 'approved') === 'approved') approveAll(expense)
       return expense
+    },
+    /** Someone in an expense answers its latest version (an invited person, through a link). */
+    answerAs(expenseId: string, memberId: string, decision: FakeApproval['decision'], note: string | null = null, suggestedSharePaise: number | null = null) {
+      const e = expenses.find((x) => x.id === expenseId)
+      if (!e) throw new Error(`No expense ${expenseId}`)
+      const m = listOf(e.group_id).find((x) => x.member_id === memberId)
+      const result = respond(e, e.latest_version, memberId, decision, note, suggestedSharePaise, m?.user_id ? 'member' : 'link', m?.user_id ?? null)
+      if (result.error) throw new Error(result.error.message)
+      return result.data as FakeVersion['status']
+    },
+    /** The expense's latest version as the split-receipt function loads it. */
+    splitVersion(expenseId: string): StoredSplitVersion | null {
+      const e = expenses.find((x) => x.id === expenseId)
+      if (!e) return null
+      const v = latestOf(e)
+      return {
+        groupId: e.group_id,
+        createdBy: e.args.p_user_id,
+        splitType: v.content.args.p_split_type,
+        version: v.version,
+        totalPaise: v.content.total_paise,
+        items: (v.content.bill?.items ?? []).map((i) => ({ position: i.position, name: i.name, quantity: i.quantity, amountPaise: i.amount_paise })),
+        charges: (v.content.bill?.charges ?? []).map((c) => ({ position: c.position, kind: c.kind, label: c.label, amountPaise: c.amount_paise })),
+      }
+    },
+    /** public.revise_receipt_split, for the split-receipt function. */
+    reviseReceiptSplit(args: ReviseReceiptSplitArgs): ReviseResult {
+      return revised(handlers.revise_receipt_split!({ ...args }))
     },
     /** A payment someone recorded earlier (confirmed unless `status` says otherwise), posted once confirmed. */
     seedSettlement(
@@ -1789,15 +2386,29 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       return personalEntries
     },
     /** Someone changed an expense (its shares, payer, date or status): the books are corrected by reversal. */
-    changeExpense(expenseId: string, change: { status?: 'approved' | 'pending'; shares?: [string, number][]; paidBy?: string; totalPaise?: number; date?: string }) {
+    changeExpense(expenseId: string, change: { status?: 'approved'; shares?: [string, number][]; paidBy?: string; totalPaise?: number; date?: string }) {
       const e = expenses.find((x) => x.id === expenseId)
       if (!e) throw new Error(`No expense ${expenseId}`)
-      if (change.status) e.status = change.status
-      if (change.paidBy) e.paid_by = e.args.p_paid_by = change.paidBy
-      if (change.totalPaise !== undefined) e.total_paise = e.args.p_total_paise = change.totalPaise
-      if (change.date) e.args.p_expense_date = change.date
-      if (change.shares) e.args.p_participants = change.shares.map(([member_id, share_paise]) => ({ member_id, share_paise }))
-      syncLedger(e)
+      if (change.paidBy || change.totalPaise !== undefined || change.date || change.shares) {
+        // A correction everyone agreed to: a new version, in force at once if the expense was approved.
+        const c = contentOf(latestOf(e).content)
+        if (change.paidBy) c.paid_by = c.args.p_paid_by = change.paidBy
+        if (change.totalPaise !== undefined) c.total_paise = c.args.p_total_paise = change.totalPaise
+        if (change.date) c.args.p_expense_date = change.date
+        if (change.shares) c.args.p_participants = change.shares.map(([member_id, share_paise]) => ({ member_id, share_paise }))
+        const latest = latestOf(e)
+        if (isUnderReview(latest)) latest.status = 'superseded'
+        const v = makeVersion(e.group_id, e.latest_version + 1, c, 'corrected', e.args.p_user_id, null, null)
+        e.versions.push(v)
+        e.latest_version = v.version
+        applyContent(e, c)
+        if (e.approved_version !== null) {
+          Object.assign(v, { status: 'approved', decided_at: now() })
+          e.approved_version = v.version
+          syncLedger(e)
+        } else e.status = 'pending'
+      }
+      if (change.status === 'approved') approveAll(e)
       return e
     },
     get groups() {
