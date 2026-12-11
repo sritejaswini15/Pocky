@@ -46,6 +46,10 @@ Intelligent group expense manager and personal finance tracker.
     your merchant rules, then common merchants, then words, learning from your corrections; every
     change kept as a version; a history filtered by date, category, merchant, amount and payment
     method; personal spending kept apart from group money.
+17. Budgets, savings and safe to spend (Phase 9B): your balance, income and savings plan; budgets
+    overall or by category, monthly, weekly or for dates you choose, with alerts at 80% and 100%;
+    money set aside, used or moved out; bills until they're paid; and safe to spend, worked out
+    from Pocky's books with every group expense counted once.
 
 Insights is a later phase. It is intentionally not built yet: the app shows labelled "coming
 soon" or empty states for it, never sample data.
@@ -137,6 +141,8 @@ tests/
 | `/app/expenses`  | signed-in                            | Group expenses waiting for your answer or for you to correct, the history of your personal expenses (newest or oldest first, filtered by `?from=&to=&category=&merchant=&min=&max=&method=&sort=`; each opens to edit or delete), and buttons to add a personal or a group expense |
 | `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add (`?receipt=<id>` starts from one of your confirmed receipts), change or delete a personal expense; the edit page shows every version |
 | `/app/expenses/categories` | signed-in                  | Your categories (add, rename, delete), the built-in ones, and your merchant rules (add, change, delete) |
+| `/app/budgets`   | signed-in                            | Budgets and savings: safe to spend and how it's worked out (Expected in apart), the balances you gave, budgets with their progress and alerts (add, change, delete), savings (set aside, use, move out, undo, history) and bills (add, change, mark paid, delete) |
+| `/app/budgets/setup` | signed-in                        | Your starting point: your balance (the first time), monthly income, savings target and plan, the day your month starts, the alert |
 | `/app/receipts`, `/app/receipts/new`, `/app/receipts/:id` | signed-in | Your receipts; scan one (read on the device); check, correct and confirm one; record a confirmed one as a personal expense |
 | `/app/receipts/:id/split?group=<id>` | signed-in, the receipt's owner | Split a confirmed receipt item by item into one of your groups: who was there, who had each item, how fees are divided, a live preview of everyone's part |
 | `/app/groups/:id/expenses/:expenseId` | signed-in member of that group | One group expense: where it is in its review, your part of it (your items, your part of taxes and fees, what you owe whom), your answer (accept, dispute, ask for a correction), the bill or how it's split, who has answered (confirm for someone invited, share link), and every version with its answers |
@@ -155,7 +161,7 @@ back to `/join` if they opened an invitation link before signing in.
 ### App shell (Phase 2)
 
 - **Desktop (≥ 1024 px):** left sidebar with the brand, a notifications bell, an **Add expense** button,
-  navigation (Dashboard, Groups, Expenses, Ledgers, Settlements, Insights, Inbox), Settings and a
+  navigation (Dashboard, Groups, Expenses, Budgets, Ledgers, Settlements, Insights, Inbox), Settings and a
   profile chip.
 - **Phones:** a top bar (menu → drawer with the full navigation, bell) and a bottom bar (Dashboard,
   Groups, central **+**, Insights, Profile).
@@ -167,7 +173,7 @@ back to `/join` if they opened an invitation link before signing in.
 Every dashboard figure, list and chart reads from a **source** (`src/data/dashboard.ts`):
 
 ```ts
-availableBalance: notYet<number>('personal-finance'),   // labelled empty state, no request
+spendingByCategory: notYet<CategorySpend[]>('insights'), // labelled empty state, no request
 groups:           dashboardGroupsSource,                // remote('groups:dashboard', …) since Phase 3A
 ```
 
@@ -185,8 +191,10 @@ and their groups, with each group's total spending and what you paid (Phase 4A).
 group balances, and the dashboard's "You owe" and "You are owed", are the sums of your postings in
 each group's ledger (see [Group financial ledger](#group-financial-ledger-phase-5a)). Since Phase 5B,
 "Total personal spending" and "Recent activity" come from your personal ledger (see
-[Personal financial ledger](#personal-financial-ledger-phase-5b)). Every other money figure is still
-a labelled empty state.
+[Personal financial ledger](#personal-financial-ledger-phase-5b)). Since Phase 9B, "Available
+balance", "Savings reserved", "Budget progress" and the Safe to spend card come from your money
+overview (see [Budgets, savings and safe to spend](#budgets-savings-and-safe-to-spend-phase-9b)).
+Spending insights and notifications are still labelled empty states.
 
 ---
 
@@ -260,10 +268,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ### Tests
 
 ```bash
-npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger, personal expenses and categories, and debt simplification, with fast-check property tests
+npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger, personal expenses and categories, budgets, savings and safe to spend, and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched), budgets, savings and safe to spend (each figure's definition, bills due, savings limits, every group expense counted once) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched), safe to spend followed through group and personal spending, a payment, a bill and savings (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npm run test:ocr          # the real Tesseract (WebAssembly, in Node) reading the receipt photos in tests/fixtures/receipts: no network, no AI
 npx playwright install chromium   # once
@@ -2158,7 +2166,155 @@ form warns that it's already in your ledger and would count twice.
 
 **Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changed.
 
-**Not included:** budgets and spending insights (Insights is a later phase), recurring expenses,
+**Not included:** budgets (arrived with Phase 9B) and spending insights (Insights is a later phase), recurring expenses,
 importing bank statements, personal expenses in other currencies (they are in rupees), changing
 the global rules from the app, and moving a personal expense into a group (add it as a group
 expense instead).
+
+## Budgets, savings and safe to spend (Phase 9B)
+
+Tell Pocky what you have and what you plan, and it works out from its own books what's safe to
+spend. Everything is worked out in the database (`get_money_overview`, as of your local date); the
+app only shows it. Migration: `supabase/migrations/20261221120000_budgets_and_savings.sql`.
+
+### Your starting point
+
+**Budgets → Set up** (`/app/budgets/setup`, also linked from the dashboard):
+
+| Field | |
+| ----- | - |
+| What you have now | Your balance on a day: the cash and accounts you spend from. Pocky never assumes one: until you give it, there is no available balance and no safe to spend. Give a new one any time (**Update balance**); the newest is where it starts from. |
+| Monthly income | Optional. |
+| Monthly savings target | What you aim to save each month (₹0 or more). |
+| Each month, set aside | A fixed amount, a percentage of your income (which needs the income), or not right now. |
+| Your month starts on day | 1 to 28. A budget month runs from it: with 25, 10 Dec is in 25 Nov – 24 Dec. |
+| Warn me when safe to spend falls below | Optional. |
+
+Settings are versioned: a change made from settings that changed since, on another device say,
+is refused (`PKY31`).
+
+### What each figure means
+
+- **Available balance** = the latest balance you gave, plus the money in and out recorded in Pocky
+  after it: your personal expenses; group expenses you paid (the whole bill, as it left your
+  pocket); payments to settle up you sent or received (once confirmed); refunds you received;
+  savings moved to another account. "After it" means dated after the balance's day, or on that
+  day and recorded after you gave the balance (what you recorded before is already in it).
+- **Spent** (budgets and the month): your personal expenses, plus your **share** of each approved
+  group expense less your part of its refunds, by date and category. Paying someone back, or being
+  paid back, isn't spending. Group categories count as yours: Stay as Travel, Fun as Entertainment,
+  the rest by name.
+- **Dues you owe** and **Expected in**: your balance in each group you're in (Phase 5A). What you
+  owe is counted. What others owe you is shown as Expected in and never counted until it's paid to
+  you, when it's in your available balance.
+- **Savings reserved**: what you set aside, less what you used and what you moved out. Setting
+  aside is something you do, never assumed. Money set aside stays in your balance but isn't safe to
+  spend. Money **moved out** (to a savings account, say) leaves your balance and your savings
+  together.
+- **Upcoming bills**: every unpaid due date of your bills up to the end of the budget month,
+  overdue ones included, until you mark it paid.
+- **Safe to spend** = Available balance − Savings reserved − Dues you owe − Upcoming bills.
+
+**Nothing counts twice.** A group bill you paid leaves your balance once (what you paid) and is
+spending once (your share; the rest is owed to you). An expense still waiting for approval counts
+nowhere. A bill marked paid and recorded as an expense leaves the bills due as it comes off your
+balance, so safe to spend doesn't change. The personal expense form flags one that looks like a
+group expense you paid (Phase 9A).
+
+### Budgets
+
+An overall budget (everything you spend) or one for a category: each month, each week (Monday to
+Sunday), or for dates you choose (up to a year, optionally named: "Goa trip"). There is one
+overall budget and one per category for each month and for each week (`PKY36`), and up to 50 in
+all. Each budget shows what's spent of it. At 80% it warns; at 100% it's used up. A budget can keep
+a category that's since been deleted, but a new budget can't be given one.
+
+### Savings
+
+The page shows your target, what you set aside this month (net of what you used; moving savings
+out still counts) and your progress towards the target, and what's set aside now.
+
+- **Set aside ₹X** sets aside what's left of this month's plan.
+- **Set aside…** sets aside any amount, or a percentage of your income.
+- **Use savings** makes some of it spending money again.
+- **Moved out** records money moved out of your balance.
+
+You can't use or move out more than is set aside (`PKY34`). Any move can be undone, except that
+undoing money set aside can't leave less than nothing set aside.
+
+### Bills
+
+Rent, phone, subscriptions: each has a name, an amount, a category, how often it comes (once,
+weekly, monthly, quarterly or yearly) and when it's next due. Due dates step on from the first: a
+month on from 31 Jan is 28 Feb, then 31 Mar.
+
+- **Mark paid** pays the next due date, and only that one (`PKY35`). By default it also records
+  the bill as a personal expense, with how you paid. Untick that if you've already recorded it,
+  or paid it before you gave your balance.
+- Changing a bill's due date starts it again from there.
+- Deleting a bill keeps the expenses recorded for it.
+
+### Alerts and the dashboard
+
+Alerts show on the page and on the dashboard: safe to spend below your threshold, a budget used
+up, or a budget at 80% or more (only budgets counting today).
+
+On the dashboard, these all come from the same overview:
+- the **Safe to spend** card, with what it's after, Expected in and the alerts;
+- **Available balance** ("—", with a link to give one, until you do);
+- **Savings reserved**;
+- **Budget progress** (your overall monthly budget).
+
+Spending insights and notifications are still to come.
+
+### In the database
+
+- Tables: `money_settings`, `balance_checkins`, `budgets`, `recurring_bills`,
+  `recurring_bill_payments`, `savings_moves`. Each is yours alone and read-only to you: every
+  change goes through the functions.
+- Functions (signed in): `save_money_settings`, `record_balance`, `save_budget`, `delete_budget`,
+  `save_recurring_bill`, `delete_recurring_bill`, `pay_recurring_bill`, `save_savings_move`,
+  `delete_savings_move`, `get_money_overview`. Those that add something take a request id and are
+  safe to repeat.
+- Workings (private): `budget_month`, `bill_due_dates`, `bill_next_due`, `money_lines` (every line
+  of your money in the books, signed by its effect on you) and `savings_reserved`.
+- Error codes: `PKY31` settings changed since they were opened, `PKY34` more than you have set
+  aside, `PKY35` not the bill's next due date, `PKY36` a budget like that already exists (with
+  `42501` and `22023`).
+
+### Tests
+
+- **Unit:**
+  - `src/lib/moneyPlan.test.ts`: reading the overview, the order of alerts, what's still to set
+    aside, budget titles and periods, and every form's validation. Percentages and amounts have
+    fast-check property tests.
+  - `BudgetsPage.test.tsx`: setup and a stale edit; safe to spend and its breakdown; the alert; a
+    new balance; budgets with 80% and 100% alerts and the one-a-month rule; weekly and custom
+    budgets; savings set aside by amount and by percentage, used, moved out and undone; bills
+    added, marked paid with and without an expense, and overdue.
+  - `DashboardPage.test.tsx`: the Safe to spend card and the real cards.
+  - The fake backend for these is `tests/support/fake-money.ts`.
+- **Database** (`budgets_and_savings.test.sql`):
+  - privileges and RLS;
+  - months that start on your day, and due dates (from 31 Jan, weekly, quarterly, yearly from
+    29 Feb, once);
+  - settings validation and versions, and balances;
+  - a group expense, a payment and a refund in the available balance and in what's spent, each
+    counted once; an unapproved expense not counted; something recorded on the balance's own day;
+  - budgets (exactly 80% and 100%, upcoming and ended, one of each, deleted categories);
+  - bills due and overdue; paying (in order, safe to repeat, with and without an expense, bills
+    due once);
+  - savings limits and undo; safe to spend and its alert; someone else's data out of reach.
+- **Integration** (`budgets-and-savings.test.ts`, real phone sign-ups): safe to spend followed
+  through a group expense (counted once approved), a payment back (once confirmed), a personal
+  expense, a bill and savings; budgets and alerts; nobody else sees or changes any of it; signed
+  out, nothing.
+- **E2E** (`budgets.spec.ts`, on a phone and on desktop): from the dashboard to setup, a Food
+  budget warned at 84%, savings set aside, rent taking safe to spend below the alert and then paid,
+  and the dashboard agreeing.
+
+**Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changed.
+
+**Not included:** linking bank accounts or reading statements (the balance is the one you give),
+savings goals with deadlines, setting money aside automatically on payday, budgets carrying over
+to the next period, and notifications (a later phase).

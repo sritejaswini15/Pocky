@@ -3,6 +3,7 @@ import { FinancialOverview } from '../components/dashboard/FinancialOverview'
 import { GroupsOverview } from '../components/dashboard/GroupsOverview'
 import { QuickActions } from '../components/dashboard/QuickActions'
 import { RecentActivity } from '../components/dashboard/RecentActivity'
+import { SafeToSpendCard } from '../components/dashboard/SafeToSpend'
 import { SpendingOverview } from '../components/dashboard/SpendingOverview'
 import { PageHeader } from '../components/PageHeader'
 import { formatLongDate, friendlyLine, isoDate } from '../lib/greeting'
@@ -27,6 +28,7 @@ export function DashboardPage() {
         </p>
       </PageHeader>
 
+      <SafeToSpendCard />
       <FinancialOverview />
       <QuickActions />
 

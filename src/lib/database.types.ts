@@ -31,6 +31,52 @@ isOneToOne: false
       referencedColumns: ["id","group_id"]
     }
                   ]
+                },"balance_checkins": {
+                  Row: {
+                    "as_of": string,"balance_paise": number,"created_at": string,"creation_request_id": string,"id": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "as_of": string,"balance_paise": number,"created_at"?: string,"creation_request_id": string,"id"?: string,"user_id": string
+                  }
+                  Update: {
+                    "as_of"?: string,"balance_paise"?: number,"created_at"?: string,"creation_request_id"?: string,"id"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "balance_checkins_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"budgets": {
+                  Row: {
+                    "amount_paise": number,"category": string | null,"created_at": string,"ends_on": string | null,"id": string,"name": string | null,"period": string,"starts_on": string | null,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"category"?: string | null,"created_at"?: string,"ends_on"?: string | null,"id"?: string,"name"?: string | null,"period": string,"starts_on"?: string | null,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"category"?: string | null,"created_at"?: string,"ends_on"?: string | null,"id"?: string,"name"?: string | null,"period"?: string,"starts_on"?: string | null,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "budgets_category_fkey"
+      columns: ["category"]
+isOneToOne: false
+      referencedRelation: "personal_categories"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "budgets_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"expense_approvals": {
                   Row: {
                     "created_at": string,"decision": string,"expense_id": string,"group_id": string,"id": number,"member_id": string,"note": string | null,"responded_by": string | null,"share_link_id": string | null,"suggested_share_paise": number | null,"version_number": number,"via": string
@@ -565,6 +611,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"money_settings": {
+                  Row: {
+                    "alert_below_paise": number | null,"created_at": string,"month_start_day": number,"monthly_income_paise": number | null,"reserve_amount_paise": number | null,"reserve_kind": string,"reserve_percent": number | null,"savings_target_paise": number,"updated_at": string,"user_id": string,"version": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "alert_below_paise"?: number | null,"created_at"?: string,"month_start_day"?: number,"monthly_income_paise"?: number | null,"reserve_amount_paise"?: number | null,"reserve_kind": string,"reserve_percent"?: number | null,"savings_target_paise": number,"updated_at"?: string,"user_id": string,"version"?: number
+                  }
+                  Update: {
+                    "alert_below_paise"?: number | null,"created_at"?: string,"month_start_day"?: number,"monthly_income_paise"?: number | null,"reserve_amount_paise"?: number | null,"reserve_kind"?: string,"reserve_percent"?: number | null,"savings_target_paise"?: number,"updated_at"?: string,"user_id"?: string,"version"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "money_settings_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: true
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"personal_categories": {
                   Row: {
                     "archived_at": string | null,"created_at": string,"emoji": string,"id": string,"name": string,"position": number | null,"user_id": string | null
@@ -827,6 +893,84 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"recurring_bill_payments": {
+                  Row: {
+                    "amount_paise": number,"bill_id": string,"created_at": string,"creation_request_id": string,"due_on": string,"id": string,"paid_on": string,"personal_expense_id": string | null,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"bill_id": string,"created_at"?: string,"creation_request_id": string,"due_on": string,"id"?: string,"paid_on": string,"personal_expense_id"?: string | null,"user_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"bill_id"?: string,"created_at"?: string,"creation_request_id"?: string,"due_on"?: string,"id"?: string,"paid_on"?: string,"personal_expense_id"?: string | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "recurring_bill_payments_bill_id_fkey"
+      columns: ["bill_id"]
+isOneToOne: false
+      referencedRelation: "recurring_bills"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "recurring_bill_payments_personal_expense_id_fkey"
+      columns: ["personal_expense_id"]
+isOneToOne: false
+      referencedRelation: "personal_expenses"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "recurring_bill_payments_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"recurring_bills": {
+                  Row: {
+                    "amount_paise": number,"category": string,"created_at": string,"creation_request_id": string,"first_due": string,"frequency": string,"id": string,"name": string,"paid_through": string | null,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"category": string,"created_at"?: string,"creation_request_id": string,"first_due": string,"frequency": string,"id"?: string,"name": string,"paid_through"?: string | null,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"category"?: string,"created_at"?: string,"creation_request_id"?: string,"first_due"?: string,"frequency"?: string,"id"?: string,"name"?: string,"paid_through"?: string | null,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "recurring_bills_category_fkey"
+      columns: ["category"]
+isOneToOne: false
+      referencedRelation: "personal_categories"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "recurring_bills_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"savings_moves": {
+                  Row: {
+                    "amount_paise": number,"created_at": string,"creation_request_id": string,"id": string,"kind": string,"moved_on": string,"note": string | null,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"created_at"?: string,"creation_request_id": string,"id"?: string,"kind": string,"moved_on": string,"note"?: string | null,"user_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"created_at"?: string,"creation_request_id"?: string,"id"?: string,"kind"?: string,"moved_on"?: string,"note"?: string | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "savings_moves_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"settlement_round_balances": {
                   Row: {
                     "balance_paise": number,"group_id": string,"member_id": string,"round_id": string
@@ -1019,6 +1163,9 @@ isOneToOne: false
 "decline_settlement":
 { Args: { "p_settlement_id": string }; Returns: undefined
                            },
+"delete_budget":
+{ Args: { "p_budget_id": string }; Returns: undefined
+                           },
 "delete_group":
 { Args: { "p_group_id": string }; Returns: undefined
                            },
@@ -1033,6 +1180,12 @@ isOneToOne: false
                            },
 "delete_receipt":
 { Args: { "p_receipt_id": string }; Returns: undefined
+                           },
+"delete_recurring_bill":
+{ Args: { "p_bill_id": string }; Returns: undefined
+                           },
+"delete_savings_move":
+{ Args: { "p_move_id": string }; Returns: undefined
                            },
 "disable_group_invite_link":
 { Args: { "p_group_id": string }; Returns: undefined
@@ -1062,6 +1215,9 @@ isOneToOne: false
 { Args: { "p_group_id": string }; Returns: {
               "added_at": string,"added_by": string,"added_by_name": string,"avatar_emoji": string,"avatar_url": string,"full_name": string,"invite_expires_at": string,"joined_at": string,"left_at": string,"member_id": string,"phone": string,"phone_last4": string,"role": string,"status": string,"user_id": string
             }[]
+                           },
+"get_money_overview":
+{ Args: { "p_today"?: string }; Returns: Json
                            },
 "get_personal_ledger":
 { Args: Record<PropertyKey, never>; Returns: Json
@@ -1096,8 +1252,14 @@ isOneToOne: false
               "amount_paise": number,"from_member_id": string,"group_id": string,"other_avatar_emoji": string,"other_avatar_url": string,"other_member_id": string,"other_name": string,"other_status": string,"other_user_id": string,"paid_paise": number,"pending_paise": number,"round_id": string,"round_number": number,"to_member_id": string,"to_upi_id": string,"transfer_id": string
             }[]
                            },
+"pay_recurring_bill":
+{ Args: { "p_amount_paise": number,"p_bill_id": string,"p_due_on": string,"p_paid_on": string,"p_payment_method"?: string,"p_record": boolean,"p_request_id": string }; Returns: Json
+                           },
 "post_group_message":
 { Args: { "p_body": string,"p_group_id": string,"p_request_id"?: string }; Returns: number
+                           },
+"record_balance":
+{ Args: { "p_as_of": string,"p_balance_paise": number,"p_request_id": string }; Returns: Json
                            },
 "record_round_payment":
 { Args: { "p_amount_paise": number,"p_method": string,"p_note"?: string,"p_paid_on": string,"p_request_id": string,"p_transfer_id": string }; Returns: string
@@ -1128,6 +1290,9 @@ isOneToOne: false
 "revise_receipt_split":
 { Args: { "p_base_version": number,"p_category": string,"p_change_note": string,"p_charges": Json,"p_description": string,"p_expense_date": string,"p_expense_id": string,"p_items": Json,"p_paid_by": string,"p_participants": Json,"p_request_id": string,"p_title": string,"p_user_id": string }; Returns: Json
                            },
+"save_budget":
+{ Args: { "p_amount_paise": number,"p_budget_id": string,"p_category": string,"p_ends_on"?: string,"p_name"?: string,"p_period": string,"p_starts_on"?: string }; Returns: string
+                           },
 "save_expense_refund":
 { Args: { "p_amount_paise": number,"p_expense_id": string,"p_group_id": string,"p_note": string,"p_received_by": string,"p_refund_date": string,"p_request_id": string,"p_shares": Json,"p_user_id": string }; Returns: string
                            },
@@ -1136,6 +1301,9 @@ isOneToOne: false
                            },
 "save_merchant_rule":
 { Args: { "p_category": string,"p_merchant": string }; Returns: string
+                           },
+"save_money_settings":
+{ Args: { "p_alert_below_paise": number,"p_base_version": number,"p_month_start_day": number,"p_monthly_income_paise": number,"p_reserve_amount_paise": number,"p_reserve_kind": string,"p_reserve_percent": number,"p_savings_target_paise": number }; Returns: number
                            },
 "save_personal_category":
 { Args: { "p_category_id": string,"p_emoji": string,"p_name": string }; Returns: string
@@ -1148,6 +1316,12 @@ isOneToOne: false
                            },
 "save_receipt_split":
 { Args: { "p_category": string,"p_charges": Json,"p_description": string,"p_expense_date": string,"p_group_id": string,"p_items": Json,"p_paid_by": string,"p_participants": Json,"p_receipt_id": string,"p_request_id": string,"p_title": string,"p_user_id": string }; Returns: string
+                           },
+"save_recurring_bill":
+{ Args: { "p_amount_paise": number,"p_bill_id": string,"p_category": string,"p_frequency": string,"p_name": string,"p_next_due": string,"p_request_id": string }; Returns: string
+                           },
+"save_savings_move":
+{ Args: { "p_amount_paise": number,"p_kind": string,"p_moved_on": string,"p_note"?: string,"p_request_id": string }; Returns: string
                            },
 "save_settlement_round":
 { Args: { "p_as_of_entry_id": number,"p_balances": Json,"p_carry_forward": boolean,"p_group_id": string,"p_request_id": string,"p_transfers": Json,"p_user_id": string }; Returns: string

@@ -1,6 +1,7 @@
 import { pendingApprovalsSource } from './approvals'
 import { dashboardGroupsSource } from './groups'
 import { personalSpendingSource, recentActivitySource, youAreOwedSource, youOweSource } from './ledger'
+import { availableBalanceSource, budgetProgressSource, savingsReservedSource } from './money'
 import { notYet, type Source } from './source'
 
 /* ------------------------------------------------------------------------------------------------
@@ -39,14 +40,16 @@ export type BudgetProgress = { spentPaise: number; limitPaise: number }
 
 /* ------------------------------------------------------------------------------------------------
  * Sources. `notYet(...)` until the backing tables exist; when a module lands, its `notYet` becomes a
- * `remote(...)` query. Groups (Phase 3A), group balances (Phase 5A, from the groups' ledgers), and
- * your spending and recent activity (Phase 5B, from your personal ledger) and pending approvals
- * (Phase 8) are real; available balance, savings, budgets and insights are still to come.
+ * `remote(...)` query. Groups (Phase 3A), group balances (Phase 5A, from the groups' ledgers), your
+ * spending and recent activity (Phase 5B, from your personal ledger), pending approvals (Phase 8),
+ * and your available balance, savings and budget (Phase 9B, worked out by get_money_overview) are
+ * real; insights and notifications are still to come.
  * ---------------------------------------------------------------------------------------------- */
 
 export const dashboardSources = {
-  availableBalance: notYet<number>('personal-finance'),
-  savingsReserved: notYet<number>('savings'),
+  // null = you haven't told Pocky a balance yet.
+  availableBalance: availableBalanceSource,
+  savingsReserved: savingsReservedSource,
   personalSpending: personalSpendingSource,
   youOwe: youOweSource,
   youAreOwed: youAreOwedSource,
@@ -57,7 +60,7 @@ export const dashboardSources = {
   weeklySpending: notYet<PeriodSpend[]>('insights'),
   monthlySpending: notYet<PeriodSpend[]>('insights'),
   // null = the user hasn't set a budget.
-  budgetProgress: notYet<BudgetProgress | null>('budgets'),
+  budgetProgress: budgetProgressSource,
   unreadNotifications: notYet<number>('notifications'),
 } satisfies Record<string, Source<unknown>>
 

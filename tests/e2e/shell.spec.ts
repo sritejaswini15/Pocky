@@ -4,6 +4,7 @@ import { expect, newPhone, signUp, test } from './fixtures'
 const SECTIONS: [label: string, path: string, heading: string | RegExp][] = [
   ['Groups', '/app/groups', 'Groups'],
   ['Expenses', '/app/expenses', 'Expenses'],
+  ['Budgets', '/app/budgets', 'Budgets and savings'],
   ['Ledgers', '/app/ledgers', 'Your ledger'],
   ['Settlements', '/app/settlements', 'Settlements'],
   ['Insights', '/app/insights', 'Insights'],
@@ -29,17 +30,22 @@ test('dashboard shows real profile data and no invented figures', async ({ page,
   for (const label of ['Available balance', 'Savings reserved', 'Total personal spending', 'You owe', 'You are owed', 'Pending approvals']) {
     await expect(main.getByText(label, { exact: true })).toBeVisible()
   }
-  // Group balances are real (Phase 5A: the sums of your postings in your groups' ledgers), and so is
-  // what you've spent (Phase 5B, from your personal ledger): ₹0 each with nothing recorded. They're
-  // the only amounts on the page; every other figure is still to come.
+  // Group balances are real (Phase 5A: the sums of your postings in your groups' ledgers), and so are
+  // what you've spent (Phase 5B, from your personal ledger) and your savings (Phase 9B): ₹0 each with
+  // nothing recorded. Pocky doesn't know your balance until you tell it, so there's no figure for
+  // it, or for safe to spend: just a way to give it. Insights are still to come.
   const overview = main.getByRole('region', { name: 'Your money at a glance' })
   await expect(overview.getByRole('listitem').filter({ hasText: 'You owe' })).toHaveText(/^You owe\s*₹0$/)
   await expect(overview.getByRole('listitem').filter({ hasText: 'You are owed' })).toHaveText(/^You are owed\s*₹0$/)
   await expect(overview.getByRole('listitem').filter({ hasText: 'Total personal spending' })).toHaveText(/^Total personal spending\s*₹0$/)
-  expect(((await main.textContent()) ?? '').match(/₹/g)).toHaveLength(3)
+  await expect(overview.getByRole('listitem').filter({ hasText: 'Savings reserved' })).toHaveText(/^Savings reserved\s*₹0$/)
+  await expect(overview.getByRole('link', { name: 'Tell Pocky your balance' })).toBeVisible()
+  await expect(main.getByRole('region', { name: 'Safe to spend' }).getByRole('link', { name: 'Set up' })).toBeVisible()
+  expect(((await main.textContent()) ?? '').match(/₹/g)).toHaveLength(4)
   await expect(main.getByText("You're not in any groups yet")).toBeVisible()
   await expect(main.getByText('No activity yet')).toBeVisible()
-  await expect(main.getByText('Not tracking yet')).toHaveCount(4)
+  await expect(main.getByText('Not tracking yet')).toHaveCount(3)
+  await expect(main.getByText('No overall monthly budget yet.')).toBeVisible()
 })
 
 test('every section is reachable, navigation is client-side, and the session survives', async ({ page, sink, createdPhones }, testInfo) => {

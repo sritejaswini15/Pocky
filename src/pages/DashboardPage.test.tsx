@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { makeGroupRow } from '../../tests/support/fake-groups'
 import { createFakeSupabase, makeProfile, makeSession } from '../../tests/support/fake-supabase'
 import { renderApp, stubAuthSettings } from '../../tests/support/render-app'
+import { localDateInput } from '../lib/expenses'
 import { formatLongDate } from '../lib/greeting'
 
 function renderDashboard() {
@@ -15,7 +16,7 @@ function renderDashboard() {
   return fake
 }
 
-describe('DashboardPage (groups and group balances are real; personal finance is still to come)', () => {
+describe('DashboardPage (every figure is real; insights and notifications are still to come)', () => {
   beforeEach(() => {
     stubAuthSettings()
   })
@@ -26,20 +27,17 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     expect(screen.getByText(formatLongDate(new Date()))).toBeInTheDocument()
   })
 
-  it('shows all six overview cards: group balances and approvals are real, the rest are labelled empty states', async () => {
+  it('shows all six overview cards, each a real figure (or, for a balance nobody has told Pocky, a way to give it)', async () => {
     renderDashboard()
     const overview = await screen.findByRole('region', { name: 'Your money at a glance' })
-    const expectations: [string, string][] = [
-      ['Available balance', 'Arrives with personal finance tracking'],
-      ['Savings reserved', 'Arrives with savings goals'],
-    ]
     const cards = within(overview).getAllByRole('listitem')
     expect(cards).toHaveLength(6)
     const card = (label: string) => cards.find((c) => c.textContent?.startsWith(label))!
-    for (const [label, caption] of expectations) {
-      expect(card(label)).toHaveTextContent(caption)
-      expect(card(label)).toHaveTextContent('No figure yet.')
-    }
+    // Pocky doesn't know your balance until you tell it: no figure, and a link to give one.
+    await waitFor(() => expect(card('Available balance')).toHaveTextContent('Not known yet.'))
+    expect(within(card('Available balance')).getByRole('link', { name: 'Tell Pocky your balance' })).toHaveAttribute('href', '/app/budgets/setup')
+    // Nothing set aside: a real ₹0 (Phase 9B).
+    await waitFor(() => expect(card('Savings reserved')).toHaveTextContent('Savings reserved₹0'))
     // No groups, so nothing owed either way: real figures, not placeholders.
     await waitFor(() => expect(card('You owe')).toHaveTextContent('You owe₹0'))
     expect(card('You are owed')).toHaveTextContent('You are owed₹0')
@@ -80,8 +78,9 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     for (const panel of ['By category', 'This week', 'This month', 'Budget progress']) {
       expect(within(spending).getByRole('heading', { name: panel })).toBeInTheDocument()
     }
-    expect(within(spending).getAllByText('Not tracking yet')).toHaveLength(4)
-    expect(within(spending).getByText(/arrives with budgets/i)).toBeInTheDocument()
+    expect(within(spending).getAllByText('Not tracking yet')).toHaveLength(3)
+    // Budgets are real (Phase 9B): none set yet.
+    expect(await within(spending).findByText('No overall monthly budget yet.')).toBeInTheDocument()
   })
 
   it('"View all groups" opens Groups', async () => {
@@ -131,5 +130,55 @@ describe('DashboardPage (groups and group balances are real; personal finance is
     await user.click(within(actions).getByRole('link', { name: /view settlements/i }))
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/app/settlements'))
     expect(screen.getByRole('heading', { level: 1, name: 'Settlements' })).toBeInTheDocument()
+  })
+})
+
+describe('Safe to spend on the dashboard (Phase 9B)', () => {
+  beforeEach(() => {
+    stubAuthSettings()
+  })
+
+  it('asks for your balance before it says what’s safe to spend', async () => {
+    renderDashboard()
+    const card = await screen.findByRole('region', { name: 'Safe to spend' })
+    expect(await within(card).findByRole('link', { name: 'Set up' })).toHaveAttribute('href', '/app/budgets/setup')
+    expect(within(card).queryByTestId('dashboard-safe-to-spend')).not.toBeInTheDocument()
+  })
+
+  it('shows safe to spend, what it’s after, money expected in and alerts; the cards and budget panel agree', async () => {
+    const fake = createFakeSupabase({
+      session: makeSession(),
+      profile: makeProfile({ full_name: 'Ananya Rao', avatar_emoji: '🦋', onboarding_completed: true }),
+    })
+    const today = localDateInput()
+    fake.groups.seed(makeGroupRow({ name: 'Goa Trip', my_balance_paise: 60_000 }))
+    fake.groups.seed(makeGroupRow({ name: 'Flat', my_balance_paise: -25_000 }))
+    fake.groups.money.seedSettings({ savings_target_paise: 500_000, alert_below_paise: 1_000_000 })
+    fake.groups.money.seedBalance(3_000_000, today)
+    fake.groups.money.seedMove('reserve', 500_000, today)
+    fake.groups.money.seedBill({ name: 'Rent', amount_paise: 1_500_000, first_due: today, category: 'rent' })
+    fake.groups.money.seedBudget({ category: 'food', amount_paise: 100_000 })
+    fake.groups.money.seedBudget({ amount_paise: 2_000_000 })
+    fake.groups.seedPersonalExpense({ title: 'Dinner', amountPaise: 90_000, category: 'food', date: today })
+    renderApp('/app', fake)
+
+    const card = await screen.findByRole('region', { name: 'Safe to spend' })
+    // ₹30,000 − ₹900 = ₹29,100 available; − ₹5,000 savings − ₹250 owed − ₹15,000 rent.
+    await waitFor(() => expect(within(card).getByTestId('dashboard-safe-to-spend')).toHaveTextContent('₹8,850'))
+    expect(card).toHaveTextContent('₹29,100 available, after ₹5,000 in savings, ₹250 you owe in groups and ₹15,000 in bills due by')
+    expect(card).toHaveTextContent('Expected in: ₹600')
+    const alerts = within(card).getByRole('list', { name: 'Alerts' })
+    expect(alerts).toHaveTextContent('Safe to spend is below ₹10,000')
+    expect(alerts).toHaveTextContent('🍜 Food: 90% of the budget used')
+    expect(within(card).getByRole('link', { name: /Budgets and savings/ })).toHaveAttribute('href', '/app/budgets')
+
+    const overview = screen.getByRole('region', { name: 'Your money at a glance' })
+    const metric = (label: string) => within(overview).getAllByRole('listitem').find((c) => c.textContent?.startsWith(label))!
+    await waitFor(() => expect(metric('Available balance')).toHaveTextContent('Available balance₹29,100'))
+    await waitFor(() => expect(metric('Savings reserved')).toHaveTextContent('Savings reserved₹5,000'))
+
+    const spending = screen.getByRole('region', { name: 'Spending overview' })
+    await waitFor(() => expect(within(spending).getByRole('progressbar', { name: 'Budget used' })).toHaveAttribute('aria-valuenow', '4'))
+    expect(spending).toHaveTextContent('₹900 of ₹20,000')
   })
 })

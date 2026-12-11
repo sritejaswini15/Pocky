@@ -42,7 +42,7 @@ export function SpendingOverview({ sources = {}, className }: { sources?: Spendi
           </PanelBody>
         </Panel>
         <Panel title="Budget progress">
-          <PanelBody resource={budget} emoji="🎯" empty="No budget set.">
+          <PanelBody resource={budget} emoji="🎯" empty="No overall monthly budget yet.">
             {(b) => <BudgetBar budget={b} />}
           </PanelBody>
         </Panel>

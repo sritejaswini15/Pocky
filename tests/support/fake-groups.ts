@@ -10,6 +10,7 @@ import { handleFinalizeRound, type SettlementSnapshot } from '../../supabase/fun
 import { simplifyDebts } from '../../supabase/functions/_shared/debt-simplification.ts'
 import { CHARGE_LINE_NAMES, type ChargeLineKind } from '../../supabase/functions/_shared/bill-split.ts'
 import type { ReviseReceiptSplitArgs, SaveReceiptSplitArgs, StoredSplitVersion } from '../../supabase/functions/_shared/split-receipt.ts'
+import { createFakeMoney } from './fake-money'
 import { createFakePersonal } from './fake-personal'
 
 type DbError = { code: string; message: string }
@@ -375,6 +376,20 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const personalRequests = new Map<string, string>()
   /** Personal categories, merchant rules, suggestions and versions (Phase 9A). */
   const personal = createFakePersonal(me, { now: () => new Date().toISOString(), newId: () => fakeExpenseId() })
+  /** Budgets, savings, bills and balances, and the overview worked out from them (Phase 9B). */
+  const money = createFakeMoney({
+    now: () => new Date().toISOString(),
+    newId: () => fakeExpenseId(),
+    personalExpenses: () => personalExpenses,
+    groupBalances: () => groups.filter((g) => myRow(g.id)).map((g) => myBalance(g)),
+    categories: () => personal.ledgerCategories(),
+    usable: (category) => personal.usable(category),
+    savePersonalExpense: (args) => handlers.save_personal_expense!(args),
+    today: () => {
+      const d = new Date()
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    },
+  })
   /** The receipts backend, for attaching one to a personal expense (set by fake-supabase). */
   let receiptLink: ReceiptLink | null = null
   let entrySeq = 0
@@ -1262,6 +1277,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       return { data: null, error: null }
     },
     ...personal.handlers,
+    ...money.handlers,
     record_settlement: (args) => {
       const repeat = settlementRequests.get(args.p_request_id as string)
       if (repeat) return { data: repeat, error: null }
@@ -2414,6 +2430,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     },
     /** Personal categories, merchant rules and versions (see fake-personal.ts). */
     personal,
+    /** Budgets, savings, bills and balances (see fake-money.ts). */
+    money,
     /** A query on personal_merchant_rules or personal_expense_versions (failNext(name) applies). */
     personalTable(name: 'personal_merchant_rules' | 'personal_expense_versions') {
       return personal.table(name, () => {

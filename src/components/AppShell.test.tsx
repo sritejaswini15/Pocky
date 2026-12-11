@@ -16,6 +16,7 @@ const at = () => screen.getByTestId('location').textContent
 const PAGES: [link: string, path: string, heading: RegExp][] = [
   ['Groups', '/app/groups', /^Groups$/],
   ['Expenses', '/app/expenses', /^Expenses$/],
+  ['Budgets', '/app/budgets', /^Budgets and savings$/],
   ['Ledgers', '/app/ledgers', /^Your ledger$/],
   ['Settlements', '/app/settlements', /^Settlements$/],
   ['Insights', '/app/insights', /^Insights$/],
@@ -136,7 +137,7 @@ describe('AppShell navigation', () => {
     renderApp('/app', signedIn())
     await user.click(await screen.findByRole('button', { name: 'Open menu' }))
     const drawer = screen.getByRole('dialog', { name: 'Menu' })
-    for (const name of ['Dashboard', 'Groups', 'Expenses', 'Ledgers', 'Settlements', 'Insights', 'Inbox', 'Settings']) {
+    for (const name of ['Dashboard', 'Groups', 'Expenses', 'Budgets', 'Ledgers', 'Settlements', 'Insights', 'Inbox', 'Settings']) {
       expect(within(drawer).getByRole('link', { name })).toBeInTheDocument()
     }
     await user.click(within(drawer).getByRole('link', { name: 'Ledgers' }))

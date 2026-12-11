@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import { BellIcon, ChartIcon, GroupsIcon, HomeIcon, LedgerIcon, ReceiptIcon, SettingsIcon, SettleIcon, UserIcon } from './icons'
+import { BellIcon, ChartIcon, GroupsIcon, HomeIcon, LedgerIcon, PiggyIcon, ReceiptIcon, SettingsIcon, SettleIcon, UserIcon } from './icons'
 
 export type NavItem = {
   to: string
@@ -13,6 +13,7 @@ export const NAV = {
   dashboard: { to: '/app', label: 'Dashboard', icon: HomeIcon, end: true },
   groups: { to: '/app/groups', label: 'Groups', icon: GroupsIcon },
   expenses: { to: '/app/expenses', label: 'Expenses', icon: ReceiptIcon },
+  budgets: { to: '/app/budgets', label: 'Budgets', icon: PiggyIcon },
   ledgers: { to: '/app/ledgers', label: 'Ledgers', icon: LedgerIcon },
   settlements: { to: '/app/settlements', label: 'Settlements', icon: SettleIcon },
   insights: { to: '/app/insights', label: 'Insights', icon: ChartIcon },
@@ -22,7 +23,7 @@ export const NAV = {
 } satisfies Record<string, NavItem>
 
 /** Sidebar (desktop) and drawer (phones). */
-export const SIDEBAR_NAV: NavItem[] = [NAV.dashboard, NAV.groups, NAV.expenses, NAV.ledgers, NAV.settlements, NAV.insights, NAV.inbox]
+export const SIDEBAR_NAV: NavItem[] = [NAV.dashboard, NAV.groups, NAV.expenses, NAV.budgets, NAV.ledgers, NAV.settlements, NAV.insights, NAV.inbox]
 
 /** Phone bottom bar; the central Add button sits between the second and third item. */
 export const BOTTOM_NAV_LEFT: NavItem[] = [NAV.dashboard, NAV.groups]

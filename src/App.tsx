@@ -23,6 +23,8 @@ import { AddExpensePage } from './pages/AddExpensePage'
 import { ExpensesPage } from './pages/ExpensesPage'
 import { EditPersonalExpensePage, NewPersonalExpensePage } from './pages/PersonalExpensePage'
 import { PersonalCategoriesPage } from './pages/PersonalCategoriesPage'
+import { BudgetsPage } from './pages/BudgetsPage'
+import { MoneySetupPage } from './pages/MoneySetupPage'
 import { SettlementsPage } from './pages/SettlementsPage'
 import { ReceiptsPage } from './pages/ReceiptsPage'
 import { ScanReceiptPage } from './pages/ScanReceiptPage'
@@ -90,6 +92,9 @@ export function AppRoutes() {
         <Route path="expenses/personal/:expenseId/edit" element={<EditPersonalExpensePage />} />
         {/* Your personal categories and merchant rules. */}
         <Route path="expenses/categories" element={<PersonalCategoriesPage />} />
+        {/* Budgets, savings and safe to spend; your starting figures. */}
+        <Route path="budgets" element={<BudgetsPage />} />
+        <Route path="budgets/setup" element={<MoneySetupPage />} />
         <Route path="receipts" element={<ReceiptsPage />} />
         <Route path="receipts/new" element={<ScanReceiptPage />} />
         <Route path="receipts/:receiptId" element={<ReceiptPage />} />

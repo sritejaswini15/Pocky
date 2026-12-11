@@ -38,6 +38,7 @@ describe('FinancialOverview states', () => {
             return 50_000
           }),
           pendingApprovals: remote('t.approvals', async () => 3),
+          savingsReserved: remote('t.reserved', async () => null),
         }}
       />,
     )
@@ -48,8 +49,9 @@ describe('FinancialOverview states', () => {
     await user.click(within(cards[4]!).getByRole('button', { name: /retry/i }))
     await waitFor(() => expect(cards[4]).toHaveTextContent('₹500'))
     expect(cards[5]).toHaveTextContent('3')
-    // Sources not provided stay honestly unavailable.
-    expect(cards[1]).toHaveTextContent('Arrives with savings goals')
+    // A figure that isn't known yet is a dash, never ₹0: the balance's card says how to give it.
+    expect(cards[1]).toHaveTextContent('—')
+    expect(cards[1]).toHaveTextContent('Not known yet.')
   })
 })
 
