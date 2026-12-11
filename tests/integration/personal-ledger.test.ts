@@ -84,10 +84,11 @@ describe('personal expenses', () => {
   it('are posted to your own books, corrected by reversal, and deleted by reversal', async () => {
     const today = new Date().toISOString().slice(0, 10)
     const request = randomUUID()
-    books = await savePersonalExpense(hari.client, null, request, { title: 'Books', amountPaise: 50000, date: today, category: 'shopping', note: null })
-    expect(await savePersonalExpense(hari.client, null, request, { title: 'Books', amountPaise: 50000, date: today, category: 'shopping', note: null })).toBe(books)
-    await savePersonalExpense(hari.client, books, null, { title: 'Books', amountPaise: 45000, date: today, category: 'shopping', note: 'Two novels' })
-    const coffee = await savePersonalExpense(hari.client, null, randomUUID(), { title: 'Coffee', amountPaise: 12000, date: today, category: 'food', note: null })
+    const values = { title: 'Books', amountPaise: 50000, date: today, category: 'shopping', merchant: null, paymentMethod: 'upi' as const, note: null, receiptId: null }
+    books = (await savePersonalExpense(hari.client, { id: null, requestId: request }, values)).id
+    expect(await savePersonalExpense(hari.client, { id: null, requestId: request }, values)).toEqual({ id: books, version: 1, learned: null })
+    await savePersonalExpense(hari.client, { id: books, baseVersion: 1 }, { ...values, amountPaise: 45000, note: 'Two novels' })
+    const coffee = (await savePersonalExpense(hari.client, { id: null, requestId: randomUUID() }, { ...values, title: 'Coffee', amountPaise: 12000, category: 'food' })).id
     await deletePersonalExpense(hari.client, coffee)
 
     const { books: b, confirmed } = await ledgerOf(hari)

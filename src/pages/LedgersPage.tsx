@@ -12,7 +12,6 @@ import { BalancePill, EmptyState, SectionCard, SectionError, Skeleton } from '..
 import { Button, cx } from '../components/ui'
 import { ledgerGroupsSource, personalLedgerSource } from '../data/ledger'
 import { useSource } from '../data/source'
-import { EXPENSE_CATEGORIES, type ExpenseCategory } from '../lib/expenses'
 import { memberCountLabel, type Group } from '../lib/groups'
 import { formatLedgerDate, formatSigned } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
@@ -54,7 +53,8 @@ function readFilters(params: URLSearchParams): LedgerFilters {
     from: date('from'),
     to: date('to'),
     scope: pick('scope', ['all', 'personal', 'group'] as const, 'all'),
-    category: pick('category', ['all', ...(Object.keys(EXPENSE_CATEGORIES) as ExpenseCategory[])], 'all'),
+    // A group category, a built-in personal one, or one of yours (an id).
+    category: /^[a-z0-9-]{2,40}$/.test(params.get(PARAMS.category) ?? '') ? params.get(PARAMS.category)! : 'all',
     groupId: params.get(PARAMS.groupId) ?? 'all',
     type: pick('type', ['all', ...TRANSACTION_TYPE_KEYS], 'all'),
     status: pick('status', ['all', 'confirmed', 'pending'] as const, 'all'),
@@ -172,7 +172,7 @@ function PersonalLedger({ books, refresh }: { books: PersonalBooks; refresh: () 
         <SectionCard
           id="ledger-totals"
           title="In this view"
-          subtitle={`${shown.count} confirmed ${shown.count === 1 ? 'transaction' : 'transactions'}. What you spent is your personal expenses and your shares, less refunds on them.`}
+          subtitle={`${shown.count} confirmed ${shown.count === 1 ? 'transaction' : 'transactions'}. What you spent is your personal expenses and your shares, less refunds on them. Personal expenses are only in your own books: they never change a group's balances.`}
         >
           <dl className="m-0 grid gap-x-8 text-sm sm:grid-cols-2">
             <Total label="You spent" strong>
@@ -181,6 +181,8 @@ function PersonalLedger({ books, refresh }: { books: PersonalBooks; refresh: () 
             <Total label="Effect on your balance with others" strong>
               <Signed paise={shown.balancePaise} />
             </Total>
+            <Total label="Personal spending (just you)">{formatPaise(shown.personalSpentPaise)}</Total>
+            <Total label="Group spending (your part)">{formatPaise(shown.groupSpentPaise)}</Total>
             {(['personal_expense', 'group_share', 'paid_for_others', 'refund', 'settlement_paid', 'settlement_received'] as TransactionType[]).map((t) => (
               <Total key={t} label={TRANSACTION_TYPES[t].plural}>
                 {formatPaise(shown.byType[t])}
@@ -352,8 +354,8 @@ function Filters({
               <select value={filters.category} onChange={(e) => setFilters({ category: e.target.value as LedgerFilters['category'] })} className={control}>
                 <option value="all">All categories</option>
                 {options.categories.map((c) => (
-                  <option key={c} value={c}>
-                    {EXPENSE_CATEGORIES[c].emoji} {EXPENSE_CATEGORIES[c].label}
+                  <option key={c.key} value={c.key}>
+                    {c.emoji} {c.label}
                   </option>
                 ))}
               </select>

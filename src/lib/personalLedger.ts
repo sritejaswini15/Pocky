@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { EXPENSE_CATEGORIES, type ExpenseCategory } from './expenses'
 import { describeGroupError } from './groups'
+import { categoryOf, personalCategorySchema, type PersonalCategory } from './personalCategories'
+import { isPaymentMethod, type PaymentMethod } from './personalExpenses'
 import {
   entryLabel,
   entrySource,
@@ -31,7 +33,9 @@ import type { PockyClient } from './supabase'
  *   - your postings in every group you are or were in (expenses you paid for or are in, payments
  *     you made or received, refunds, and the reversals that corrected any of them), and
  *   - your own books: your personal expenses, each posted as spending debited and the money it was
- *     paid with credited, and corrected by reversal when you edit or delete one.
+ *     paid with credited, and corrected by reversal when you edit or delete one. They are only
+ *     ever in your own books, never a group's: personal spending and group contributions are
+ *     told apart by every transaction's scope, and added up separately.
  *
  * Each journal entry becomes one transaction, described from your side:
  *
@@ -63,15 +67,27 @@ export type PersonalExpense = {
   id: string
   title: string
   description: string | null
-  category: ExpenseCategory
+  /** A personal category's id (built in, or one of yours): see `categories`. */
+  category: string
+  /** Where it was paid (Phase 9A). */
+  merchant: string | null
+  /** How it was paid; null on an expense from before Phase 9A that hasn't been edited. */
+  paymentMethod: PaymentMethod | null
   amountPaise: number
   /** YYYY-MM-DD */
   date: string
   status: 'recorded' | 'deleted'
+  /** Its latest version: an edit is made from it. */
+  version: number
+  /** The receipt attached to it. */
+  receiptId: string | null
   createdAt: string
   updatedAt: string
   deletedAt: string | null
 }
+
+/** A category as a transaction shows it: group expenses' and personal expenses' alike. */
+export type CategoryTag = { key: string; label: string; emoji: string }
 
 export type PersonalPosting = { account: 'spending' | 'wallet'; amountPaise: number }
 
@@ -100,6 +116,8 @@ export type PersonalBooks = {
   personalExpenses: PersonalExpense[]
   /** Your personal journal, in the order posted. */
   personalEntries: PersonalEntry[]
+  /** The built-in personal categories, then yours (deleted ones too, marked). */
+  personalCategories: PersonalCategory[]
 }
 
 /* ---------- Reading ---------- */
@@ -130,9 +148,13 @@ const booksSchema = z.object({
       title: z.string(),
       description: z.string().nullable(),
       category: z.string(),
+      merchant: z.string().nullable(),
+      payment_method: z.string().nullable(),
       amount_paise: int,
       expense_date: z.string(),
       status: z.enum(['recorded', 'deleted']),
+      version: int,
+      receipt_id: z.string().nullable(),
       created_at: z.string(),
       updated_at: z.string(),
       deleted_at: z.string().nullable(),
@@ -150,9 +172,8 @@ const booksSchema = z.object({
       postings: z.array(z.object({ account: z.enum(['spending', 'wallet']), amount_paise: int })),
     }),
   ),
+  personal_categories: z.array(personalCategorySchema),
 })
-
-const asCategory = (value: string): ExpenseCategory => (Object.hasOwn(EXPENSE_CATEGORIES, value) ? (value as ExpenseCategory) : 'other')
 
 /** get_personal_ledger's JSON → your books. Throws if it isn't the expected shape. */
 export function parsePersonalLedger(json: unknown): PersonalBooks {
@@ -176,10 +197,14 @@ export function parsePersonalLedger(json: unknown): PersonalBooks {
       id: e.id,
       title: e.title,
       description: e.description,
-      category: asCategory(e.category),
+      category: e.category,
+      merchant: e.merchant,
+      paymentMethod: isPaymentMethod(e.payment_method) ? e.payment_method : null,
       amountPaise: e.amount_paise,
       date: e.expense_date,
       status: e.status,
+      version: e.version,
+      receiptId: e.receipt_id,
       createdAt: e.created_at,
       updatedAt: e.updated_at,
       deletedAt: e.deleted_at,
@@ -194,7 +219,20 @@ export function parsePersonalLedger(json: unknown): PersonalBooks {
       postedAt: j.posted_at,
       postings: j.postings.map((p) => ({ account: p.account, amountPaise: p.amount_paise })),
     })),
+    personalCategories: raw.personal_categories,
   }
+}
+
+/** A group expense's category, as a transaction shows it. */
+export function groupCategoryTag(category: ExpenseCategory): CategoryTag {
+  const c = EXPENSE_CATEGORIES[Object.hasOwn(EXPENSE_CATEGORIES, category) ? category : 'other']
+  return { key: category, label: c.label, emoji: c.emoji }
+}
+
+/** A personal expense's category, as a transaction shows it. */
+export function personalCategoryTag(books: Pick<PersonalBooks, 'personalCategories'>, id: string): CategoryTag {
+  const c = categoryOf(books.personalCategories, id)
+  return { key: c.id, label: c.name, emoji: c.emoji }
 }
 
 /** Your books (null when signed out). */
@@ -262,7 +300,7 @@ export type Transaction = {
   /** YYYY-MM-DD */
   date: string
   postedAt: string
-  category: ExpenseCategory | null
+  category: CategoryTag | null
   group: PersonalGroup | null
   direction: Direction
   /** The headline amount (never negative): what you paid, received, owe or are owed. */
@@ -399,7 +437,7 @@ export function personalTransactions(books: PersonalBooks, myUserId: string | nu
       note: label.note,
       date: entry.entryDate,
       postedAt: entry.postedAt,
-      category: expense?.category ?? null,
+      category: expense ? groupCategoryTag(expense.category) : null,
       group,
       spendingPaise: fx.spending,
       balancePaise: fx.balance,
@@ -444,7 +482,7 @@ export function personalTransactions(books: PersonalBooks, myUserId: string | nu
       note: entry.kind === 'reversal' ? reversalNote : repost ? 'Posted again, as changed' : null,
       date: entry.entryDate,
       postedAt: entry.postedAt,
-      category: expense?.category ?? null,
+      category: expense ? personalCategoryTag(books, expense.category) : null,
       group: null,
       direction: entry.kind === 'reversal' ? 'none' : 'paid',
       amountPaise: entry.kind === 'reversal' ? Math.abs(sum((undone?.postings ?? entry.postings).filter((p) => p.account === 'spending').map((p) => p.amountPaise))) : spending,
@@ -510,7 +548,7 @@ function pendingTransactions(books: PersonalBooks, myUserId: string | null): Tra
       note: e.status === 'disputed' ? 'Disputed: not in any balance until it is corrected and approved' : 'Waiting for approval: not in any balance yet',
       date: e.expenseDate,
       postedAt: e.createdAt,
-      category: e.category,
+      category: groupCategoryTag(e.category),
       group: groups.get(e.groupId) ?? null,
       spendingPaise: share,
       balancePaise: paid - share,
@@ -597,7 +635,8 @@ export type LedgerFilters = {
   from: string
   to: string
   scope: 'all' | 'personal' | 'group'
-  category: ExpenseCategory | 'all'
+  /** A category's key (a group category, a built-in personal one, or one of yours), or 'all'. */
+  category: string
   groupId: string
   type: TransactionType | 'all'
   status: 'all' | 'confirmed' | 'pending'
@@ -609,7 +648,7 @@ export function matches(t: Transaction, f: LedgerFilters): boolean {
   if (f.from && t.date < f.from) return false
   if (f.to && t.date > f.to) return false
   if (f.scope !== 'all' && t.scope !== f.scope) return false
-  if (f.category !== 'all' && t.category !== f.category) return false
+  if (f.category !== 'all' && t.category?.key !== f.category) return false
   if (f.groupId !== 'all' && t.group?.groupId !== f.groupId) return false
   if (f.type !== 'all' && !t.types.includes(f.type)) return false
   if (f.status !== 'all' && t.status !== f.status) return false
@@ -648,6 +687,9 @@ export type Totals = {
   count: number
   /** What you spent: personal expenses and your shares, less refunds on them (corrections included). */
   spentPaise: number
+  /** Of that, what you spent on your own (personal expenses), and your part of group spending. */
+  personalSpentPaise: number
+  groupSpentPaise: number
   /** What it all did to your balance with others. */
   balancePaise: number
   /** Each type's components added up (corrections are under 'adjustment'). */
@@ -666,16 +708,23 @@ export function totals(transactions: Transaction[]): Totals {
   return {
     count: transactions.length,
     spentPaise: sum(transactions.map((t) => t.spendingPaise)),
+    personalSpentPaise: sum(transactions.filter((t) => t.scope === 'personal').map((t) => t.spendingPaise)),
+    groupSpentPaise: sum(transactions.filter((t) => t.scope === 'group').map((t) => t.spendingPaise)),
     balancePaise: sum(transactions.map((t) => t.balancePaise)),
     byType,
   }
 }
 
-/** The categories and groups that appear, for the filter menus. */
-export function filterOptions(books: PersonalBooks): { groups: PersonalGroup[]; categories: ExpenseCategory[] } {
-  const used = new Set<ExpenseCategory>([...books.expenses.map((e) => e.category), ...books.personalExpenses.map((e) => e.category)])
+/**
+ * The categories and groups that appear, for the filter menus. A group category and a personal one
+ * with the same key (Food, Groceries…) are one choice.
+ */
+export function filterOptions(books: PersonalBooks): { groups: PersonalGroup[]; categories: CategoryTag[] } {
+  const tags = new Map<string, CategoryTag>()
+  for (const e of books.personalExpenses) if (!tags.has(e.category)) tags.set(e.category, personalCategoryTag(books, e.category))
+  for (const e of books.expenses) if (!tags.has(e.category)) tags.set(e.category, groupCategoryTag(e.category))
   return {
     groups: [...books.groups].sort((a, b) => a.name.localeCompare(b.name)),
-    categories: (Object.keys(EXPENSE_CATEGORIES) as ExpenseCategory[]).filter((c) => used.has(c)),
+    categories: [...tags.values()].sort((a, b) => a.label.localeCompare(b.label)),
   }
 }

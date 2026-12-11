@@ -152,6 +152,7 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
       save: async (args) => {
         const r = receipts.receipts.find((x) => x.id === args.p_receipt_id)
         if (!r || r.user_id !== args.p_user_id) return { ok: false, code: '42501', message: 'You can only split your own receipts.' }
+        if (r.personal_expense_id) return { ok: false, code: 'PKY28', message: "This receipt is attached to a personal expense, so it can't be split in a group too." }
         const saved = groups.saveReceiptSplit(args, {
           status: r.status,
           expenseId: r.expense_id,
@@ -170,6 +171,25 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
       },
     }),
   )
+  // A receipt attached to a personal expense (Phase 9A), as save_personal_expense checks it.
+  groups.linkReceipts({
+    check(receiptId, expenseId) {
+      const r = receipts.receipts.find((x) => x.id === receiptId)
+      if (!r || r.user_id !== TEST_USER_ID) return { code: '42501', message: 'You can only attach your own receipts.' }
+      if (r.expense_id) return { code: 'PKY28', message: "This receipt has been split into a group expense, so it can't be a personal expense too." }
+      if (r.personal_expense_id && r.personal_expense_id !== expenseId) return { code: 'PKY28', message: 'This receipt is already attached to another expense.' }
+      if (r.status !== 'confirmed') return { code: 'PKY28', message: 'Check and confirm the receipt before attaching it.' }
+      return null
+    },
+    set(receiptId, expenseId) {
+      const r = receipts.receipts.find((x) => x.id === receiptId)
+      if (r) r.personal_expense_id = expenseId
+    },
+  })
+  receipts.onDelete((_receiptId, expenseId) => {
+    const e = groups.personalExpenses.find((x) => x.id === expenseId)
+    if (e) e.receipt_id = null
+  })
   const rpc = vi.fn((fn: string, args?: Record<string, unknown>) => (receipts.handles(fn) ? receipts.rpc(fn, args) : groups.rpc(fn, args)))
   const functions = { invoke: vi.fn(groups.invoke) }
   const realtime = createFakeRealtime()
@@ -177,6 +197,7 @@ export function createFakeSupabase(initial: { session?: Session | null; profile?
   const from = vi.fn((table: string) => {
     if (table === 'groups') return groups.table()
     if (table === 'receipts' || table === 'receipt_items' || table === 'receipt_charges') return receipts.table(table)
+    if (table === 'personal_merchant_rules' || table === 'personal_expense_versions') return groups.personalTable(table)
     let patch: Partial<Profile> | null = null
     const builder = {
       select: () => builder,

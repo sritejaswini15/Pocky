@@ -41,6 +41,7 @@ function spiceGarden(patch: Partial<Receipt> = {}, bill: Partial<Receipt['bill']
     status: 'confirmed',
     photo: null,
     extraction: null,
+    personalExpenseId: null,
     confirmedAt: '2026-12-08T20:00:00Z',
     createdAt: '2026-12-08T19:00:00Z',
     itemIds: ['pizza', 'burger', 'pasta', 'coffee'],

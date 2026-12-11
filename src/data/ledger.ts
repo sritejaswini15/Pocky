@@ -1,7 +1,6 @@
 import { GroupActionError, listMyGroups, type Group } from '../lib/groups'
 import { DebtSimplificationError } from '../lib/debtSimplification'
 import { fetchGroupBalances, fetchGroupLedger, groupPlans, type GroupLedger, type GroupPlan } from '../lib/ledger'
-import { EXPENSE_CATEGORIES } from '../lib/expenses'
 import { fetchMyRoundTransfers, fetchSettlementRounds, type MyRoundTransfer, type SettlementRound } from '../lib/settlementRounds'
 import { chronologically, DIRECTIONS, fetchPersonalLedger, personalTransactions, totals, TRANSACTION_TYPES, type PersonalBooks, type Transaction } from '../lib/personalLedger'
 import type { ActivityItem } from './dashboard'
@@ -140,9 +139,7 @@ function activityItem(t: Transaction, books: PersonalBooks): ActivityItem {
           ? TRANSACTION_TYPES.settlement_paid.emoji
           : t.source === 'refund'
             ? TRANSACTION_TYPES.refund.emoji
-            : t.category
-              ? EXPENSE_CATEGORIES[t.category].emoji
-              : TRANSACTION_TYPES[t.type].emoji,
+            : (t.category?.emoji ?? TRANSACTION_TYPES[t.type].emoji),
   }
 }
 

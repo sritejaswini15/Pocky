@@ -115,6 +115,8 @@ const ReceiptRowSchema = z.object({
   confirmed_at: z.string().nullable(),
   created_at: z.string(),
   expense_id: z.string().nullable(),
+  // The personal expense it is attached to (Phase 9A).
+  personal_expense_id: z.string().nullable(),
   // The expense it was split into, when its owner can still see it (they may have left the group).
   split: z
     .object({ id: z.string(), group_id: z.string(), title: z.string(), group: z.object({ name: z.string() }).nullable() })
@@ -122,10 +124,10 @@ const ReceiptRowSchema = z.object({
     .optional(),
 })
 
-const SUMMARY_COLUMNS = 'id, status, image_path, merchant, receipt_date, currency, total_minor, created_at, expense_id'
+const SUMMARY_COLUMNS = 'id, status, image_path, merchant, receipt_date, currency, total_minor, created_at, expense_id, personal_expense_id'
 const RECEIPT_COLUMNS =
   'id, status, image_path, image_type, extraction, merchant, receipt_date, receipt_number, payment_method, currency, ' +
-  'subtotal_minor, round_off_minor, total_minor, uncertain_fields, confirmed_at, created_at, expense_id, ' +
+  'subtotal_minor, round_off_minor, total_minor, uncertain_fields, confirmed_at, created_at, expense_id, personal_expense_id, ' +
   'split:expenses(id, group_id, title, group:groups(name))'
 
 const SummaryRowSchema = ReceiptRowSchema.pick({
@@ -138,6 +140,7 @@ const SummaryRowSchema = ReceiptRowSchema.pick({
   total_minor: true,
   created_at: true,
   expense_id: true,
+  personal_expense_id: true,
 })
 
 const ItemRowSchema = z.object({
@@ -180,6 +183,8 @@ export interface Receipt {
   chargeIds: string[]
   /** The group expense it was split into (Phase 7B): a split receipt can't be changed. */
   expense: ReceiptExpense | null
+  /** The personal expense it is attached to (Phase 9A). A receipt is used once: split or attached. */
+  personalExpenseId: string | null
 }
 
 /** The group expense a receipt became; its details are null when its owner can't see it any more. */
@@ -201,6 +206,8 @@ export interface ReceiptSummary {
   createdAt: string
   /** Split into a group expense. */
   split: boolean
+  /** Attached to this personal expense. */
+  personalExpenseId: string | null
 }
 
 export class ReceiptError extends Error {
@@ -231,6 +238,7 @@ export async function fetchReceipts(client: PockyClient): Promise<ReceiptSummary
       hasPhoto: r.image_path !== null,
       createdAt: r.created_at,
       split: r.expense_id !== null,
+      personalExpenseId: r.personal_expense_id,
     }))
 }
 
@@ -264,6 +272,7 @@ export async function fetchReceipt(client: PockyClient, id: string): Promise<Rec
     expense: r.expense_id
       ? { id: r.expense_id, groupId: r.split?.group_id ?? null, title: r.split?.title ?? null, groupName: r.split?.group?.name ?? null }
       : null,
+    personalExpenseId: r.personal_expense_id,
     bill: {
       merchant: r.merchant,
       date: r.receipt_date,

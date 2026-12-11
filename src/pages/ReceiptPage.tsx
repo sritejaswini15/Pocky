@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { useAuth } from '../auth/context'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ArrowLeftIcon, PencilIcon, TrashIcon } from '../components/icons'
+import { personalExpenseEditPath } from '../components/ledger/PersonalLedgerParts'
 import { PageHeader } from '../components/PageHeader'
 import { ReceiptEditor } from '../components/receipts/ReceiptEditor'
 import { BillSummary, ReadText, RECEIPTS_PATH, ReceiptPhoto, ReceiptStatusPill } from '../components/receipts/ReceiptParts'
@@ -236,6 +237,30 @@ function ReceiptBody({ receipt, refresh }: { receipt: Receipt; refresh: () => vo
           </div>
         )}
       </SectionCard>
+      {/* Paid for yourself: a personal expense with the receipt attached (Phase 9A). Used once:
+          a receipt split in a group can't be one too. */}
+      {!split && (
+        <SectionCard id="receipt-personal" title="Paid for yourself?" subtitle="Record it as a personal expense, with this receipt attached. Only you can see it.">
+          {receipt.personalExpenseId ? (
+            <div className="grid gap-3">
+              <p className="m-0 text-sm" data-testid="receipt-personal-expense">
+                Attached to one of your personal expenses.
+              </p>
+              <div>
+                <Link to={personalExpenseEditPath(receipt.personalExpenseId)} className={plainLink}>
+                  Open the expense
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <Link to={`/app/expenses/personal/new?receipt=${encodeURIComponent(receipt.id)}`} className={plainLink}>
+                🙋 Record as a personal expense
+              </Link>
+            </div>
+          )}
+        </SectionCard>
+      )}
     </div>
   )
 }

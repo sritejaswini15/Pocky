@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { EXPENSE_CATEGORIES } from '../../lib/expenses'
 import { explainExpense, explainRefund, formatLedgerDate, formatSigned, paiseLabel, paymentTitle, type GroupLedger } from '../../lib/ledger'
 import { formatPaise } from '../../lib/money'
+import { paymentLabel } from '../../lib/personalExpenses'
 import { DIRECTIONS, TRANSACTION_TYPES, type PersonalBooks, type Transaction } from '../../lib/personalLedger'
 import { ChevronRightIcon } from '../icons'
 import { cx } from '../ui'
@@ -31,7 +31,7 @@ function emojiOf(tx: Transaction): string {
   if (tx.type === 'adjustment') return TRANSACTION_TYPES.adjustment.emoji
   if (tx.source === 'settlement') return TRANSACTION_TYPES.settlement_paid.emoji
   if (tx.source === 'refund') return TRANSACTION_TYPES.refund.emoji
-  return tx.category ? EXPENSE_CATEGORIES[tx.category].emoji : TRANSACTION_TYPES[tx.type].emoji
+  return tx.category?.emoji ?? TRANSACTION_TYPES[tx.type].emoji
 }
 
 export function TransactionRow({
@@ -59,7 +59,7 @@ export function TransactionRow({
           <span className="block truncate font-extrabold">{tx.title}</span>
           <span className="block text-[13px] text-mute">
             {formatLedgerDate(tx.date)} · {TRANSACTION_TYPES[tx.type].label} · {where}
-            {tx.category ? ` · ${EXPENSE_CATEGORIES[tx.category].label}` : ''}
+            {tx.category ? ` · ${tx.category.label}` : ''}
           </span>
           {tx.note && <span className="block text-[12px] font-bold text-mute">{tx.note}</span>}
         </span>
@@ -118,8 +118,10 @@ export function TransactionBreakdown({ tx, books, nameOf }: { tx: Transaction; b
       <dl className="m-0 grid gap-x-8 sm:grid-cols-2" aria-label="Details">
         <Fact label="Type">{tx.types.map((t) => TRANSACTION_TYPES[t].label).join(' + ')}</Fact>
         <Fact label="Date">{formatLedgerDate(tx.date)}</Fact>
-        {tx.category && <Fact label="Category">{`${EXPENSE_CATEGORIES[tx.category].emoji} ${EXPENSE_CATEGORIES[tx.category].label}`}</Fact>}
+        {tx.category && <Fact label="Category">{`${tx.category.emoji} ${tx.category.label}`}</Fact>}
         <Fact label="Group">{tx.group ? tx.group.name : 'None (personal)'}</Fact>
+        {personal && <Fact label="Merchant">{personal.merchant ?? 'None'}</Fact>}
+        {personal && <Fact label="Paid by">{paymentLabel(personal.paymentMethod)}</Fact>}
         <Fact label="Payment direction">{DIRECTIONS[tx.direction]}</Fact>
         <Fact label="Amount">{formatPaise(tx.amountPaise)}</Fact>
         {tx.components.length > 1 &&

@@ -41,6 +41,11 @@ Intelligent group expense manager and personal finance tracker.
     corrects it with a new version, which is answered afresh; earlier versions are kept for good.
     Invited people answer through a secure, expiring share link, or are confirmed for, with a
     record of who did it.
+16. Personal expense management (Phase 9A): personal expenses with a merchant, a payment method,
+    a category (eleven built in, or your own) and an optional receipt; the category suggested from
+    your merchant rules, then common merchants, then words, learning from your corrections; every
+    change kept as a version; a history filtered by date, category, merchant, amount and payment
+    method; personal spending kept apart from group money.
 
 Insights is a later phase. It is intentionally not built yet: the app shows labelled "coming
 soon" or empty states for it, never sample data.
@@ -64,21 +69,22 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Expense (review, answers, versions; correct it), Shared review (share links), Personal expense (add / edit), Receipts (scan, check, split by item), Settlements, Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Expense (review, answers, versions; correct it), Shared review (share links), Personal expense (add / edit, its versions), Categories and rules, Receipts (scan, check, split by item), Settlements, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
                                expenses/ (Add expense fields, per-person amounts / percentages / shares,
-                               Dutch item editor, live breakdown), ledger/ (expense breakdown, journal
+                               Dutch item editor, live breakdown; personal expenses: category and
+                               payment pickers, the category dialog, a row, versions), ledger/ (expense breakdown, journal
                                entry, debts, payments and their actions, the payment and refund dialogs,
                                personal ledger transactions and breakdowns), settle/ (settlement cards,
                                the pay dialog with UPI), receipts/ (photo, bill editor, item-by-item
                                split and its preview), approvals/ (your part, the answer form, a
                                version's lines), states, OtpInput, PhoneNumberForm, AccountCard,
                                PaymentDetailsCard (your UPI ID), icons
-  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger sources, group feed,
+  data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger + personal (rules, versions) sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses, settlements (payments), refunds, invites, receipts (reading on the device, checking, saving), receiptSplit (a receipt split item by item → the bill splitter, saving), approvals (versions and answers, your part, answering, correcting, share links), money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses (the form, payment methods, from a receipt, versions, history filters), personalCategories (categories, suggestions, merchant rules), settlements (payments), refunds, invites, receipts (reading on the device, checking, saving), receiptSplit (a receipt split item by item → the bill splitter, saving), approvals (versions and answers, your part, answering, correcting, share links), money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
@@ -89,7 +95,8 @@ supabase/
                                refunds, personal expenses; debt calculation: every balance in your groups;
                                settlement rounds: finalizing, paying by the plan, UPI IDs; receipts;
                                receipt splits: a receipt split item by item as a group expense;
-                               expense approvals: versions, answers, share links)
+                               expense approvals: versions, answers, share links; personal expense
+                               management: categories, merchant rules, versions, receipts)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
     _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
@@ -127,9 +134,10 @@ tests/
 | `/app/groups/:id/settle` | signed-in member of that group | Settle up: finalize the group's expenses (admins; the proposed settlements first), the open round's settlement cards (pay all or part by UPI, cash, bank transfer or another way; confirm or decline what you were paid), carry a round forward (admins), and every past round with its payments |
 | `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, what they owe or are owed and their part in the settlement plan, person to person before simplifying, payments, refunds, and a statement of every posting with the running balance |
 | `/app/ledgers`   | signed-in                            | Your ledger: every money event that affects you, personal and shared, with filters (`?from=&to=&scope=&category=&group=&type=&status=`), pending items apart, each transaction opening to its breakdown; then every group's ledger |
-| `/app/expenses`  | signed-in                            | Group expenses waiting for your answer or for you to correct, your personal expenses (each opens to edit or delete), and buttons to add a personal or a group expense |
-| `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add, change or delete a personal expense |
-| `/app/receipts`, `/app/receipts/new`, `/app/receipts/:id` | signed-in | Your receipts; scan one (read on the device); check, correct and confirm one |
+| `/app/expenses`  | signed-in                            | Group expenses waiting for your answer or for you to correct, the history of your personal expenses (newest or oldest first, filtered by `?from=&to=&category=&merchant=&min=&max=&method=&sort=`; each opens to edit or delete), and buttons to add a personal or a group expense |
+| `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add (`?receipt=<id>` starts from one of your confirmed receipts), change or delete a personal expense; the edit page shows every version |
+| `/app/expenses/categories` | signed-in                  | Your categories (add, rename, delete), the built-in ones, and your merchant rules (add, change, delete) |
+| `/app/receipts`, `/app/receipts/new`, `/app/receipts/:id` | signed-in | Your receipts; scan one (read on the device); check, correct and confirm one; record a confirmed one as a personal expense |
 | `/app/receipts/:id/split?group=<id>` | signed-in, the receipt's owner | Split a confirmed receipt item by item into one of your groups: who was there, who had each item, how fees are divided, a live preview of everyone's part |
 | `/app/groups/:id/expenses/:expenseId` | signed-in member of that group | One group expense: where it is in its review, your part of it (your items, your part of taxes and fees, what you owe whom), your answer (accept, dispute, ask for a correction), the bill or how it's split, who has answered (confirm for someone invited, share link), and every version with its answers |
 | `/app/groups/:id/expenses/:expenseId/edit` | signed-in, whoever added that expense | Correct it: the expense form (or, for a receipt split, the bill splitter) filled with the latest version; sending it makes a new version |
@@ -252,10 +260,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ### Tests
 
 ```bash
-npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger and debt simplification, with fast-check property tests
+npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger, personal expenses and categories, and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions) (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched) (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npm run test:ocr          # the real Tesseract (WebAssembly, in Node) reading the receipt photos in tests/fixtures/receipts: no network, no AI
 npx playwright install chromium   # once
@@ -1168,7 +1176,9 @@ spending is debited and the money you paid with credited, so every entry adds up
 (Books ₹450: spending +₹450, wallet −₹450). Changing the amount or date reverses the entry and posts
 it again; deleting reverses it and keeps the expense, marked deleted. The personal books are
 append-only, checked at commit like the group books. Add one from **Expenses**, the **+** sheet
-("Personal expense") or your ledger. `save_personal_expense` / `delete_personal_expense`.
+("Personal expense") or your ledger. `save_personal_expense` / `delete_personal_expense`. Phase 9A
+adds merchants, payment methods, categories of your own, versions and receipts: see
+[Personal expense management](#personal-expense-management-phase-9a).
 
 **Payments to settle up** (`settlements`). Either person can record one, from a debt in the group's
 ledger ("Record paying Hari"), the group's **Record a payment** button, or **Settlements**.
@@ -1285,7 +1295,7 @@ create-group-expense, it verifies the session itself).
 
 **Not included:** expense approvals (pending expenses are supported throughout; Phase 8 creates
 them), editing or deleting group expenses (correcting arrived with Phase 8), refunds of personal expenses (edit the
-expense instead), debt simplification (arrived with Phase 6A), and receipts.
+expense instead), debt simplification (arrived with Phase 6A), and receipts (attaching one arrived with Phase 9A).
 
 ## Debt calculation and who owes whom (Phase 6A)
 
@@ -2004,3 +2014,151 @@ Edge Functions: `npx supabase functions deploy create-group-expense --no-verify-
 - answers on behalf of members who are on Pocky (they answer themselves);
 - automatic approval after a deadline: an expense waits until everyone in it has answered, or is
   corrected without whoever has left the group.
+
+## Personal expense management (Phase 9A)
+
+Personal expenses (Phase 5B) become a full record of what you spend on your own: where, how you
+paid, in which category, with the receipt, and every change kept. They stay out of your groups'
+books. Migration: `supabase/migrations/20261220120000_personal_expense_management.sql`.
+
+### Adding an expense
+
+**Expenses → Personal expense** (or the **+** sheet, or your ledger) opens the form:
+
+| Field | |
+| ----- | - |
+| What was it for? | The title, up to 60 characters. |
+| Amount | In rupees, exact to the paisa. |
+| Date | Not in the future. |
+| Merchant | Where you paid (optional, up to 80 characters), offered from the merchants you've used. |
+| Category | One of the built-in categories or one of yours; **New category** adds one there and then. |
+| How did you pay? | UPI, cash, debit card, credit card, net banking, wallet or other. It starts as the one you used last. |
+| Description | Optional, up to 500 characters. |
+| Receipt | Optional: one of your confirmed receipts (see [Receipts](#receipts)). |
+
+Expenses saved before this phase have no payment method ("Not recorded"); one is asked for when
+you next edit them.
+
+### Categories
+
+Eleven are built in: Food, Groceries, Travel, Shopping, Entertainment, Education, Healthcare,
+Bills, Rent, Subscriptions and Other. You can add up to 50 of your own (a name and an emoji; not
+the name of a built-in one or of another of yours), which only you can see or use, rename them,
+and delete them on **Categories and rules** (`/app/expenses/categories`). A deleted category stays
+on the expenses that have it, so their history doesn't change, but it can't be picked again (and
+its rules go); adding one with the same name brings it back. Personal expenses saved before this
+phase in "Fun" are now Entertainment, and those in "Stay" Travel. Group expenses keep their own
+categories.
+
+### Suggested categories: merchant rules
+
+As you type the merchant (or, without one, the title), the database suggests a category
+(`suggest_personal_category`), in this order:
+
+1. **your rules**: "Starbucks → Entertainment";
+2. **global rules**, everyone's: 177 common Indian merchants ("Swiggy → Food", "Swiggy Instamart
+   → Groceries", "Apollo Pharmacy → Healthcare");
+3. as a fallback, **words** in the merchant's name and the title (135 of them: "pharmacy" →
+   Healthcare, "lunch" → Food); failing that, Other.
+
+A rule matches when its words appear, whole and in order, in the name; the longest match wins.
+Names are compared as `private.merchant_key()` writes them: lower case, punctuation dropped, "Pvt
+Ltd" and the like left off ("Swiggy Pvt. Ltd." is "swiggy"). The suggestion fills the category in
+until you pick one yourself, and says why ("“swiggy” is usually Food", "Your rule for
+“Starbucks”"). Everything is deterministic rules in the database: no AI service, no cost.
+
+**Learning from corrections.** Save an expense with a merchant in a category other than the one
+suggested for it (when adding it, or changing its merchant or category), and that is saved as your
+rule for the merchant (`learned`): the form says so before you save ("We'll remember
+Entertainment for Starbucks."), and the toast after. Next time, your rule comes first. Rules are
+yours alone. On **Categories and rules** you can add rules yourself, change a rule's category and
+delete rules (`manual`; up to 500).
+
+### History
+
+**Expenses** lists your personal expenses in date order, newest or oldest first, each with its
+date, category, merchant, how it was paid and whether it has a receipt, and how many match and
+their total. Filters, kept in the address so they survive going back and can be linked to: date
+range, category, merchant (part of the name, loosely: "raos" finds "Dr. Rao's Clinic"), amount
+range (one that doesn't make sense, such as a lowest above the highest, is shown and not applied)
+and payment method. Each expense opens to edit or delete.
+
+### Versions
+
+Every change to a personal expense is a **new version** (`personal_expense_versions`), a snapshot
+of the whole expense; earlier versions are never changed. An edit is made from the version you
+opened and is refused if it changed since, on another device say (`PKY31`); saving without
+changing anything makes no version. Deleting is a last version, marked deleted. An expense saved
+before this phase starts with version 1 "as it was before versions were kept". The edit page's
+**History** lists every version and what changed ("Amount: ₹320 → ₹360", "Paid by: UPI → Credit
+card"). The books work as before: a new amount or date reverses the entry and posts it again;
+deleting reverses it. At commit the database checks that an expense is always exactly its latest
+version, whoever writes (`PKY33`), and versions are append-only.
+
+### Receipts
+
+A confirmed receipt can be attached to a personal expense: from the receipt (**Paid for
+yourself? → Record as a personal expense**, which fills in the merchant and title, the date, the
+total of a bill in rupees and how it was paid when the receipt says so clearly), or on the form
+(**Attach one of your receipts**). A receipt is **used once**: split into a group expense
+(Phase 7B) or attached to one personal expense, never both, so the same bill can't count twice in
+what you spent (`PKY28`, checked in the database whoever writes; the app says why on both pages).
+Deleting the expense frees its receipt; deleting the receipt keeps the expense.
+
+### Kept apart from groups
+
+A personal expense is posted only to your own books, which have no group, member or group account
+in them, so it can't reach a group's books or anyone's balance (the database and integration tests
+check group positions before and after). In your ledger every transaction is personal or a
+group's; **In this view** now shows your personal spending and your part of group spending
+separately, as well as what you spent in all, and the category filter covers group and personal
+categories. When the amount and day of a new personal expense match a group expense you paid, the
+form warns that it's already in your ledger and would count twice.
+
+### In the database
+
+- `personal_categories` (built in: `user_id` null; yours: readable by you only), `personal_merchant_rules`
+  (yours only), `merchant_category_rules` (global, read-only), `personal_expense_versions` (yours
+  only, append-only), `receipts.personal_expense_id`; `personal_expenses` gains `merchant`,
+  `payment_method` and `version`, and its category must be one you can use.
+- Functions (signed in): `save_personal_expense` (base version, merchant, payment method, receipt;
+  returns the id, the version and any rule learned), `delete_personal_expense`,
+  `suggest_personal_category`, `save_personal_category`, `delete_personal_category`,
+  `save_merchant_rule`, `delete_merchant_rule`; `get_personal_ledger` also returns the new fields,
+  each expense's receipt and your categories. Tables are read-only to people: every change goes
+  through these functions.
+- Error codes: `PKY28` the receipt can't be used for it, `PKY31` changed since it was opened,
+  `PKY33` an expense changes only through a new version (with `42501`, `22023`, `PKY18`).
+
+### Tests
+
+- **Unit:** `src/lib/personalExpenses.test.ts` (payment methods, from a receipt, a receipt used
+  once, history filters and the address, versions' changes, look-alike group expenses, saving and
+  its errors), `personalCategories.test.ts` (categories, names, suggestions), `personalLedger.test.ts`
+  (personal categories in transactions and filters; personal and group spending, with a property
+  test), `moneyForms.test.ts`. Pages (`PersonalExpensePage.test.tsx`): a suggestion, a correction
+  learned and suggested next time, a category you picked left alone, a category of your own, the
+  look-alike warning, the history and its filters (and from the address), versions and a stale
+  edit, a receipt recorded as an expense (then not splittable), attaching and freeing one,
+  **Categories and rules**; `PersonalLedgerPage.test.tsx` (the split totals).
+- **Database** (`personal_expenses.test.sql`): privileges; categories (built in, yours, private,
+  deleting and bringing back); adding with every field; suggestions in order; learning; manual
+  rules; versions (stale and empty edits, deleting, append-only, commit-time checks against direct
+  writes); a receipt used once; group books untouched; `get_personal_ledger`. The upgrade
+  (`fun` → Entertainment, `stay` → Travel, legacy versions) was checked against data saved through
+  the Phase 5B functions. `personal_ledger.test.sql` uses the new arguments.
+- **Integration** (`personal-expenses.test.ts`): through the real Data API and the split-receipt
+  Edge Function: categories, suggestions, a correction learned (and only for you), rules changed
+  and deleted, versions, a receipt attached once and never split, filters, group balances
+  untouched. `personal-ledger.test.ts` uses the new arguments.
+- **E2E** (`personal-expenses.spec.ts`, on a phone and on desktop): Hari corrects a suggestion and
+  is suggested his rule next time, adds a category of his own, records a receipt as an expense,
+  edits an expense (its history kept), filters his history, sees his rules, and finds personal
+  spending apart from group spending in his ledger.
+
+**Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changed.
+
+**Not included:** budgets and spending insights (Insights is a later phase), recurring expenses,
+importing bank statements, personal expenses in other currencies (they are in rupees), changing
+the global rules from the app, and moving a personal expense into a group (add it as a group
+expense instead).

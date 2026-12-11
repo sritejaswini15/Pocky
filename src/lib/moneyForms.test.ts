@@ -25,16 +25,23 @@ describe('personal expense form', () => {
   })
 
   it('tidies what is typed, and says what is wrong with each field', () => {
-    expect(validatePersonalExpense({ ...newPersonalExpenseDraft(TODAY), title: '  Two   novels ', amount: '450', note: ' ' }, TODAY)).toEqual({
+    expect(
+      validatePersonalExpense({ ...newPersonalExpenseDraft(TODAY, 'upi'), title: '  Two   novels ', amount: '450', category: 'shopping', merchant: '  Sapna   Book House ', note: ' ' }, TODAY),
+    ).toEqual({
       ok: true,
-      values: { title: 'Two novels', amountPaise: 45000, date: TODAY, category: 'food', note: null },
+      values: { title: 'Two novels', amountPaise: 45000, date: TODAY, category: 'shopping', merchant: 'Sapna Book House', paymentMethod: 'upi', note: null, receiptId: null },
     })
-    expect(validatePersonalExpense({ ...newPersonalExpenseDraft(TODAY), title: 'x'.repeat(61), amount: '', date: '2027-01-01', note: 'n'.repeat(501) }, TODAY)).toEqual({
+    expect(
+      validatePersonalExpense({ ...newPersonalExpenseDraft(TODAY), title: 'x'.repeat(61), amount: '', date: '2027-01-01', merchant: 'm'.repeat(81), note: 'n'.repeat(501) }, TODAY),
+    ).toEqual({
       ok: false,
       errors: {
         title: 'Keep it to 60 characters.',
         amount: 'Enter the amount.',
         date: "Pick a date that isn't in the future.",
+        merchant: "Keep the merchant's name to 80 characters.",
+        category: 'Pick a category.',
+        paymentMethod: 'Pick how you paid.',
         note: 'Keep the note under 500 characters.',
       },
     })

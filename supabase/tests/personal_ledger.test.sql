@@ -121,7 +121,8 @@ select ok(
 select ok(
   (select bool_and(has_function_privilege('authenticated', f, 'execute') and not has_function_privilege('anon', f, 'execute'))
      from unnest(array['public.get_personal_ledger()',
-                       'public.save_personal_expense(uuid, uuid, text, text, text, bigint, date)',
+                       -- (Phase 9A added the version it was made from, the merchant, how it was paid and its receipt.)
+                       'public.save_personal_expense(uuid, uuid, integer, text, text, text, text, text, bigint, date, uuid)',
                        'public.delete_personal_expense(uuid)',
                        -- (Phase 6B added how it was paid.)
                        'public.record_settlement(uuid, uuid, uuid, uuid, bigint, date, text, text)',
@@ -162,7 +163,7 @@ end $$;
 set local request.jwt.claims = '{"sub":"f5b00000-0000-4000-8000-00000000000a","role":"authenticated"}';
 select set_config('pocky.req', gen_random_uuid()::text, true);
 select set_config('pocky.lunch',
-  public.save_personal_expense(null, current_setting('pocky.req')::uuid, '  Lunch   at Toit ', 'With the team', 'food', 25000, current_date)::text, true);
+  public.save_personal_expense(null, current_setting('pocky.req')::uuid, null, '  Lunch   at Toit ', 'With the team', 'food', null, 'upi', 25000, current_date) ->> 'id', true);
 
 select results_eq(
   format($$select j.kind, j.description, j.entry_date, p.account, p.amount_paise
@@ -172,22 +173,22 @@ select results_eq(
   'A personal expense is posted at once as one entry: spending debited, the money it was paid with credited'
 );
 select is(
-  public.save_personal_expense(null, current_setting('pocky.req')::uuid, 'Lunch at Toit', null, 'food', 25000, current_date),
+  (public.save_personal_expense(null, current_setting('pocky.req')::uuid, null, 'Lunch at Toit', null, 'food', null, 'upi', 25000, current_date) ->> 'id')::uuid,
   current_setting('pocky.lunch')::uuid,
   'Saving the same request again returns the same expense…'
 );
 select is((select count(*) from public.personal_journal_entries), 1::bigint, '… and posts nothing more');
-select throws_ok($$select public.save_personal_expense(null, gen_random_uuid(), '   ', null, 'food', 100, current_date)$$,
+select throws_ok($$select public.save_personal_expense(null, gen_random_uuid(), null, '   ', null, 'food', null, 'upi', 100, current_date)$$,
   '22023', null, 'A personal expense needs a title');
-select throws_ok($$select public.save_personal_expense(null, gen_random_uuid(), 'Coffee', null, 'food', 0, current_date)$$,
+select throws_ok($$select public.save_personal_expense(null, gen_random_uuid(), null, 'Coffee', null, 'food', null, 'upi', 0, current_date)$$,
   '22023', null, '… an amount above zero');
-select throws_ok($$select public.save_personal_expense(null, gen_random_uuid(), 'Coffee', null, 'food', 100, current_date + 3)$$,
+select throws_ok($$select public.save_personal_expense(null, gen_random_uuid(), null, 'Coffee', null, 'food', null, 'upi', 100, current_date + 3)$$,
   '22023', null, '… and a date that isn''t in the future');
-select throws_ok($$select public.save_personal_expense(null, gen_random_uuid(), 'Coffee', null, 'snacks', 100, current_date)$$,
+select throws_ok($$select public.save_personal_expense(null, gen_random_uuid(), null, 'Coffee', null, 'snacks', null, 'upi', 100, current_date)$$,
   '22023', null, '… and one of the categories');
 
 select lives_ok(
-  format($$select public.save_personal_expense(%L, null, 'Lunch at Toit', 'With the team', 'food', 30000, current_date)$$, current_setting('pocky.lunch')),
+  format($$select public.save_personal_expense(%L, null, 1, 'Lunch at Toit', 'With the team', 'food', null, 'upi', 30000, current_date)$$, current_setting('pocky.lunch')),
   'Hari corrects the amount'
 );
 select results_eq(
@@ -198,12 +199,12 @@ select results_eq(
   'The correction is a reversal of the old entry and a new one: nothing is rewritten'
 );
 select lives_ok(
-  format($$select public.save_personal_expense(%L, null, 'Team lunch', null, 'fun', 30000, current_date)$$, current_setting('pocky.lunch')),
+  format($$select public.save_personal_expense(%L, null, 2, 'Team lunch', null, 'entertainment', null, 'upi', 30000, current_date)$$, current_setting('pocky.lunch')),
   'Hari renames it and changes its category'
 );
 select ok(
   (select count(*) from public.personal_journal_entries) = 3
-  and (select title || '/' || category from public.personal_expenses where id = current_setting('pocky.lunch')::uuid) = 'Team lunch/fun',
+  and (select title || '/' || category from public.personal_expenses where id = current_setting('pocky.lunch')::uuid) = 'Team lunch/entertainment',
   'A new title or category changes no money, so nothing is posted'
 );
 
@@ -214,7 +215,7 @@ select ok(
   'Rahul can''t read Hari''s personal expenses or books'
 );
 select throws_ok(
-  format($$select public.save_personal_expense(%L, null, 'Mine now', null, 'food', 1, current_date)$$, current_setting('pocky.lunch')),
+  format($$select public.save_personal_expense(%L, null, 3, 'Mine now', null, 'food', null, 'upi', 1, current_date)$$, current_setting('pocky.lunch')),
   '42501', null, '… change them'
 );
 select throws_ok(format('select public.delete_personal_expense(%L)', current_setting('pocky.lunch')),
@@ -231,10 +232,10 @@ select ok(
 select lives_ok(format('select public.delete_personal_expense(%L)', current_setting('pocky.lunch')), 'Deleting it again does nothing…');
 select is((select count(*) from public.personal_journal_entries), 4::bigint, '… and posts nothing');
 select throws_ok(
-  format($$select public.save_personal_expense(%L, null, 'Back', null, 'food', 100, current_date)$$, current_setting('pocky.lunch')),
+  format($$select public.save_personal_expense(%L, null, 4, 'Back', null, 'food', null, 'upi', 100, current_date)$$, current_setting('pocky.lunch')),
   'PKY18', null, 'A deleted expense can''t be changed'
 );
-select set_config('pocky.books', public.save_personal_expense(null, gen_random_uuid(), 'Books', null, 'shopping', 50000, current_date)::text, true);
+select set_config('pocky.books', public.save_personal_expense(null, gen_random_uuid(), null, 'Books', null, 'shopping', null, 'upi', 50000, current_date) ->> 'id', true);
 select is(pg_temp.spending('f5b00000-0000-4000-8000-00000000000a'), 50000::bigint, 'Hari''s spending is the sum of his spending postings');
 
 set local role postgres;

@@ -10,9 +10,16 @@ import { handleFinalizeRound, type SettlementSnapshot } from '../../supabase/fun
 import { simplifyDebts } from '../../supabase/functions/_shared/debt-simplification.ts'
 import { CHARGE_LINE_NAMES, type ChargeLineKind } from '../../supabase/functions/_shared/bill-split.ts'
 import type { ReviseReceiptSplitArgs, SaveReceiptSplitArgs, StoredSplitVersion } from '../../supabase/functions/_shared/split-receipt.ts'
+import { createFakePersonal } from './fake-personal'
 
 type DbError = { code: string; message: string }
 type Result = { data: unknown; error: DbError | null }
+
+/** How fake-groups reaches the receipts: what stops one being attached, and attaching it. */
+export type ReceiptLink = {
+  check(receiptId: string, expenseId: string | null): DbError | null
+  set(receiptId: string, expenseId: string | null): void
+}
 
 export type FakeGroupRow = {
   id: string
@@ -232,9 +239,14 @@ export type FakePersonalExpense = {
   title: string
   description: string | null
   category: string
+  merchant: string | null
+  payment_method: string | null
   amount_paise: number
   expense_date: string
   status: 'recorded' | 'deleted'
+  version: number
+  /** The receipt attached to it (the receipts' personal_expense_id, kept in step: see linkReceipts). */
+  receipt_id: string | null
   created_at: string
   updated_at: string
   deleted_at: string | null
@@ -361,6 +373,10 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
   const upiIds = new Map<string, string>()
   const refundRequests = new Map<string, string>()
   const personalRequests = new Map<string, string>()
+  /** Personal categories, merchant rules, suggestions and versions (Phase 9A). */
+  const personal = createFakePersonal(me, { now: () => new Date().toISOString(), newId: () => fakeExpenseId() })
+  /** The receipts backend, for attaching one to a personal expense (set by fake-supabase). */
+  let receiptLink: ReceiptLink | null = null
   let entrySeq = 0
   let personalSeq = 0
   const expenseRequests = new Map<string, string>()
@@ -1084,6 +1100,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         .sort((a, b) => b.expense_date.localeCompare(a.expense_date) || b.created_at.localeCompare(a.created_at))
         .map((e) => structuredClone(e)),
       personal_entries: personalEntries.map((j) => structuredClone(j)),
+      personal_categories: personal.ledgerCategories(),
     }
   }
 
@@ -1169,43 +1186,82 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
         }),
       error: null,
     }),
+    // As the database's save_personal_expense (Phase 9A): versions, learning, the receipt.
     save_personal_expense: (args) => {
       const id = args.p_expense_id as string | null
       if (!id) {
-        const repeat = personalRequests.get(args.p_request_id as string)
-        if (repeat) return { data: repeat, error: null }
+        const repeat = personalExpenses.find((x) => x.id === personalRequests.get(args.p_request_id as string))
+        if (repeat) return { data: { id: repeat.id, version: repeat.version, learned: null }, error: null }
       }
-      const title = String(args.p_title ?? '').replace(/\s+/g, ' ').trim()
+      const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim() || null
+      const title = clean(args.p_title)
+      const merchant = clean(args.p_merchant)
       const amount = args.p_amount_paise as number
+      const method = args.p_payment_method as string | null
       if (!title || [...title].length > 60 || !Number.isSafeInteger(amount) || amount < 1) return fail('22023')
+      if (merchant && [...merchant].length > 80) return { data: null, error: { code: '22023', message: "Keep the merchant's name to 80 characters." } }
+      if (!method || !['upi', 'cash', 'debit_card', 'credit_card', 'net_banking', 'wallet', 'other'].includes(method)) return { data: null, error: { code: '22023', message: 'Pick how you paid.' } }
+      const e = id ? personalExpenses.find((x) => x.id === id) : undefined
+      if (id && !e) return notAllowed
+      if (e?.status === 'deleted') return fail('PKY18')
+      if (e && args.p_base_version !== e.version) return { data: null, error: { code: 'PKY31', message: 'This expense was changed since you opened it.' } }
+      const category = args.p_category as string
+      if (!personal.usable(category) && (!e || e.category !== category)) return { data: null, error: { code: '22023', message: 'Pick one of your categories.' } }
+      const receiptId = (args.p_receipt_id as string | null | undefined) ?? null
+      if (receiptId) {
+        const problem = receiptLink ? receiptLink.check(receiptId, id) : { code: '42501', message: 'You can only attach your own receipts.' }
+        if (problem) return { data: null, error: problem }
+      }
       const fields = {
         title,
-        description: (args.p_description as string | null) || null,
-        category: args.p_category as string,
+        description: clean(args.p_description),
+        category,
+        merchant,
+        payment_method: method,
         amount_paise: amount,
         expense_date: args.p_expense_date as string,
       }
-      let e = id ? personalExpenses.find((x) => x.id === id) : undefined
-      if (id && !e) return notAllowed
-      if (e?.status === 'deleted') return fail('PKY18')
-      if (e) Object.assign(e, fields, { updated_at: now() })
-      else {
-        e = { id: fakeExpenseId(), ...fields, status: 'recorded', created_at: now(), updated_at: now(), deleted_at: null }
-        personalExpenses.push(e)
-        personalRequests.set(args.p_request_id as string, e.id)
+      const before = e ? { ...e } : null
+      let saved: FakePersonalExpense
+      if (e) {
+        saved = e
+        const changed = (Object.keys(fields) as (keyof typeof fields)[]).some((k) => e[k] !== fields[k])
+        if (changed) {
+          Object.assign(e, fields, { version: e.version + 1, updated_at: now() })
+          personal.addVersion({ expense_id: e.id, version: e.version, change: 'edited', ...fields, status: 'recorded' })
+        }
+      } else {
+        saved = { id: fakeExpenseId(), ...fields, status: 'recorded', version: 1, receipt_id: null, created_at: now(), updated_at: now(), deleted_at: null }
+        personalExpenses.push(saved)
+        personalRequests.set(args.p_request_id as string, saved.id)
+        personal.addVersion({ expense_id: saved.id, version: 1, change: 'created', ...fields, status: 'recorded' })
       }
-      syncPersonal(e)
-      return { data: e.id, error: null }
+      if (saved.receipt_id !== receiptId) {
+        if (saved.receipt_id) receiptLink?.set(saved.receipt_id, null)
+        if (receiptId) receiptLink?.set(receiptId, saved.id)
+        saved.receipt_id = receiptId
+      }
+      const learned =
+        merchant && (!before || before.category !== category || (before.merchant ?? '').toLowerCase() !== merchant.toLowerCase())
+          ? personal.learn(merchant, title, category)
+          : null
+      syncPersonal(saved)
+      return { data: { id: saved.id, version: saved.version, learned }, error: null }
     },
     delete_personal_expense: (args) => {
       const e = personalExpenses.find((x) => x.id === args.p_expense_id)
       if (!e) return notAllowed
       if (e.status === 'recorded') {
-        Object.assign(e, { status: 'deleted', deleted_at: now() })
+        Object.assign(e, { status: 'deleted', deleted_at: now(), version: e.version + 1 })
+        const { title, description, category, merchant, payment_method, amount_paise, expense_date } = e
+        personal.addVersion({ expense_id: e.id, version: e.version, change: 'deleted', title, description, category, merchant, payment_method, amount_paise, expense_date, status: 'deleted' })
+        if (e.receipt_id) receiptLink?.set(e.receipt_id, null)
+        e.receipt_id = null
         syncPersonal(e)
       }
       return { data: null, error: null }
     },
+    ...personal.handlers,
     record_settlement: (args) => {
       const repeat = settlementRequests.get(args.p_request_id as string)
       if (repeat) return { data: repeat, error: null }
@@ -2312,22 +2368,63 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       return r
     },
     /** One of your personal expenses, posted to your own books. */
-    seedPersonalExpense(seed: { title: string; amountPaise: number; date?: string; category?: string; note?: string | null }) {
+    seedPersonalExpense(seed: {
+      title: string
+      amountPaise: number
+      date?: string
+      category?: string
+      note?: string | null
+      merchant?: string | null
+      paymentMethod?: string | null
+      receiptId?: string | null
+    }) {
       const e: FakePersonalExpense = {
         id: fakeExpenseId(),
         title: seed.title,
         description: seed.note ?? null,
         category: seed.category ?? 'food',
+        merchant: seed.merchant ?? null,
+        payment_method: seed.paymentMethod === undefined ? 'upi' : seed.paymentMethod,
         amount_paise: seed.amountPaise,
         expense_date: seed.date ?? '2026-12-04',
         status: 'recorded',
+        version: 1,
+        receipt_id: seed.receiptId ?? null,
         created_at: now(),
         updated_at: now(),
         deleted_at: null,
       }
       personalExpenses.push(e)
+      personal.addVersion({
+        expense_id: e.id,
+        version: 1,
+        change: 'created',
+        title: e.title,
+        description: e.description,
+        category: e.category,
+        merchant: e.merchant,
+        payment_method: e.payment_method,
+        amount_paise: e.amount_paise,
+        expense_date: e.expense_date,
+        status: 'recorded',
+      })
+      if (e.receipt_id) receiptLink?.set(e.receipt_id, e.id)
       syncPersonal(e)
       return e
+    },
+    /** Personal categories, merchant rules and versions (see fake-personal.ts). */
+    personal,
+    /** A query on personal_merchant_rules or personal_expense_versions (failNext(name) applies). */
+    personalTable(name: 'personal_merchant_rules' | 'personal_expense_versions') {
+      return personal.table(name, () => {
+        const failure = failures.get(name)
+        if (failure) failures.delete(name)
+        return failure
+      })
+    },
+    /** Wires in the receipts, for attaching one to a personal expense. */
+    linkReceipts(link: ReceiptLink) {
+      receiptLink = link
     },
     /** Someone's UPI ID, as their profile has it. */
     seedUpiId(userId: string, upiId: string | null) {

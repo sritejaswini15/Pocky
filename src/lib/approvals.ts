@@ -690,6 +690,7 @@ export function receiptFromExpense(expense: LedgerExpense): Receipt {
     status: 'confirmed',
     photo: null,
     extraction: null,
+    personalExpenseId: null,
     confirmedAt: expense.createdAt,
     createdAt: expense.createdAt,
     bill: {

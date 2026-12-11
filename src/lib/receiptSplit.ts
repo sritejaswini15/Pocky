@@ -58,6 +58,8 @@ export function receiptBill(receipt: Receipt): Bill {
 /** Why a receipt can't be split yet, or null when it can. */
 export function cannotSplit(receipt: Receipt): string | null {
   if (receipt.expense) return 'This receipt has already been split.'
+  // A receipt is used once (Phase 9A): split in a group, or a personal expense's, never both.
+  if (receipt.personalExpenseId) return 'This receipt is attached to one of your personal expenses, so it can’t be split in a group too.'
   if (receipt.status !== 'confirmed') return 'Check and confirm the receipt first: the split is worked out from the confirmed bill.'
   if (receipt.bill.currency !== 'INR') return `This bill is in ${receipt.bill.currency ?? 'another currency'}. Groups keep their books in rupees, so only a bill in rupees can be split in one.`
   return null

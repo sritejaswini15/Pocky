@@ -33,6 +33,8 @@ export type FakeReceiptRow = {
   created_at: string
   /** The group expense it was split into (Phase 7B). */
   expense_id: string | null
+  /** The personal expense it is attached to (Phase 9A): a receipt is used once. */
+  personal_expense_id: string | null
   /** That expense as the receipts query embeds it (split:expenses(id, group_id, title, group:groups(name))). */
   split: { id: string; group_id: string; title: string; group: { name: string } | null } | null
 }
@@ -88,6 +90,7 @@ async function blobBytes(blob: Blob): Promise<Uint8Array> {
 }
 
 export function createFakeReceipts(me: { id: string }) {
+  let onDeleted: ((receiptId: string, personalExpenseId: string) => void) | null = null
   const receipts: FakeReceiptRow[] = []
   const items: ItemRow[] = []
   const charges: ChargeRow[] = []
@@ -188,6 +191,7 @@ export function createFakeReceipts(me: { id: string }) {
       if (r?.image_path && photos.has(r.image_path)) return fail('PKY28', "The receipt's photo is still stored. Delete it first.")
       if (r) {
         receipts.splice(receipts.indexOf(r), 1)
+        if (r.personal_expense_id) onDeleted?.(r.id, r.personal_expense_id)
         for (const list of [items, charges]) {
           for (let i = list.length - 1; i >= 0; i--) if (list[i]!.receipt_id === r.id) list.splice(i, 1)
         }
@@ -206,6 +210,7 @@ export function createFakeReceipts(me: { id: string }) {
       image_type: null,
       image_bytes: null,
       expense_id: null,
+      personal_expense_id: null,
       split: null,
       extraction: null,
       merchant: null,
@@ -373,6 +378,10 @@ export function createFakeReceipts(me: { id: string }) {
     table,
     rpc,
     storage,
+    /** Called when a receipt attached to a personal expense is deleted (the expense loses it). */
+    onDelete(handler: (receiptId: string, personalExpenseId: string) => void) {
+      onDeleted = handler
+    },
     bucket,
     handles: (fn: string) => fn in handlers,
     /** Routes uploads through the fake XMLHttpRequest (unstubbed after each test). */

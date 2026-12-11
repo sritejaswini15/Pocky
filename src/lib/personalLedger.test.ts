@@ -9,7 +9,9 @@ import {
   mySettlementPlan,
   NO_FILTERS,
   openingBalance,
+  filterOptions,
   parsePersonalLedger,
+  personalCategoryTag,
   personalTransactions,
   showsRunningBalance,
   standing,
@@ -19,6 +21,7 @@ import {
   type PersonalGroup,
 } from './personalLedger'
 import type { PockyClient } from './supabase'
+import { BUILT_IN_CATEGORIES, rawCategory } from '../../tests/support/personal-categories'
 
 /* ---------- Books built the way the database posts them ---------- */
 
@@ -34,6 +37,7 @@ class Books {
   settlements: (LedgerSettlement & { groupId: string })[] = []
   personalExpenses: PersonalExpense[] = []
   personalEntries: PersonalBooks['personalEntries'] = []
+  personalCategories: PersonalBooks['personalCategories'] = [...BUILT_IN_CATEGORIES]
   private seq = 0
   private pseq = 0
   private clock = 0
@@ -118,8 +122,23 @@ class Books {
       ...parts.map(([memberId, x]) => ({ memberId, kind: 'refund_share' as const, amountPaise: x })),
     ], 'Refund: x')
   }
-  personal(id: string, title: string, amount: number, { date = '2026-12-04', category = 'shopping' as ExpenseCategory } = {}) {
-    this.personalExpenses.push({ id, title, description: null, category, amountPaise: amount, date, status: 'recorded', createdAt: this.at(), updatedAt: this.at(), deletedAt: null })
+  personal(id: string, title: string, amount: number, { date = '2026-12-04', category = 'shopping' } = {}) {
+    this.personalExpenses.push({
+      id,
+      title,
+      description: null,
+      category,
+      merchant: null,
+      paymentMethod: 'upi',
+      amountPaise: amount,
+      date,
+      status: 'recorded',
+      version: 1,
+      receiptId: null,
+      createdAt: this.at(),
+      updatedAt: this.at(),
+      deletedAt: null,
+    })
     this.postPersonal(id, title, amount, date)
   }
   private postPersonal(id: string, title: string, amount: number, date: string) {
@@ -288,6 +307,24 @@ describe('filters', () => {
     expect(titles({ groupId: 'nowhere' })).toEqual([])
   })
 
+  it('by a personal category too (built in or yours), with one choice per category in the menu', () => {
+    const b = new Books()
+    const [me, rahul] = b.group('goa', 'Goa Trip', ['rahul'])
+    b.personalCategories.push({ id: 'c-pets', name: 'Pet care', emoji: '🐶', builtIn: false, archived: false })
+    b.personal('lunch', 'Lunch', 30000, { category: 'food' })
+    b.personal('vet', 'Vet', 90000, { category: 'c-pets' })
+    b.expense('dinner', 'Dinner', 'goa', me!.member, [[me!.member, 100], [rahul!.member, 100]])
+    const { confirmed } = personalTransactions(b.books, ME)
+    const pick = (category: string) => confirmed.filter((t) => matches(t, { ...NO_FILTERS, category })).map((t) => t.title)
+    expect(pick('food')).toEqual(['Dinner', 'Lunch'])
+    expect(pick('c-pets')).toEqual(['Vet'])
+    expect(confirmed.find((t) => t.title === 'Vet')!.category).toEqual({ key: 'c-pets', label: 'Pet care', emoji: '🐶' })
+    expect(filterOptions(b.books).categories).toEqual([
+      { key: 'food', label: 'Food', emoji: '🍜' },
+      { key: 'c-pets', label: 'Pet care', emoji: '🐶' },
+    ])
+  })
+
   it('counts what is set, and shows the running balance only over unbroken runs', () => {
     expect(activeFilterCount(NO_FILTERS)).toBe(0)
     expect(activeFilterCount({ ...NO_FILTERS, from: '2026-12-01', to: '2026-12-31', type: 'refund' })).toBe(2)
@@ -303,6 +340,9 @@ describe('filters', () => {
     expect(totals(confirmed)).toEqual({
       count: 5,
       spentPaise: 45000 + 30000 + 5000 - 10000,
+      // Kept apart: your own spending, and your part of the group's.
+      personalSpentPaise: 45000,
+      groupSpentPaise: 30000 + 5000 - 10000,
       balancePaise: 15000,
       byType: { personal_expense: 45000, group_share: 35000, paid_for_others: 60000, settlement_paid: 0, settlement_received: 20000, refund: 30000, adjustment: 0 },
     })
@@ -371,6 +411,10 @@ describe('properties', () => {
         // What you spent: your shares less your refund parts, plus your personal expenses.
         const spent = mine.filter((p) => p.kind === 'share' || p.kind === 'refund_share').reduce((s, p) => s - p.amountPaise, 0) + b.personalEntries.reduce((s, e) => s + e.postings[0]!.amountPaise, 0)
         expect(totals(confirmed).spentPaise).toBe(spent)
+        // Personal spending is only ever your personal expenses; the group part is only your shares.
+        const personal = b.personalEntries.reduce((s, e) => s + e.postings[0]!.amountPaise, 0)
+        expect(totals(confirmed).personalSpentPaise).toBe(personal)
+        expect(totals(confirmed).groupSpentPaise).toBe(spent - personal)
         // Everything confirmed is in force or a correction; nothing pending is counted.
         expect(confirmed.length).toBe(b.entries.filter((e) => e.postings.some((p) => p.memberId === 'g:me')).length + b.personalEntries.length)
       }),
@@ -424,16 +468,35 @@ describe('parsePersonalLedger and fetchPersonalLedger', () => {
     refunds: [],
     settlements: [],
     personal_expenses: [
-      { id: 'p', title: 'Books', description: null, category: 'nonsense', amount_paise: 100, expense_date: '2026-12-01', status: 'recorded', created_at: 'x', updated_at: 'x', deleted_at: null },
+      {
+        id: 'p',
+        title: 'Books',
+        description: null,
+        category: 'nonsense',
+        merchant: 'Sapna',
+        payment_method: 'cheque',
+        amount_paise: 100,
+        expense_date: '2026-12-01',
+        status: 'recorded',
+        version: 2,
+        receipt_id: null,
+        created_at: 'x',
+        updated_at: 'x',
+        deleted_at: null,
+      },
     ],
     personal_entries: [],
+    personal_categories: [...BUILT_IN_CATEGORIES.map(rawCategory), { id: 'c1', name: 'Pets', emoji: '🐶', built_in: false, archived: true }],
   }
 
-  it('reads every part, with unknown categories as other', () => {
+  it('reads every part; an unknown category shows as Other and an unknown payment method as not recorded', () => {
     const b = parsePersonalLedger(raw)
     expect(b.groups[0]).toMatchObject({ groupId: 'g', memberId: 'm', membershipStatus: 'active' })
     expect(b.entries[0]).toMatchObject({ groupId: 'g', kind: 'settlement', settlementId: 's', postings: [{ kind: 'payment_sent', amountPaise: 100 }, { kind: 'payment_received' }] })
-    expect(b.personalExpenses[0]!.category).toBe('other')
+    expect(b.personalExpenses[0]).toMatchObject({ category: 'nonsense', merchant: 'Sapna', paymentMethod: null, version: 2, receiptId: null })
+    expect(personalCategoryTag(b, 'nonsense')).toEqual({ key: 'other', label: 'Other', emoji: '🪙' })
+    expect(personalCategoryTag(b, 'c1')).toEqual({ key: 'c1', label: 'Pets', emoji: '🐶' })
+    expect(b.personalCategories.at(-1)).toEqual({ id: 'c1', name: 'Pets', emoji: '🐶', builtIn: false, archived: true })
     expect(() => parsePersonalLedger({ ...raw, entries: [{ ...raw.entries[0], postings: [{ member_id: 'm', kind: 'paid', amount_paise: 1.5 }] }] })).toThrow()
   })
 

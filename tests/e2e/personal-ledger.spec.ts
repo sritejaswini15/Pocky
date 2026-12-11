@@ -65,6 +65,7 @@ test('every money event that touches you, personal and shared, in one ledger', a
   await page.getByLabel('What was it for?').fill('Books')
   await page.getByLabel('Amount').fill('450')
   await page.getByRole('radio', { name: /Shopping/ }).check({ force: true })
+  await page.getByRole('group', { name: 'How did you pay?' }).getByRole('radio', { name: 'UPI' }).check({ force: true })
   await shot(page, '1-personal-expense-form')
   await page.getByRole('button', { name: 'Save expense' }).click()
   await expect(page).toHaveURL(/\/app\/expenses$/)

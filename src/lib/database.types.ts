@@ -545,19 +545,91 @@ isOneToOne: false
       referencedColumns: ["id","group_id"]
     }
                   ]
-                },"personal_expenses": {
+                },"merchant_category_rules": {
                   Row: {
-                    "amount_paise": number,"category": string,"created_at": string,"creation_request_id": string | null,"deleted_at": string | null,"description": string | null,"expense_date": string,"id": string,"status": string,"title": string,"updated_at": string,"user_id": string
+                    "category": string,"id": number,"kind": string,"pattern": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "amount_paise": number,"category": string,"created_at"?: string,"creation_request_id"?: string | null,"deleted_at"?: string | null,"description"?: string | null,"expense_date": string,"id"?: string,"status"?: string,"title": string,"updated_at"?: string,"user_id": string
+                    "category": string,"id"?: never,"kind": string,"pattern": string
                   }
                   Update: {
-                    "amount_paise"?: number,"category"?: string,"created_at"?: string,"creation_request_id"?: string | null,"deleted_at"?: string | null,"description"?: string | null,"expense_date"?: string,"id"?: string,"status"?: string,"title"?: string,"updated_at"?: string,"user_id"?: string
+                    "category"?: string,"id"?: never,"kind"?: string,"pattern"?: string
                   }
                   Relationships: [
                     {
+      foreignKeyName: "merchant_category_rules_category_fkey"
+      columns: ["category"]
+isOneToOne: false
+      referencedRelation: "personal_categories"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"personal_categories": {
+                  Row: {
+                    "archived_at": string | null,"created_at": string,"emoji": string,"id": string,"name": string,"position": number | null,"user_id": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "archived_at"?: string | null,"created_at"?: string,"emoji": string,"id": string,"name": string,"position"?: number | null,"user_id"?: string | null
+                  }
+                  Update: {
+                    "archived_at"?: string | null,"created_at"?: string,"emoji"?: string,"id"?: string,"name"?: string,"position"?: number | null,"user_id"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "personal_categories_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"personal_expense_versions": {
+                  Row: {
+                    "amount_paise": number,"category": string,"change": string,"created_at": string,"description": string | null,"expense_date": string,"expense_id": string,"merchant": string | null,"payment_method": string | null,"status": string,"title": string,"user_id": string,"version": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"category": string,"change": string,"created_at"?: string,"description"?: string | null,"expense_date": string,"expense_id": string,"merchant"?: string | null,"payment_method"?: string | null,"status": string,"title": string,"user_id": string,"version": number
+                  }
+                  Update: {
+                    "amount_paise"?: number,"category"?: string,"change"?: string,"created_at"?: string,"description"?: string | null,"expense_date"?: string,"expense_id"?: string,"merchant"?: string | null,"payment_method"?: string | null,"status"?: string,"title"?: string,"user_id"?: string,"version"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "personal_expense_versions_category_fkey"
+      columns: ["category"]
+isOneToOne: false
+      referencedRelation: "personal_categories"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "personal_expense_versions_expense"
+      columns: ["expense_id","user_id"]
+isOneToOne: false
+      referencedRelation: "personal_expenses"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
+                },"personal_expenses": {
+                  Row: {
+                    "amount_paise": number,"category": string,"created_at": string,"creation_request_id": string | null,"deleted_at": string | null,"description": string | null,"expense_date": string,"id": string,"merchant": string | null,"payment_method": string | null,"status": string,"title": string,"updated_at": string,"user_id": string,"version": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"category": string,"created_at"?: string,"creation_request_id"?: string | null,"deleted_at"?: string | null,"description"?: string | null,"expense_date": string,"id"?: string,"merchant"?: string | null,"payment_method"?: string | null,"status"?: string,"title": string,"updated_at"?: string,"user_id": string,"version"?: number
+                  }
+                  Update: {
+                    "amount_paise"?: number,"category"?: string,"created_at"?: string,"creation_request_id"?: string | null,"deleted_at"?: string | null,"description"?: string | null,"expense_date"?: string,"id"?: string,"merchant"?: string | null,"payment_method"?: string | null,"status"?: string,"title"?: string,"updated_at"?: string,"user_id"?: string,"version"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "personal_expenses_category"
+      columns: ["category"]
+isOneToOne: false
+      referencedRelation: "personal_categories"
+      referencedColumns: ["id"]
+    },{
       foreignKeyName: "personal_expenses_user_id_fkey"
       columns: ["user_id"]
 isOneToOne: false
@@ -591,6 +663,32 @@ isOneToOne: false
       referencedColumns: ["id","user_id"]
     },{
       foreignKeyName: "personal_journal_entries_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"personal_merchant_rules": {
+                  Row: {
+                    "category": string,"created_at": string,"id": string,"merchant": string,"merchant_key": string,"origin": string,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "category": string,"created_at"?: string,"id"?: string,"merchant": string,"merchant_key": string,"origin": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "category"?: string,"created_at"?: string,"id"?: string,"merchant"?: string,"merchant_key"?: string,"origin"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "personal_merchant_rules_category_fkey"
+      columns: ["category"]
+isOneToOne: false
+      referencedRelation: "personal_categories"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "personal_merchant_rules_user_id_fkey"
       columns: ["user_id"]
 isOneToOne: false
       referencedRelation: "profiles"
@@ -699,14 +797,14 @@ isOneToOne: false
                   ]
                 },"receipts": {
                   Row: {
-                    "confirmed_at": string | null,"created_at": string,"creation_request_id": string,"currency": string | null,"expense_id": string | null,"extraction": Json | null,"id": string,"image_bytes": number | null,"image_path": string | null,"image_type": string | null,"merchant": string | null,"payment_method": string | null,"receipt_date": string | null,"receipt_number": string | null,"round_off_minor": number | null,"status": string,"subtotal_minor": number | null,"total_minor": number | null,"uncertain_fields": (string)[],"updated_at": string,"user_id": string
+                    "confirmed_at": string | null,"created_at": string,"creation_request_id": string,"currency": string | null,"expense_id": string | null,"extraction": Json | null,"id": string,"image_bytes": number | null,"image_path": string | null,"image_type": string | null,"merchant": string | null,"payment_method": string | null,"personal_expense_id": string | null,"receipt_date": string | null,"receipt_number": string | null,"round_off_minor": number | null,"status": string,"subtotal_minor": number | null,"total_minor": number | null,"uncertain_fields": (string)[],"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id": string,"currency"?: string | null,"expense_id"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id": string
+                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id": string,"currency"?: string | null,"expense_id"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"personal_expense_id"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id"?: string,"currency"?: string | null,"expense_id"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id"?: string
+                    "confirmed_at"?: string | null,"created_at"?: string,"creation_request_id"?: string,"currency"?: string | null,"expense_id"?: string | null,"extraction"?: Json | null,"id"?: string,"image_bytes"?: number | null,"image_path"?: string | null,"image_type"?: string | null,"merchant"?: string | null,"payment_method"?: string | null,"personal_expense_id"?: string | null,"receipt_date"?: string | null,"receipt_number"?: string | null,"round_off_minor"?: number | null,"status"?: string,"subtotal_minor"?: number | null,"total_minor"?: number | null,"uncertain_fields"?: (string)[],"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
@@ -715,6 +813,12 @@ isOneToOne: false
 isOneToOne: true
       referencedRelation: "expenses"
       referencedColumns: ["id"]
+    },{
+      foreignKeyName: "receipts_personal_expense"
+      columns: ["personal_expense_id","user_id"]
+isOneToOne: false
+      referencedRelation: "personal_expenses"
+      referencedColumns: ["id","user_id"]
     },{
       foreignKeyName: "receipts_user_id_fkey"
       columns: ["user_id"]
@@ -918,6 +1022,12 @@ isOneToOne: false
 "delete_group":
 { Args: { "p_group_id": string }; Returns: undefined
                            },
+"delete_merchant_rule":
+{ Args: { "p_rule_id": string }; Returns: undefined
+                           },
+"delete_personal_category":
+{ Args: { "p_category_id": string }; Returns: undefined
+                           },
 "delete_personal_expense":
 { Args: { "p_expense_id": string }; Returns: undefined
                            },
@@ -1024,8 +1134,14 @@ isOneToOne: false
 "save_group_expense":
 { Args: { "p_category": string,"p_description": string,"p_expense_date": string,"p_group_id": string,"p_items"?: Json,"p_paid_by": string,"p_participants": Json,"p_request_id": string,"p_split_type": string,"p_title": string,"p_total_paise": number,"p_user_id": string }; Returns: string
                            },
+"save_merchant_rule":
+{ Args: { "p_category": string,"p_merchant": string }; Returns: string
+                           },
+"save_personal_category":
+{ Args: { "p_category_id": string,"p_emoji": string,"p_name": string }; Returns: string
+                           },
 "save_personal_expense":
-{ Args: { "p_amount_paise": number,"p_category": string,"p_description": string,"p_expense_date": string,"p_expense_id": string,"p_request_id": string,"p_title": string }; Returns: string
+{ Args: { "p_amount_paise": number,"p_base_version": number,"p_category": string,"p_description": string,"p_expense_date": string,"p_expense_id": string,"p_merchant": string,"p_payment_method": string,"p_receipt_id"?: string,"p_request_id": string,"p_title": string }; Returns: Json
                            },
 "save_receipt":
 { Args: { "p_bill": Json,"p_confirm": boolean,"p_receipt_id": string }; Returns: string
@@ -1046,6 +1162,9 @@ isOneToOne: false
 { Args: { "p_group_id": string }; Returns: {
               "avatar_emoji": string,"avatar_url": string,"full_name": string,"phone_last4": string,"shared_groups": number,"user_id": string
             }[]
+                           },
+"suggest_personal_category":
+{ Args: { "p_merchant": string,"p_title"?: string }; Returns: Json
                            },
 "withdraw_expense_correction":
 { Args: { "p_expense_id": string,"p_version": number }; Returns: string

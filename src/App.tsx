@@ -22,6 +22,7 @@ import { JoinPage } from './pages/JoinPage'
 import { AddExpensePage } from './pages/AddExpensePage'
 import { ExpensesPage } from './pages/ExpensesPage'
 import { EditPersonalExpensePage, NewPersonalExpensePage } from './pages/PersonalExpensePage'
+import { PersonalCategoriesPage } from './pages/PersonalCategoriesPage'
 import { SettlementsPage } from './pages/SettlementsPage'
 import { ReceiptsPage } from './pages/ReceiptsPage'
 import { ScanReceiptPage } from './pages/ScanReceiptPage'
@@ -84,9 +85,11 @@ export function AppRoutes() {
         <Route path="expenses" element={<ExpensesPage />} />
         {/* Add an expense to a group (?group=<id> preselects it). */}
         <Route path="expenses/new" element={<AddExpensePage />} />
-        {/* Personal expenses: something you paid for yourself. */}
+        {/* Personal expenses: something you paid for yourself (?receipt=<id> starts from a receipt). */}
         <Route path="expenses/personal/new" element={<NewPersonalExpensePage />} />
         <Route path="expenses/personal/:expenseId/edit" element={<EditPersonalExpensePage />} />
+        {/* Your personal categories and merchant rules. */}
+        <Route path="expenses/categories" element={<PersonalCategoriesPage />} />
         <Route path="receipts" element={<ReceiptsPage />} />
         <Route path="receipts/new" element={<ScanReceiptPage />} />
         <Route path="receipts/:receiptId" element={<ReceiptPage />} />
