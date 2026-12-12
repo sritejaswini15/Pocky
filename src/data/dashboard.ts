@@ -1,5 +1,6 @@
 import { pendingApprovalsSource } from './approvals'
 import { dashboardGroupsSource } from './groups'
+import { monthlySpendingSource, spendingByCategorySource, weeklySpendingSource } from './insights'
 import { personalSpendingSource, recentActivitySource, youAreOwedSource, youOweSource } from './ledger'
 import { availableBalanceSource, budgetProgressSource, savingsReservedSource } from './money'
 import { notYet, type Source } from './source'
@@ -42,8 +43,9 @@ export type BudgetProgress = { spentPaise: number; limitPaise: number }
  * Sources. `notYet(...)` until the backing tables exist; when a module lands, its `notYet` becomes a
  * `remote(...)` query. Groups (Phase 3A), group balances (Phase 5A, from the groups' ledgers), your
  * spending and recent activity (Phase 5B, from your personal ledger), pending approvals (Phase 8),
- * and your available balance, savings and budget (Phase 9B, worked out by get_money_overview) are
- * real; insights and notifications are still to come.
+ * your available balance, savings and budget (Phase 9B, worked out by get_money_overview) and your
+ * spending by category, week and month (Phase 10, from get_insights) are real; notifications are
+ * still to come.
  * ---------------------------------------------------------------------------------------------- */
 
 export const dashboardSources = {
@@ -56,9 +58,11 @@ export const dashboardSources = {
   pendingApprovals: pendingApprovalsSource,
   groups: dashboardGroupsSource,
   recentActivity: recentActivitySource,
-  spendingByCategory: notYet<CategorySpend[]>('insights'),
-  weeklySpending: notYet<PeriodSpend[]>('insights'),
-  monthlySpending: notYet<PeriodSpend[]>('insights'),
+  // This month's, largest first.
+  spendingByCategory: spendingByCategorySource,
+  // Empty: nothing spent this week (or month) yet.
+  weeklySpending: weeklySpendingSource,
+  monthlySpending: monthlySpendingSource,
   // null = the user hasn't set a budget.
   budgetProgress: budgetProgressSource,
   unreadNotifications: notYet<number>('notifications'),

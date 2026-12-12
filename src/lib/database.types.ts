@@ -1216,6 +1216,9 @@ isOneToOne: false
               "added_at": string,"added_by": string,"added_by_name": string,"avatar_emoji": string,"avatar_url": string,"full_name": string,"invite_expires_at": string,"joined_at": string,"left_at": string,"member_id": string,"phone": string,"phone_last4": string,"role": string,"status": string,"user_id": string
             }[]
                            },
+"get_insights":
+{ Args: { "p_from": string,"p_to": string,"p_today"?: string }; Returns: Json
+                           },
 "get_money_overview":
 { Args: { "p_today"?: string }; Returns: Json
                            },

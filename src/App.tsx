@@ -30,7 +30,8 @@ import { ReceiptsPage } from './pages/ReceiptsPage'
 import { ScanReceiptPage } from './pages/ScanReceiptPage'
 import { ReceiptPage } from './pages/ReceiptPage'
 import { ReceiptSplitPage } from './pages/ReceiptSplitPage'
-import { AppNotFoundPage, InboxPage, InsightsPage } from './pages/SectionPages'
+import { InsightsPage } from './pages/InsightsPage'
+import { AppNotFoundPage, InboxPage } from './pages/SectionPages'
 import { LegalPlaceholderPage, NotFoundPage } from './pages/StaticPages'
 
 export function AppRoutes() {

@@ -10,7 +10,12 @@ import { createFakeSupabase, makeSession, TEST_CONFIG, type FakeSupabase } from 
 
 function LocationProbe() {
   const location = useLocation()
-  return <output data-testid="location">{location.pathname}</output>
+  return (
+    <>
+      <output data-testid="location">{location.pathname}</output>
+      <output data-testid="search">{location.search}</output>
+    </>
+  )
 }
 
 export function stubAuthSettings(external: { google: boolean; phone: boolean } | 'offline' = { google: true, phone: true }) {

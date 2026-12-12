@@ -1,5 +1,4 @@
 import { Link } from 'react-router'
-import { SpendingOverview } from '../components/dashboard/SpendingOverview'
 import { NAV } from '../components/nav'
 import { PageHeader } from '../components/PageHeader'
 import { ComingSoonBadge, EmptyState, SectionCard, TINTS } from '../components/states'
@@ -61,16 +60,6 @@ export function InboxPage() {
       heading="Your inbox is on its way"
       description="Group invites, payment requests and approvals will land here."
     />
-  )
-}
-
-export function InsightsPage() {
-  usePageTitle('Insights')
-  return (
-    <>
-      <PageHeader kicker="Know your money" title="Insights" />
-      <SpendingOverview />
-    </>
   )
 }
 

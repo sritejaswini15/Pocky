@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Link } from 'react-router'
 import { dashboardSources, type BudgetProgress, type CategorySpend, type PeriodSpend } from '../../data/dashboard'
 import { useSource, type Resource, type Source } from '../../data/source'
 import { formatPaise } from '../../lib/money'
@@ -13,8 +14,8 @@ export type SpendingSources = {
 }
 
 /**
- * Category, weekly and monthly spending plus budget progress. Charts come with the Insights
- * module; until then each panel is either an honest empty state or a plain list of real figures.
+ * This month's spending by category, this week and this month against the same days before, and
+ * budget progress: a glance, in plain figures. The charts, and everything else, are on Insights.
  */
 export function SpendingOverview({ sources = {}, className }: { sources?: SpendingSources; className?: string }) {
   const categories = useSource(sources.categories ?? dashboardSources.spendingByCategory)
@@ -23,11 +24,21 @@ export function SpendingOverview({ sources = {}, className }: { sources?: Spendi
   const budget = useSource<BudgetProgress | null>(sources.budget ?? dashboardSources.budgetProgress)
 
   return (
-    <SectionCard id="spending-overview" title="Spending overview" subtitle="Where your money goes" className={className}>
+    <SectionCard
+      id="spending-overview"
+      title="Spending overview"
+      subtitle="Where your money goes this month"
+      className={className}
+      action={
+        <Link to="/app/insights" className="inline-flex min-h-9 items-center text-sm font-bold underline underline-offset-2">
+          See insights
+        </Link>
+      }
+    >
       {/* Two columns even on phones: four tall empty panels would be mostly whitespace. */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
         <Panel title="By category">
-          <PanelBody resource={categories} emoji="🍜" empty="No spending recorded yet.">
+          <PanelBody resource={categories} emoji="🍜" empty="Nothing spent this month.">
             {(rows) => <AmountList rows={rows.map((r) => ({ key: r.category, label: `${r.emoji} ${r.category}`, paise: r.paise }))} />}
           </PanelBody>
         </Panel>

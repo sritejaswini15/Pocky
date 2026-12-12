@@ -16,7 +16,7 @@ function renderDashboard() {
   return fake
 }
 
-describe('DashboardPage (every figure is real; insights and notifications are still to come)', () => {
+describe('DashboardPage (every figure is real; notifications are still to come)', () => {
   beforeEach(() => {
     stubAuthSettings()
   })
@@ -78,9 +78,32 @@ describe('DashboardPage (every figure is real; insights and notifications are st
     for (const panel of ['By category', 'This week', 'This month', 'Budget progress']) {
       expect(within(spending).getByRole('heading', { name: panel })).toBeInTheDocument()
     }
-    expect(within(spending).getAllByText('Not tracking yet')).toHaveLength(3)
+    // Spending is real (Phase 10): nothing yet.
+    expect(await within(spending).findByText('Nothing spent this week.')).toBeInTheDocument()
+    expect(await within(spending).findAllByText('Nothing spent this month.')).toHaveLength(2)
+    expect(within(spending).queryByText('Not tracking yet')).not.toBeInTheDocument()
     // Budgets are real (Phase 9B): none set yet.
     expect(await within(spending).findByText('No overall monthly budget yet.')).toBeInTheDocument()
+  })
+
+  it('the spending overview: this month by category, and this week and month so far, leading to Insights', async () => {
+    const user = userEvent.setup()
+    const fake = createFakeSupabase({
+      session: makeSession(),
+      profile: makeProfile({ full_name: 'Ananya Rao', avatar_emoji: '🦋', onboarding_completed: true }),
+    })
+    const today = localDateInput()
+    fake.groups.seedPersonalExpense({ title: 'Lunch', amountPaise: 30_000, date: today, category: 'food' })
+    fake.groups.seedPersonalExpense({ title: 'Cab', amountPaise: 45_050, date: today, category: 'travel' })
+    renderApp('/app', fake)
+    const spending = await screen.findByRole('region', { name: 'Spending overview' })
+    const panel = (name: string) => within(spending).getByRole('heading', { name }).parentElement!
+    await waitFor(() => expect(panel('By category')).toHaveTextContent('🛺 Travel₹450.50🍜 Food₹300'))
+    // Her first records: nothing before them to compare with.
+    await waitFor(() => expect(panel('This week')).toHaveTextContent(/^This weekSo far₹750\.50$/))
+    expect(panel('This month')).toHaveTextContent(/^This monthSo far₹750\.50$/)
+    await user.click(within(spending).getByRole('link', { name: 'See insights' }))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/app/insights'))
   })
 
   it('"View all groups" opens Groups', async () => {

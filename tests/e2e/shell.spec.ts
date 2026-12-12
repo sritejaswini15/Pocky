@@ -33,7 +33,7 @@ test('dashboard shows real profile data and no invented figures', async ({ page,
   // Group balances are real (Phase 5A: the sums of your postings in your groups' ledgers), and so are
   // what you've spent (Phase 5B, from your personal ledger) and your savings (Phase 9B): ₹0 each with
   // nothing recorded. Pocky doesn't know your balance until you tell it, so there's no figure for
-  // it, or for safe to spend: just a way to give it. Insights are still to come.
+  // it, or for safe to spend: just a way to give it. Spending (Phase 10) is real too: nothing yet.
   const overview = main.getByRole('region', { name: 'Your money at a glance' })
   await expect(overview.getByRole('listitem').filter({ hasText: 'You owe' })).toHaveText(/^You owe\s*₹0$/)
   await expect(overview.getByRole('listitem').filter({ hasText: 'You are owed' })).toHaveText(/^You are owed\s*₹0$/)
@@ -44,7 +44,9 @@ test('dashboard shows real profile data and no invented figures', async ({ page,
   expect(((await main.textContent()) ?? '').match(/₹/g)).toHaveLength(4)
   await expect(main.getByText("You're not in any groups yet")).toBeVisible()
   await expect(main.getByText('No activity yet')).toBeVisible()
-  await expect(main.getByText('Not tracking yet')).toHaveCount(3)
+  await expect(main.getByText('Not tracking yet')).toHaveCount(0)
+  await expect(main.getByText('Nothing spent this week.')).toBeVisible()
+  await expect(main.getByText('Nothing spent this month.')).toHaveCount(2)
   await expect(main.getByText('No overall monthly budget yet.')).toBeVisible()
 })
 

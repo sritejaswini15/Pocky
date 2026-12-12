@@ -3,6 +3,10 @@
  * worked out as the database does it, for personal expenses and group balances. (Group spending
  * and the group journal's money in and out are left to the database tests: here a group counts
  * only through its balance, as a due or as money expected in.) fake-groups.ts wires it in.
+ *
+ * get_insights (Phase 10) is worked out the same way from your personal expenses, plus group
+ * spending seeded with seedGroupSpending (your share, the group's total and what you paid on a
+ * day), which counts in the insights only.
  */
 import type { FakePersonalExpense } from './fake-groups'
 
@@ -42,6 +46,29 @@ export type FakeBillRow = {
 }
 export type FakeBillPaymentRow = { id: string; bill_id: string; due_on: string; paid_on: string; amount_paise: number; personal_expense_id: string | null; request_id: string }
 export type FakeMoveRow = { id: string; kind: 'reserve' | 'release' | 'moved_out'; amount_paise: number; moved_on: string; note: string | null; created_at: string; request_id: string }
+export type FakeGroupSpend = {
+  group: { id: string; name: string; emoji: string; theme: string; archived: boolean; active: boolean }
+  on: string
+  category: string
+  merchant: string | null
+  /** Your share of it. */
+  share_paise: number
+  /** The group's spending that day (everyone's). */
+  total_paise: number
+  /** What you paid. */
+  paid_paise: number
+}
+
+/** As private.merchant_key: "Toit Brewpub Pvt. Ltd." → "toit brewpub". */
+export function merchantKey(text: string | null): string | null {
+  const key = (text ?? '')
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/( (pvt|private))? (ltd|limited)$| (llp|inc)$/, '')
+  return key || null
+}
 
 type Category = { id: string; name: string; emoji: string; built_in: boolean; archived: boolean }
 
@@ -115,6 +142,7 @@ export function createFakeMoney(deps: {
   const bills: FakeBillRow[] = []
   const payments: FakeBillPaymentRow[] = []
   const moves: FakeMoveRow[] = []
+  const groupSpends: FakeGroupSpend[] = []
 
   const reserved = () => moves.reduce((sum, m) => sum + (m.kind === 'reserve' ? m.amount_paise : -m.amount_paise), 0)
   const after = (date: string, recordedAt: string, c: FakeCheckinRow) => date > c.as_of || (date === c.as_of && recordedAt > c.created_at)
@@ -215,8 +243,115 @@ export function createFakeMoney(deps: {
     }
   }
 
+  /** As get_insights: everything from `from` to `to`, as of `today`. */
+  function insights(from: string, to: string, today: string) {
+    type Line = { on: string; source: 'personal' | 'group'; category: string; group_id: string | null; merchant: string | null; amount_paise: number; expenses: number }
+    const all: (Line & { name: string | null; recorded: string })[] = [
+      ...recorded().map((e) => ({
+        on: e.expense_date,
+        source: 'personal' as const,
+        category: e.category,
+        group_id: null,
+        merchant: merchantKey(e.merchant),
+        name: e.merchant?.trim() ?? null,
+        recorded: e.created_at,
+        amount_paise: e.amount_paise,
+        expenses: 1,
+      })),
+      ...groupSpends
+        .filter((g) => g.share_paise !== 0)
+        .map((g) => ({
+          on: g.on,
+          source: 'group' as const,
+          category: g.category,
+          group_id: g.group.id,
+          merchant: merchantKey(g.merchant),
+          name: g.merchant?.trim() ?? null,
+          recorded: g.on,
+          amount_paise: g.share_paise,
+          expenses: g.share_paise > 0 ? 1 : 0,
+        })),
+    ]
+    const inRange = all.filter((l) => l.on >= from && l.on <= to)
+    const lines = new Map<string, Line>()
+    for (const l of inRange) {
+      const key = [l.on, l.source, l.category, l.group_id, l.merchant].join('|')
+      const line = lines.get(key)
+      if (line) {
+        line.amount_paise += l.amount_paise
+        line.expenses += l.expenses
+      } else lines.set(key, { on: l.on, source: l.source, category: l.category, group_id: l.group_id, merchant: l.merchant, amount_paise: l.amount_paise, expenses: l.expenses })
+    }
+    const names = new Map<string, { name: string; recorded: string }>()
+    for (const l of all) {
+      if (!l.merchant || !l.name || !inRange.some((x) => x.merchant === l.merchant)) continue
+      const seen = names.get(l.merchant)
+      if (!seen || l.recorded > seen.recorded) names.set(l.merchant, { name: l.name, recorded: l.recorded })
+    }
+    const firstOn = all.filter((l) => l.amount_paise > 0).reduce<string | null>((min, l) => (min === null || l.on < min ? l.on : min), null)
+    const groups = new Map(groupSpends.map((g) => [g.group.id, g.group]))
+    const days = new Map<string, { group_id: string; on: string; total_paise: number | null; paid_paise: number }>()
+    for (const g of groupSpends) {
+      if (g.on < from || g.on > to) continue
+      const key = `${g.group.id}|${g.on}`
+      const d = days.get(key) ?? { group_id: g.group.id, on: g.on, total_paise: g.group.active ? 0 : null, paid_paise: 0 }
+      if (d.total_paise !== null) d.total_paise += g.total_paise
+      d.paid_paise += g.paid_paise
+      days.set(key, d)
+    }
+    // The available balance each day, from the newest balance given for a day on or before it.
+    const balance: { on: string; available_paise: number }[] = []
+    if (checkins.length > 0) {
+      const first = checkins.reduce((min, c) => (c.as_of < min ? c.as_of : min), checkins[0]!.as_of)
+      const cash = [
+        ...recorded().map((e) => ({ on: e.expense_date, at: e.created_at, amount: -e.amount_paise })),
+        ...moves.filter((m) => m.kind === 'moved_out').map((m) => ({ on: m.moved_on, at: m.created_at, amount: -m.amount_paise })),
+      ]
+      for (let day = first > from ? first : from; day <= to && day <= today; day = addDays(day, 1)) {
+        const anchor = checkins.filter((c) => c.as_of <= day).sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+        if (!anchor) continue
+        const since = cash.filter((c) => c.on <= day && after(c.on, c.at, anchor)).reduce((s, c) => s + c.amount, 0)
+        balance.push({ on: day, available_paise: anchor.balance_paise + since })
+      }
+    }
+    const reservedBefore = moves.filter((m) => m.moved_on < from).reduce((s, m) => s + (m.kind === 'reserve' ? m.amount_paise : -m.amount_paise), 0)
+    return {
+      today,
+      from,
+      to,
+      month_start_day: settings?.month_start_day ?? 1,
+      first_on: firstOn,
+      lines: [...lines.values()].filter((l) => l.amount_paise !== 0 || l.expenses > 0).sort((a, b) => a.on.localeCompare(b.on)),
+      merchants: [...names.entries()].map(([key, v]) => ({ key, name: v.name })).sort((a, b) => a.key.localeCompare(b.key)),
+      groups: [...groups.values()].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
+      group_days: [...days.values()].filter((d) => (d.total_paise ?? 0) !== 0 || d.paid_paise !== 0),
+      categories: deps.categories(),
+      budgets: budgets.map((b) => ({ id: b.id, category: b.category, period: b.period, amount_paise: b.amount_paise, name: b.name, starts_on: b.starts_on, ends_on: b.ends_on, created_at: b.created_at })),
+      savings: {
+        target_paise: settings?.savings_target_paise ?? 0,
+        planned_paise:
+          settings?.reserve_kind === 'amount' ? settings.reserve_amount_paise
+          : settings?.reserve_kind === 'percent' ? Math.floor(((settings.monthly_income_paise ?? 0) * (settings.reserve_percent ?? 0)) / 100)
+          : null,
+        reserved_before_paise: reservedBefore,
+        moves: moves
+          .filter((m) => m.moved_on >= from && m.moved_on <= to)
+          .sort((a, b) => a.moved_on.localeCompare(b.moved_on) || a.created_at.localeCompare(b.created_at))
+          .map((m) => ({ on: m.moved_on, kind: m.kind, amount_paise: m.amount_paise })),
+      },
+      balance,
+      checkins: checkins.filter((c) => c.as_of >= from && c.as_of <= to).map((c) => ({ as_of: c.as_of, balance_paise: c.balance_paise })),
+    }
+  }
+
   const handlers: Record<string, (args: Record<string, unknown>) => Result> = {
     get_money_overview: (args) => ({ data: overview((args.p_today as string | undefined) ?? deps.today()), error: null }),
+    get_insights: (args) => {
+      const from = args.p_from as string
+      const to = args.p_to as string
+      if (to < from) return fail('22023', 'Pick a last day on or after the first.')
+      return { data: insights(from, to, (args.p_today as string | undefined) ?? deps.today()), error: null }
+    },
     save_money_settings: (args) => {
       const kind = args.p_reserve_kind as FakeSettingsRow['reserve_kind']
       const income = (args.p_monthly_income_paise as number | null) ?? null
@@ -378,6 +513,13 @@ export function createFakeMoney(deps: {
   return {
     handlers,
     overview,
+    insights,
+    /** Spending in a group on a day (for the insights only). */
+    seedGroupSpending(seed: Omit<FakeGroupSpend, 'merchant' | 'paid_paise' | 'total_paise'> & Partial<Pick<FakeGroupSpend, 'merchant' | 'paid_paise' | 'total_paise'>>) {
+      const row: FakeGroupSpend = { merchant: null, paid_paise: 0, total_paise: seed.share_paise, ...seed }
+      groupSpends.push(row)
+      return row
+    },
     /** Starting figures, as save_money_settings would save them (version 1). */
     seedSettings(patch: Partial<Omit<FakeSettingsRow, 'version'>> = {}) {
       settings = {

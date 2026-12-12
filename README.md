@@ -50,9 +50,15 @@ Intelligent group expense manager and personal finance tracker.
     overall or by category, monthly, weekly or for dates you choose, with alerts at 80% and 100%;
     money set aside, used or moved out; bills until they're paid; and safe to spend, worked out
     from Pocky's books with every group expense counted once.
+18. Financial insights (Phase 10): spending reports by day, week, month or dates you choose,
+    against the period before; by category (with budget use), by merchant and by group (your
+    share, what you paid, each group's trend); this month against last month, week by week, by
+    day of the week, and what's changed; savings by month against your target, budgets kept, and
+    your available balance day by day. All from what you recorded, in charts with tooltips and a
+    table of every number.
 
-Insights is a later phase. It is intentionally not built yet: the app shows labelled "coming
-soon" or empty states for it, never sample data.
+Notifications are a later phase. They are intentionally not built yet: the app shows labelled
+"coming soon" or empty states for them, never sample data.
 
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS v4, React Router, Zod
 - Backend: Supabase (Auth, Postgres with Row Level Security, Realtime)
@@ -150,7 +156,7 @@ tests/
 | `/review#<token>` | anyone with a share link | One expense, for one invited person: their part of it and their answer, without signing in. The token stays in the URL fragment and leaves the address bar at once. |
 | `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, your payments in open settlement rounds, who you owe and who owes you (your part in each group's settlement plan; record a payment), payment history |
 | `/app/inbox`     | signed-in                            | Placeholder page for a later phase |
-| `/app/insights`  | signed-in                            | Spending overview (empty until Insights exists) |
+| `/app/insights`  | signed-in                            | Insights: this month against last, week by week, what's changed, budgets and savings; then reports for the period you pick (`?view=daily\|weekly\|monthly`, `&end=`; or `?view=custom&from=&to=`): spending, categories, days of the week, groups, merchants, available balance |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, your UPI ID (payment details), sign out |
 | `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
 | `/legal/terms`, `/legal/privacy` | anyone               | Clearly labelled placeholders. |
@@ -173,7 +179,7 @@ back to `/join` if they opened an invitation link before signing in.
 Every dashboard figure, list and chart reads from a **source** (`src/data/dashboard.ts`):
 
 ```ts
-spendingByCategory: notYet<CategorySpend[]>('insights'), // labelled empty state, no request
+unreadNotifications: notYet<number>('notifications'), // labelled empty state, no request
 groups:           dashboardGroupsSource,                // remote('groups:dashboard', …) since Phase 3A
 ```
 
@@ -194,7 +200,9 @@ each group's ledger (see [Group financial ledger](#group-financial-ledger-phase-
 [Personal financial ledger](#personal-financial-ledger-phase-5b)). Since Phase 9B, "Available
 balance", "Savings reserved", "Budget progress" and the Safe to spend card come from your money
 overview (see [Budgets, savings and safe to spend](#budgets-savings-and-safe-to-spend-phase-9b)).
-Spending insights and notifications are still labelled empty states.
+Since Phase 10, the Spending overview's panels (this month by category, this week and this month
+against the same days before) come from your insights (see
+[Financial insights](#financial-insights-phase-10)). Notifications are still labelled empty states.
 
 ---
 
@@ -268,10 +276,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ### Tests
 
 ```bash
-npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger, personal expenses and categories, budgets, savings and safe to spend, and debt simplification, with fast-check property tests
+npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger, personal expenses and categories, budgets, savings and safe to spend, insights and their charts, and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched), budgets, savings and safe to spend (each figure's definition, bills due, savings limits, every group expense counted once) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched), safe to spend followed through group and personal spending, a payment, a bill and savings (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched), budgets, savings and safe to spend (each figure's definition, bills due, savings limits, every group expense counted once), insights (spending netted by day, merchants, groups, the balance day by day, agreeing with the money overview; yours alone) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched), safe to spend followed through group and personal spending, a payment, a bill and savings, insights agreeing with the Budgets page (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npm run test:ocr          # the real Tesseract (WebAssembly, in Node) reading the receipt photos in tests/fixtures/receipts: no network, no AI
 npx playwright install chromium   # once
@@ -2265,7 +2273,8 @@ On the dashboard, these all come from the same overview:
 - **Savings reserved**;
 - **Budget progress** (your overall monthly budget).
 
-Spending insights and notifications are still to come.
+Spending by category, week and month arrived with Insights (Phase 10); notifications are still to
+come.
 
 ### In the database
 
@@ -2318,3 +2327,129 @@ Spending insights and notifications are still to come.
 **Not included:** linking bank accounts or reading statements (the balance is the one you give),
 savings goals with deadlines, setting money aside automatically on payday, budgets carrying over
 to the next period, and notifications (a later phase).
+
+---
+
+## Financial insights (Phase 10)
+
+**Insights** (`/app/insights`) shows what you spend, where and when. Every figure is worked out
+from what you've recorded: your own expenses and your share of approved group expenses (a pending
+one isn't spending yet), your balance, savings and budgets. Nothing is estimated, and nothing is
+compared with a period your records don't cover.
+
+### As of today
+
+- **This month:** what you've spent so far against the same days of last month, the change in
+  rupees and percent, and all of last month. A chart shows both months' running totals, day by
+  day.
+- **Week by week:** the last 12 weeks, Monday to Sunday, split into your own spending and your
+  share in groups, with this week marked "so far". It also shows a full week's average, counted
+  only over weeks you've recorded.
+- **What's changed:** which categories you're spending more or less on, against the same days of
+  last month. Only real moves count (at least ₹100, and a fifth of what it was).
+- **Budgets:** each budget's use now (as on the Budgets page). Monthly and weekly budgets also
+  show how they went in past months or weeks since you made them, at today's amount ("Kept to it
+  2 of the last 3 months").
+- **Savings:** your target, what you've set aside this month and in all, and each month's net
+  set-aside against the target.
+
+### Reports, for the period you pick
+
+The filter row offers **Daily** (the last 30 days), **Weekly** (12 weeks), **Monthly** (12 budget
+months, from the day your month starts) and **Custom** (your own dates, up to two years). Custom
+reports group by day up to 45 days, by week up to 28 weeks, and by month after that. **Earlier**
+and **Later** move the window, never past today. The period is kept in the address, so a reload
+or a shared link shows the same report.
+
+- **Spending:** the total, your own and your share in groups, a day's average (over the days
+  since you started recording), and the change from the same number of days just before. Below
+  that is a stacked chart by day, week or month.
+- **By category:** each category's total and share of the total, adding up to 100%, with the
+  highest marked. A category with more refunded than spent has no share.
+- **Day of the week:** your average spend on each day of the week. It's shown only once every
+  weekday has come up at least twice in your records.
+- **Groups:** spending across your groups (everyone's), your share, and what you paid. Each group
+  has its own trend. For a group you've left, only your share and what you paid count.
+- **Where you spend most:** the top 10 merchants from your expenses and from receipts of group
+  expenses. Different spellings of one merchant count as one, named as you last wrote it. It also
+  says how much was spent without a merchant.
+- **Money available:** your available balance at the end of each day since you first gave Pocky
+  one (as the Budgets page works it out), and what of it isn't set aside.
+
+### Charts
+
+The charts are plain SVG drawn from the data, with no chart library:
+
+- Bars are at most 24 px wide, with 2 px lines and hairline gridlines. Axis amounts are in INR:
+  in full under ₹10,000, then ₹12K, ₹1.5L, ₹2Cr.
+- Date labels are thinned so they never collide.
+- The two series use colours validated for colour-blind readers and contrast, in light and dark
+  mode: `--viz-1` and `--viz-2`, with `--viz-muted` for context.
+- A tooltip shows on hover, tap or keyboard focus. The arrow keys, Home and End move along the
+  chart, and a screen reader hears each point.
+- Every number is also in a table under the chart (**Show the numbers**).
+- A period still in progress is drawn lighter and marked "so far". Time before your first record
+  is left blank rather than drawn as ₹0.
+- With too little history for a comparison or a pattern, the page says so instead of drawing it.
+- While the next period loads, the last one stays on screen, dimmed.
+
+On the dashboard, the Spending overview's panels are now real: this month's spending by
+category, and this week and this month so far against the same days before, linking to Insights.
+
+### In the database
+
+- `get_insights(p_from, p_to, p_today)` (signed in). For the period, it returns:
+  - your spending line by line, netted per expense per day, so a correction on its own day
+    cancels out, a moved expense counts only on its new day, and a deleted one is gone. Each line
+    has its source (personal or group), category (a group's Stay counts as Travel, Fun as
+    Entertainment), group and merchant;
+  - the merchants' names;
+  - your groups, and each one's spending and what you paid each day;
+  - your categories, budgets (with when you made them), savings target and moves (and what was
+    set aside before);
+  - your available balance each day up to today, and the balances you gave;
+  - the day your records start.
+- It refuses periods it can't work with: before 2000, ending before they start, or longer than
+  four years (`22023`). Signed out, it gives nothing (`42501`).
+- Workings (private): `spending_lines` (every line of your spending, the one definition that
+  `money_lines`, and so the money overview, now uses too).
+- December's lines add up to exactly the overview's month spent, and today's balance is the
+  overview's available balance. The tests check both.
+
+### Tests
+
+- **Unit:**
+  - `src/lib/insights.test.ts`: the dates (budget months, weeks), reading `get_insights`, the
+    four report views and moving them, the address, custom-date validation, and what each fetch
+    covers.
+  - The same file covers buckets, categories, trends, changes, the weekday pattern, groups,
+    merchants, budget performance, savings, the balance, axis amounts and ticks, and the
+    dashboard panels.
+  - fast-check property tests: every day is in one budget month; buckets cover a period exactly
+    and add up to its total; percentages add up to 100; ticks cover every value; fetches cover
+    the report and the period before for every month start day.
+  - `src/components/charts/charts.test.tsx`: stacked and missing columns; tooltips on hover and
+    from the keyboard; the tables; broken lines; ranked bars; axis labels kept apart and inside
+    the chart.
+  - `InsightsPage.test.tsx`: nothing recorded; the last 30 days and the comparison; categories,
+    merchants and groups; switching views and custom dates (kept in the address); earlier and
+    later; too little history; budgets and savings; a failure and retrying.
+  - `DashboardPage.test.tsx`: the real spending panels.
+  - The fake backend's `get_insights` is in `tests/support/fake-money.ts`.
+- **Database** (`insights.test.sql`, 32 tests): privileges; validation; the lines (a correction,
+  a moved and a deleted expense, a pending group expense, a refund); December agreeing with the
+  money overview; merchants from expenses and receipts; groups and a group you've left; budgets,
+  savings and categories; the balance before, between and after check-ins, never past today and
+  agreeing with the overview; each person seeing only their own.
+- **Integration** (`insights.test.ts`, real phone sign-ups): totals, categories, merchants and the
+  group, all agreeing with the Budgets page (month spent, the Food budget, the balance); the
+  dashboard panels; Rahul seeing only his half; validation messages; signed out, nothing.
+- **E2E** (`insights.spec.ts`, on a phone and on desktop): ten weeks of records. The insights add
+  up exactly for the last 30 days (against the 30 before), weekly, monthly and custom dates. The
+  test also covers a refused custom range, earlier and later, a tooltip and the table, a reload
+  keeping the period, and the dashboard's panels leading to Insights.
+
+**Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changed.
+
+**Not included:** exporting reports (CSV or PDF), forecasts of future spending, comparisons with
+other people, and insights on income (Pocky records spending, not earnings).
