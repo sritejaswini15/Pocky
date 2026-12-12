@@ -31,7 +31,9 @@ import { ScanReceiptPage } from './pages/ScanReceiptPage'
 import { ReceiptPage } from './pages/ReceiptPage'
 import { ReceiptSplitPage } from './pages/ReceiptSplitPage'
 import { InsightsPage } from './pages/InsightsPage'
-import { AppNotFoundPage, InboxPage } from './pages/SectionPages'
+import { InboxPage, NewInboxTransactionPage } from './pages/InboxPage'
+import { AppNotFoundPage } from './pages/SectionPages'
+import { StatementImportPage } from './pages/StatementImportPage'
 import { LegalPlaceholderPage, NotFoundPage } from './pages/StaticPages'
 
 export function AppRoutes() {
@@ -103,7 +105,10 @@ export function AppRoutes() {
         <Route path="ledgers" element={<LedgersPage />} />
         <Route path="settlements" element={<SettlementsPage />} />
         <Route path="insights" element={<InsightsPage />} />
+        {/* The transaction inbox: payments typed in or imported, waiting to be classified. */}
         <Route path="inbox" element={<InboxPage />} />
+        <Route path="inbox/new" element={<NewInboxTransactionPage />} />
+        <Route path="inbox/import" element={<StatementImportPage />} />
         <Route path="profile" element={<ProfilePage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<AppNotFoundPage />} />

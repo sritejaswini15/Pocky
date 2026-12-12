@@ -10,6 +10,7 @@ import { handleFinalizeRound, type SettlementSnapshot } from '../../supabase/fun
 import { simplifyDebts } from '../../supabase/functions/_shared/debt-simplification.ts'
 import { CHARGE_LINE_NAMES, type ChargeLineKind } from '../../supabase/functions/_shared/bill-split.ts'
 import type { ReviseReceiptSplitArgs, SaveReceiptSplitArgs, StoredSplitVersion } from '../../supabase/functions/_shared/split-receipt.ts'
+import { createFakeInbox } from './fake-inbox'
 import { createFakeMoney } from './fake-money'
 import { createFakePersonal } from './fake-personal'
 
@@ -389,6 +390,38 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       const d = new Date()
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     },
+  })
+  /** The transaction inbox (Phase 11): typed-in and imported payments, classified into expenses. */
+  const inbox = createFakeInbox({
+    now: () => new Date().toISOString(),
+    newId: () => fakeExpenseId(),
+    today: () => {
+      const d = new Date()
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    },
+    me: () => me.id,
+    personalExpenses: () => personalExpenses,
+    groupExpenses: () =>
+      expenses.map((e) => {
+        const g = find(e.group_id)
+        const payer = listOf(e.group_id).find((m) => m.member_id === e.paid_by)
+        return {
+          id: e.id,
+          groupId: e.group_id,
+          groupName: g?.name ?? '',
+          groupEmoji: g?.emoji ?? '👥',
+          title: e.args.p_title,
+          category: e.args.p_category,
+          totalPaise: e.total_paise,
+          date: e.args.p_expense_date,
+          status: e.status,
+          createdBy: e.args.p_user_id,
+          paidByMe: payer?.user_id === me.id,
+          inGroup: !!myRow(e.group_id),
+        }
+      }),
+    savePersonalExpense: (args) => handlers.save_personal_expense!(args),
+    personalForRequest: (requestId) => personalRequests.get(requestId),
   })
   /** The receipts backend, for attaching one to a personal expense (set by fake-supabase). */
   let receiptLink: ReceiptLink | null = null
@@ -1278,6 +1311,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     },
     ...personal.handlers,
     ...money.handlers,
+    ...inbox.handlers,
     record_settlement: (args) => {
       const repeat = settlementRequests.get(args.p_request_id as string)
       if (repeat) return { data: repeat, error: null }
@@ -2432,6 +2466,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     personal,
     /** Budgets, savings, bills and balances (see fake-money.ts). */
     money,
+    /** The transaction inbox (see fake-inbox.ts). */
+    inbox,
     /** A query on personal_merchant_rules or personal_expense_versions (failNext(name) applies). */
     personalTable(name: 'personal_merchant_rules' | 'personal_expense_versions') {
       return personal.table(name, () => {

@@ -1,68 +1,10 @@
 import { Link } from 'react-router'
 import { NAV } from '../components/nav'
 import { PageHeader } from '../components/PageHeader'
-import { ComingSoonBadge, EmptyState, SectionCard, TINTS } from '../components/states'
-import { arrivesWith, type FeatureKey } from '../data/features'
+import { EmptyState, SectionCard } from '../components/states'
 import { usePageTitle } from '../lib/usePageTitle'
 
-/**
- * Sections that later phases fill in. Each is a real, routable page that says plainly what it
- * will hold. No sample content.
- */
-function ComingSoonSection({
-  title,
-  kicker,
-  emoji,
-  tint,
-  feature,
-  heading,
-  description,
-}: {
-  title: string
-  heading: string
-  kicker: string
-  emoji: string
-  tint: string
-  feature: FeatureKey
-  description: string
-}) {
-  usePageTitle(title)
-  return (
-    <>
-      <PageHeader kicker={kicker} title={title} actions={<ComingSoonBadge className="mt-1 text-[13px]" />} />
-      <SectionCard id={`${feature}-placeholder`} title={heading}>
-        <div className="flex flex-col items-center gap-3 py-6 text-center">
-          <span aria-hidden="true" className="grid size-16 place-items-center rounded-full text-[32px]" style={{ background: tint }}>
-            {emoji}
-          </span>
-          <p className="m-0 max-w-md text-[15px] text-mute">{description}</p>
-          <p className="m-0 text-sm font-bold">{arrivesWith(feature)}.</p>
-          <Link
-            to={NAV.dashboard.to}
-            className="mt-1 inline-flex min-h-11 items-center rounded-xl border border-line bg-chip px-4 font-extrabold shadow-soft"
-          >
-            Back to dashboard
-          </Link>
-        </div>
-      </SectionCard>
-    </>
-  )
-}
-
-export function InboxPage() {
-  return (
-    <ComingSoonSection
-      title="Inbox"
-      kicker="Notifications"
-      emoji="🔔"
-      tint={TINTS.sky}
-      feature="notifications"
-      heading="Your inbox is on its way"
-      description="Group invites, payment requests and approvals will land here."
-    />
-  )
-}
-
+/** A page inside the app that doesn't exist. */
 export function AppNotFoundPage() {
   usePageTitle('Not found')
   return (

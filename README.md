@@ -56,9 +56,16 @@ Intelligent group expense manager and personal finance tracker.
     day of the week, and what's changed; savings by month against your target, budgets kept, and
     your available balance day by day. All from what you recorded, in charts with tooltips and a
     table of every number.
+19. Transaction inbox and imports (Phase 11): payments you type in, or import from a bank
+    statement (CSV, read on your device, saved only with your consent), wait in your inbox until
+    you classify them: a personal expense, part of a group expense (amount and date filled in), or
+    ignored. Duplicates are caught by reference, amount, date, merchant and source: a certain one
+    is left out and named, an uncertain one is flagged for you to review, never dropped. A payment
+    you'd already recorded is linked instead of counted twice.
 
-Notifications are a later phase. They are intentionally not built yet: the app shows labelled
-"coming soon" or empty states for them, never sample data.
+Notifications, PDF statements, Android payment notifications and Account Aggregator imports are
+later phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty
+states for them, never sample data.
 
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS v4, React Router, Zod
 - Backend: Supabase (Auth, Postgres with Row Level Security, Realtime)
@@ -79,7 +86,7 @@ src/
   App.tsx                      Routes
   index.css                    Design tokens (ported from the prototype) → Tailwind theme
   auth/                        AuthProvider (session + profile), route guards, provider availability
-  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Expense (review, answers, versions; correct it), Shared review (share links), Personal expense (add / edit, its versions), Categories and rules, Receipts (scan, check, split by item), Settlements, Profile, Settings, section pages, static pages
+  pages/                       Auth pages, Dashboard, Groups, Group (layout, workspace, info, ledger, member ledger, settle up), Your ledger (personal ledger + group ledgers), Expenses, Add expense, Expense (review, answers, versions; correct it), Shared review (share links), Personal expense (add / edit, its versions), Categories and rules, Receipts (scan, check, split by item), Settlements, Insights, Inbox (the list, typing one in), Import a statement, Profile, Settings, section pages, static pages
   components/                  AppShell (sidebar / top bar / bottom nav / drawer), Modal, ConfirmDialog,
                                dashboard/ sections, groups/ (form, card, create dialog, members, add
                                people, invitation sharing, header, overview, feed, group invite link),
@@ -90,11 +97,12 @@ src/
                                personal ledger transactions and breakdowns), settle/ (settlement cards,
                                the pay dialog with UPI), receipts/ (photo, bill editor, item-by-item
                                split and its preview), approvals/ (your part, the answer form, a
-                               version's lines), states, OtpInput, PhoneNumberForm, AccountCard,
+                               version's lines), inbox/ (a transaction at a glance, its status),
+                               states, OtpInput, PhoneNumberForm, AccountCard,
                                PaymentDetailsCard (your UPI ID), icons
   data/                        Sources (`notYet` / `remote`), useSource hook, dashboard + groups + ledger + personal (rules, versions) sources, group feed,
                                live group channel (Realtime), feature list
-  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses (the form, payment methods, from a receipt, versions, history filters), personalCategories (categories, suggestions, merchant rules), settlements (payments), refunds, invites, receipts (reading on the device, checking, saving), receiptSplit (a receipt split item by item → the bill splitter, saving), approvals (versions and answers, your part, answering, correcting, share links), money (paise), theme, auth errors
+  lib/                         env (Zod), supabase client, phone, otp, profile, groups, expenses (form → splitting engine, saving), ledger (books → positions, balances and the settlement plan, person-to-person debts, statements, share and refund explanations), debtSimplification (re-exports the shared one), settlementRounds (finalizing, paying by the plan, progress, UPI links), personalLedger (your books → transactions, running balance, filters, totals), personalExpenses (the form, payment methods, from a receipt, versions, history filters), personalCategories (categories, suggestions, merchant rules), settlements (payments), refunds, invites, receipts (reading on the device, checking, saving), receiptSplit (a receipt split item by item → the bill splitter, saving), approvals (versions and answers, your part, answering, correcting, share links), inbox (transactions, classifying, the forms they start), statements/ (bank statements read on the device: CSV, dates and amounts, narrations, the formats and matching columns by hand), money (paise), theme, auth errors
 scripts/
   sms-inbox.mjs                Local-only SMS inbox for the local stack (npm run sms:inbox)
 supabase/
@@ -106,7 +114,8 @@ supabase/
                                settlement rounds: finalizing, paying by the plan, UPI IDs; receipts;
                                receipt splits: a receipt split item by item as a group expense;
                                expense approvals: versions, answers, share links; personal expense
-                               management: categories, merchant rules, versions, receipts)
+                               management: categories, merchant rules, versions, receipts; budgets
+                               and savings; insights; the transaction inbox and statement imports)
   tests/                       pgTAP database tests
   functions/                   Edge Functions (Deno)
     _shared/expense-engine.ts  The expense splitting engine: the one implementation of every split method (app + server)
@@ -139,13 +148,13 @@ tests/
 | `/app/groups/:id`| signed-in member of that group       | The group's workspace: header (members, invite, settings), your money in the group, live activity feed and messages |
 | `/app/groups/:id/info` | signed-in member of that group | Group info: description, members, admins, invite link, settings; edit, archive / restore, leave, delete; add people, invitations, roles, removal |
 | `/join#<token>`  | anyone with an invitation or group link | What the invitation is for; sign in or sign up, then join. The token stays in the URL fragment, which is never sent to a server. |
-| `/app/expenses/new?group=<id>` | signed-in | Add an expense to one of your active groups (the group is preselected from the link, or chosen on the page) |
+| `/app/expenses/new?group=<id>` | signed-in | Add an expense to one of your active groups (the group is preselected from the link, or chosen on the page; `?transaction=<id>` starts from a payment in your inbox and marks it Group once saved) |
 | `/app/groups/:id/ledger` | signed-in member of that group | The group's ledger: overview, balances (who owes, who is owed, pending payments, the group balancing to ₹0), every member's breakdown, who owes whom as a simplified settlement plan (record a payment), payments (confirm, decline, cancel), pending expenses, and every approved expense with its breakdown, journal entry and refunds (record a refund) |
 | `/app/groups/:id/settle` | signed-in member of that group | Settle up: finalize the group's expenses (admins; the proposed settlements first), the open round's settlement cards (pay all or part by UPI, cash, bank transfer or another way; confirm or decline what you were paid), carry a round forward (admins), and every past round with its payments |
 | `/app/groups/:id/ledger/:memberId` | signed-in member of that group | One member's ledger: what they paid, their shares, what they owe or are owed and their part in the settlement plan, person to person before simplifying, payments, refunds, and a statement of every posting with the running balance |
 | `/app/ledgers`   | signed-in                            | Your ledger: every money event that affects you, personal and shared, with filters (`?from=&to=&scope=&category=&group=&type=&status=`), pending items apart, each transaction opening to its breakdown; then every group's ledger |
 | `/app/expenses`  | signed-in                            | Group expenses waiting for your answer or for you to correct, the history of your personal expenses (newest or oldest first, filtered by `?from=&to=&category=&merchant=&min=&max=&method=&sort=`; each opens to edit or delete), and buttons to add a personal or a group expense |
-| `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add (`?receipt=<id>` starts from one of your confirmed receipts), change or delete a personal expense; the edit page shows every version |
+| `/app/expenses/personal/new`, `/app/expenses/personal/:id/edit` | signed-in | Add (`?receipt=<id>` starts from one of your confirmed receipts; `?transaction=<id>` from a payment in your inbox, marked Personal once saved), change or delete a personal expense; the edit page shows every version |
 | `/app/expenses/categories` | signed-in                  | Your categories (add, rename, delete), the built-in ones, and your merchant rules (add, change, delete) |
 | `/app/budgets`   | signed-in                            | Budgets and savings: safe to spend and how it's worked out (Expected in apart), the balances you gave, budgets with their progress and alerts (add, change, delete), savings (set aside, use, move out, undo, history) and bills (add, change, mark paid, delete) |
 | `/app/budgets/setup` | signed-in                        | Your starting point: your balance (the first time), monthly income, savings target and plan, the day your month starts, the alert |
@@ -155,7 +164,9 @@ tests/
 | `/app/groups/:id/expenses/:expenseId/edit` | signed-in, whoever added that expense | Correct it: the expense form (or, for a receipt split, the bill splitter) filled with the latest version; sending it makes a new version |
 | `/review#<token>` | anyone with a share link | One expense, for one invited person: their part of it and their answer, without signing in. The token stays in the URL fragment and leaves the address bar at once. |
 | `/app/settlements` | signed-in                          | Settling up across your groups: payments waiting for you to confirm, your payments in open settlement rounds, who you owe and who owes you (your part in each group's settlement plan; record a payment), payment history |
-| `/app/inbox`     | signed-in                            | Placeholder page for a later phase |
+| `/app/inbox`     | signed-in                            | Your transaction inbox (`?show=open\|duplicates\|done\|ignored`): each payment's amount, who it was with, date, direction, source, reference and status; Personal, Group or Ignore; possible duplicates to review; payments you'd already recorded, to link |
+| `/app/inbox/new` | signed-in                            | Type in a transaction (money out or in, amount, date, who it was with, reference, note) |
+| `/app/inbox/import` | signed-in                         | Import a bank statement: choose a CSV, check what Pocky read (match the columns by hand if needed), choose the rows, consent, import; your imports (remove one); every way to bring transactions in |
 | `/app/insights`  | signed-in                            | Insights: this month against last, week by week, what's changed, budgets and savings; then reports for the period you pick (`?view=daily\|weekly\|monthly`, `&end=`; or `?view=custom&from=&to=`): spending, categories, days of the week, groups, merchants, available balance |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, your UPI ID (payment details), sign out |
 | `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
@@ -166,10 +177,10 @@ back to `/join` if they opened an invitation link before signing in.
 
 ### App shell (Phase 2)
 
-- **Desktop (≥ 1024 px):** left sidebar with the brand, a notifications bell, an **Add expense** button,
+- **Desktop (≥ 1024 px):** left sidebar with the brand, the Inbox button (how many transactions wait to be classified; Phase 11), an **Add expense** button,
   navigation (Dashboard, Groups, Expenses, Budgets, Ledgers, Settlements, Insights, Inbox), Settings and a
   profile chip.
-- **Phones:** a top bar (menu → drawer with the full navigation, bell) and a bottom bar (Dashboard,
+- **Phones:** a top bar (menu → drawer with the full navigation, the Inbox button) and a bottom bar (Dashboard,
   Groups, central **+**, Insights, Profile).
 - All `/app/*` pages are nested routes, so navigation is client-side and never touches the session.
   While the session and profile load, a skeleton of the shell is shown.
@@ -179,12 +190,12 @@ back to `/join` if they opened an invitation link before signing in.
 Every dashboard figure, list and chart reads from a **source** (`src/data/dashboard.ts`):
 
 ```ts
-unreadNotifications: notYet<number>('notifications'), // labelled empty state, no request
-groups:           dashboardGroupsSource,                // remote('groups:dashboard', …) since Phase 3A
+groups: dashboardGroupsSource, // remote('groups:dashboard', …) since Phase 3A; notYet('groups') before
 ```
 
-`notYet(feature)` renders an honest "— · Arrives with …" state. When a module lands, its source
-becomes a real query, as groups did (`src/data/groups.ts`):
+Before its module exists, a source is `notYet(feature)`, which renders an honest "— · Arrives
+with …" state without a request. When the module lands, the source becomes a real query, as
+groups did (`src/data/groups.ts`):
 
 ```ts
 remote('groups:dashboard', async ({ client, userId, signal }) => /* list_my_groups() → cards */)
@@ -202,7 +213,9 @@ balance", "Savings reserved", "Budget progress" and the Safe to spend card come 
 overview (see [Budgets, savings and safe to spend](#budgets-savings-and-safe-to-spend-phase-9b)).
 Since Phase 10, the Spending overview's panels (this month by category, this week and this month
 against the same days before) come from your insights (see
-[Financial insights](#financial-insights-phase-10)). Notifications are still labelled empty states.
+[Financial insights](#financial-insights-phase-10)). Every dashboard figure is real now. Since
+Phase 11, the header's Inbox button (it replaced the notifications bell) shows how many
+transactions wait to be classified (see [Transaction inbox and imports](#transaction-inbox-and-imports-phase-11)).
 
 ---
 
@@ -276,10 +289,10 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ### Tests
 
 ```bash
-npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger, personal expenses and categories, budgets, savings and safe to spend, insights and their charts, and debt simplification, with fast-check property tests
+npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger, personal expenses and categories, budgets, savings and safe to spend, insights and their charts, bank statements read on the device, the transaction inbox, and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched), budgets, savings and safe to spend (each figure's definition, bills due, savings limits, every group expense counted once), insights (spending netted by day, merchants, groups, the balance day by day, agreeing with the money overview; yours alone) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched), safe to spend followed through group and personal spending, a payment, a bill and savings, insights agreeing with the Budgets page (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched), budgets, savings and safe to spend (each figure's definition, bills due, savings limits, every group expense counted once), insights (spending netted by day, merchants, groups, the balance day by day, agreeing with the money overview; yours alone), the transaction inbox (duplicates by reference, imports with consent, classifying, links to expenses, yours alone) (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched), safe to spend followed through group and personal spending, a payment, a bill and savings, insights agreeing with the Budgets page, a bank statement imported and classified (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npm run test:ocr          # the real Tesseract (WebAssembly, in Node) reading the receipt photos in tests/fixtures/receipts: no network, no AI
 npx playwright install chromium   # once
@@ -2024,7 +2037,7 @@ Edge Functions: `npx supabase functions deploy create-group-expense --no-verify-
 
 **Not included:**
 - deleting a group expense (correct it instead);
-- notifications outside the app (the Inbox is a later phase): people see what's waiting for them
+- notifications outside the app (a later phase): people see what's waiting for them
   on the Expenses page, the dashboard and the group's feed;
 - sending share links for you: you copy the link and send it yourself;
 - answers on behalf of members who are on Pocky (they answer themselves);
@@ -2453,3 +2466,169 @@ category, and this week and this month so far against the same days before, link
 
 **Not included:** exporting reports (CSV or PDF), forecasts of future spending, comparisons with
 other people, and insights on income (Pocky records spending, not earnings).
+
+---
+
+## Transaction inbox and imports (Phase 11)
+
+The **Inbox** (`/app/inbox`, and the button in the header) holds payments that aren't sorted yet.
+Pocky doesn't connect to your bank or your payment apps. A transaction is in your inbox only
+because you typed it in or chose to import it from a statement you downloaded yourself. Nothing
+in the inbox counts as spending: budgets, insights, the ledgers and safe to spend count expenses,
+so a payment counts once, as the expense you classify it into, or not at all.
+
+### Where transactions come from
+
+| Source | Status |
+| ------ | ------ |
+| Typed in (`/app/inbox/new`) | Available |
+| Bank statement, CSV (`/app/inbox/import`) | Available |
+| Bank statement, PDF | Coming soon (labelled in the app) |
+| Android payment notifications | Coming soon (labelled in the app) |
+| Account Aggregator (licensed, with your consent) | Future extension (labelled in the app) |
+
+Google Pay and other UPI apps offer no public way for another app to read your balance or payment
+history, so Pocky doesn't try. The same payments are in your bank statement.
+
+**Consent and safety.** Pocky never asks for your bank password, UPI PIN or OTPs, and asks for no
+SMS or notification permission. A statement is read in the browser; the file is never uploaded.
+Nothing is saved until you've checked what was read, chosen the rows and ticked the consent box
+("Save the N transactions I've chosen to my Pocky inbox…"); the database refuses an import
+without it and records when you consented. Only you can see your transactions and imports, and
+you can remove an import at any time.
+
+### Importing a statement
+
+1. **Choose a CSV file** (up to 2 MB, 2,000 transactions an import). PDF and Excel files are
+   refused with a note on downloading CSV instead.
+2. **Pocky reads it** (`src/lib/statements/`): the delimiter (comma, semicolon, tab or pipe),
+   quoted cells and line breaks, UTF-8 or Windows-1252. It finds the header under the bank's
+   preamble and recognises the layout from the column names banks use (Narration, Withdrawal
+   Amt., Chq./Ref.No., Dr / Cr…):
+   - `split_columns`: separate money-out and money-in columns;
+   - `amount_with_type`: one amount column and a Dr/Cr column;
+   - `signed_amount`: one amount column, money out negative or marked Dr.
+
+   Dates are read in any common form (01/12/2026, 1-Dec-26, Dec 1, 2026, 2026-12-01, with or
+   without a time); for numeric dates the day/month order is worked out from the column. Amounts
+   take ₹/Rs/INR, Indian grouping, brackets, signs and Dr/Cr. From each narration it reads who the
+   payment was with (`UPI/DR/412345678901/SWIGGY/…` → Swiggy, `NEFT-…-RAHUL SHARMA-…` → Rahul
+   Sharma) and a UPI, IMPS or NEFT reference when there's no reference column.
+3. **What Pocky found:** the transactions, money out and in with their totals; the lines passed
+   over (balances, totals, headings); and the rows that couldn't be read, each with its line and
+   why (never guessed at). Choose all, money out only, or row by row.
+4. **Change columns** opens the column matcher, the same one used for a statement Pocky doesn't
+   recognise: which row holds the column names, which column is the date, description, merchant
+   and reference, how amounts are shown, and the date order. Your matching is remembered on this
+   device for statements with the same columns.
+5. **Import:** an optional account name ("HDFC savings"), your consent, then the summary: how
+   many were added, which lines were already there, how many may be duplicates.
+
+**Adding a parser.** A format is an entry in `STATEMENT_FORMATS` (`src/lib/statements/formats.ts`):
+an id, a label, and `detect(header)` returning the column map or null. Everything after
+(reading rows, problems, preview, import) works from the column map, so a new bank layout is a new
+entry. The id is saved with each import.
+
+### Classifying
+
+Each transaction shows its amount (− out, + in), who it was with, its date, direction, source
+(typed in, or the statement's file and account), reference and status, with the statement's own
+description. For money out:
+
+- **Personal** opens the personal expense form filled in from the payment: title and merchant,
+  amount, date, how it was paid (UPI, card or net banking, from the narration), with the category
+  suggested as usual. Saving records the expense and marks the payment Personal in one step
+  (`save_personal_expense_from_inbox`).
+- **Group** opens the group expense form with the title, amount and date filled in. Once the
+  expense is saved (through the create-group-expense Edge Function, unchanged), the payment is
+  linked to it and marked Group. If linking fails, the form offers to link again without saving
+  the expense twice.
+- **Ignore** leaves it out of everything (a transfer to yourself, a refund you don't track).
+
+Money in isn't spending, so it can only be ignored (one button ignores all money in shown).
+
+**Already recorded.** When you've already recorded the payment (a personal expense, or a group
+expense you paid, of the same amount within three days and not linked to another payment), the
+transaction offers it: **It's this one** links the payment to it instead of recording it twice.
+The forms offer the same link.
+
+A classified payment can be **moved back to the inbox** (its expense stays). An ignored one can be
+**brought back**. One you typed in can be deleted; an imported one is ignored instead. **Removing
+an import** deletes its transactions that weren't classified; classified ones stay with their
+expenses.
+
+### Duplicates
+
+A new transaction is compared with the ones you already have (any status) of the same direction
+and amount:
+
+- **The same transaction:** both have the same bank reference (compared without spaces,
+  punctuation or leading zeros; at least six characters with a digit) and dates within three days.
+  It isn't added again. An import lists its lines as already there; typing it in is refused.
+- **A possible duplicate:** not two different references, and either the same date and merchant
+  (spellings matched as on the Insights page), or dates a day apart from different sources (typed
+  in and imported, say). It's added and flagged, shown beside the one it may repeat under
+  **Possible duplicates**: **It's a duplicate** ignores it as one, **Not a duplicate** keeps it.
+  Uncertain matches are never dropped.
+- Two transactions with different references are never duplicates.
+
+### In the database
+
+Migration `20261229120000_transaction_inbox.sql`:
+
+- `statement_imports`: each import's file name (never the file), the format that read it, the
+  account name, rows sent, added, already there (with their lines), flagged, and when you
+  consented. `inbox_transactions`: source, import and line, date, direction, amount, who it was
+  with, description, reference (and its matching key), status (`unclassified`, `personal`,
+  `group`, `ignored` as ignored or duplicate), the expense it became, and the transaction it may
+  repeat. Constraints keep each status consistent with its link, and an expense linked to one
+  payment only.
+- Row level security: you read your own rows; nobody writes the tables directly.
+- Functions (signed in): `add_inbox_transaction`, `import_statement` (consent required; every row
+  checked, named by its line; idempotent), `classify_inbox_transactions` (ignore, duplicate, keep,
+  restore; all or none), `link_inbox_transaction`, `unlink_inbox_transaction`,
+  `save_personal_expense_from_inbox`, `delete_inbox_transaction`, `delete_statement_import`,
+  `get_inbox` (a view with the counts), `get_inbox_transaction`, `get_statement_imports`.
+- Errors: `42501` not signed in or not yours; `22023` a value that isn't valid (the message says
+  which); `PKY37` already in your inbox; `PKY38` its status doesn't allow that (classified
+  meanwhile, say); `PKY39` that expense is already linked to another payment.
+
+### Tests
+
+- **Unit:**
+  - `src/lib/statements/statements.test.ts`: CSV (quotes, line breaks, BOM, delimiters; a
+    fast-check round trip), Windows-1252 files, dates and their order, amounts (a fast-check
+    property: exact paise), narrations, the three formats and column names, column maps, and
+    whole statements (preamble, totals, problems by line, a future date, columns matched by hand).
+  - `src/lib/inbox.test.ts`: reading `get_inbox`, how a transaction reads, the forms started from
+    a payment, typing one in, import summaries.
+  - `InboxPage.test.tsx`: the empty inbox; each transaction's facts; ignore and bring back;
+    reviewing possible duplicates; Personal and Group from a payment, each marking it; linking a
+    payment already recorded; ignoring all money in; moving back; typing one in (refused twice,
+    deleted); a failure and retrying.
+  - `StatementImportPage.test.tsx`: upload, preview, choose, consent and import; the same
+    statement again (left out and named, flagged); matching columns by hand, remembered; refused
+    files; removing an import; every source and what isn't ready.
+  - `AppShell.test.tsx`: the Inbox button's count. The fake backend is
+    `tests/support/fake-inbox.ts`, with the database's duplicate rules.
+- **Database** (`transaction_inbox.test.sql`, 69 tests): privileges and row level security;
+  typing in (cleaning, idempotency, the same reference refused, different references never
+  duplicates, flagged); validation; imports (consent, a bad row by its line, the format, left out
+  and flagged, idempotent, nothing counted); ignore, duplicate, keep and restore; Personal
+  (atomic, idempotent, once only, not money in, all or none); already recorded and linking
+  (`PKY39`), moving back; Group (a group expense you paid or added; not one someone else did; not
+  outside the group); deleting; removing an import; the views and counts; yours alone.
+- **Integration** (`inbox.test.ts`, real phone sign-ups): a statement read by the app's CSV
+  reader and imported after a payment typed in (left out by reference, flagged without one), the
+  same statement again; Personal, Group (through the Edge Function) and Ignore, with only the
+  expense counted; Rahul seeing nothing of Hari's; removing the import keeping what was
+  classified.
+- **E2E** (`inbox.spec.ts`, on a phone and on desktop): upload a statement, check and import it
+  with consent, classify each payment (Personal, a Goa Trip expense, the salary ignored), type in
+  a payment again and review it as a duplicate, and the Classified view.
+
+**Hosted project:** apply the migration with `npx supabase db push`. No Edge Function changed.
+
+**Not included:** PDF statements, Android payment notifications and Account Aggregator imports
+(later phases, labelled in the app); income tracking (money in can only be ignored); splitting
+one payment into several expenses; automatic classification rules.

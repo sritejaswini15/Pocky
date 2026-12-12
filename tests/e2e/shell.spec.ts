@@ -94,7 +94,7 @@ test('every section is reachable, navigation is client-side, and the session sur
     }
     await sidebar.getByRole('link', { name: /Isha Kapoor/ }).click()
     await expectPage(page, '/app/profile', 'Profile')
-    await sidebar.getByRole('link', { name: 'Notifications' }).click()
+    await sidebar.getByRole('link', { name: 'No transactions to classify' }).click()
     await expectPage(page, '/app/inbox', 'Inbox')
     await sidebar.getByRole('button', { name: 'Add expense' }).click()
     await expect(page.getByRole('dialog', { name: 'Add to Pocky' })).toBeVisible()

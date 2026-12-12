@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
 import { useAuth } from '../auth/context'
-import { dashboardSources } from '../data/dashboard'
+import { inboxCountsSource, onInboxChanged } from '../data/inbox'
 import { useSource } from '../data/source'
 import { formatPhoneForDisplay } from '../lib/phone'
 import type { Profile } from '../lib/profile'
 import { QuickAddSheet } from './actions'
 import { CreateGroupProvider } from './groups/CreateGroup'
-import { BellIcon, MenuIcon, PlusIcon } from './icons'
+import { InboxIcon, MenuIcon, PlusIcon } from './icons'
 import { Modal } from './Modal'
 import { BOTTOM_NAV_LEFT, BOTTOM_NAV_RIGHT, NAV, SIDEBAR_NAV, type NavItem } from './nav'
 import { Skeleton } from './states'
@@ -15,7 +15,7 @@ import { Avatar, Button, cx, Logo } from './ui'
 
 /* ------------------------------------------------------------------------------------------------
  * Authenticated layout.
- *   ≥ lg : left sidebar (brand, inbox, Add expense, navigation, profile) + main content.
+ *   ≥ lg : left sidebar (brand, inbox button, Add expense, navigation, profile) + main content.
  *   < lg : top bar (menu → drawer with the same sidebar, inbox) + bottom navigation with a
  *          central Add button.
  * All navigation is client-side, so the session is never interrupted.
@@ -191,21 +191,33 @@ function SidebarLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
   )
 }
 
-/* ---------- Notifications ---------- */
+/* ---------- Inbox ---------- */
 
 function InboxButton() {
-  // Unread count comes from the notifications module once it exists; until then, no badge.
-  const unread = useSource(dashboardSources.unreadNotifications)
-  const count = unread.status === 'ready' ? unread.data : 0
+  // How many transactions are waiting to be classified: fetched again on every page and whenever
+  // the inbox changes, so the count is never stale.
+  const counts = useSource(inboxCountsSource)
+  const { refresh } = counts
+  const location = useLocation()
+  const seen = useRef(location.pathname)
+  useEffect(() => {
+    if (seen.current === location.pathname) return
+    seen.current = location.pathname
+    refresh()
+  }, [location.pathname, refresh])
+  useEffect(() => onInboxChanged(refresh), [refresh])
+  const count = counts.status === 'ready' ? counts.data.open : 0
   return (
     <NavLink
       to={NAV.inbox.to}
-      aria-label={count > 0 ? `Notifications, ${count} unread` : 'Notifications'}
+      aria-label={
+        counts.status !== 'ready' ? 'Transactions to classify' : count > 0 ? `${count} ${count === 1 ? 'transaction' : 'transactions'} to classify` : 'No transactions to classify'
+      }
       className={({ isActive }) =>
         cx('relative grid size-11 place-items-center rounded-xl', isActive ? 'bg-chip' : 'hover:bg-chip')
       }
     >
-      <BellIcon className="size-5" />
+      <InboxIcon className="size-5" />
       {count > 0 && (
         <span className="absolute top-1.5 right-1.5 grid min-w-[18px] place-items-center rounded-full bg-bar px-1 text-[11px] font-black text-pinkink">
           {count > 99 ? '99+' : count}

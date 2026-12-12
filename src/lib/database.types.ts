@@ -541,6 +541,50 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"inbox_transactions": {
+                  Row: {
+                    "amount_paise": number,"classified_at": string | null,"counterparty": string | null,"counterparty_key": string | null,"created_at": string,"creation_request_id": string | null,"description": string | null,"direction": string,"expense_id": string | null,"id": string,"ignored_reason": string | null,"import_id": string | null,"line": number | null,"occurred_on": string,"personal_expense_id": string | null,"possible_duplicate_of": string | null,"reference": string | null,"reference_key": string | null,"source": string,"status": string,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_paise": number,"classified_at"?: string | null,"counterparty"?: string | null,"counterparty_key"?: never,"created_at"?: string,"creation_request_id"?: string | null,"description"?: string | null,"direction": string,"expense_id"?: string | null,"id"?: string,"ignored_reason"?: string | null,"import_id"?: string | null,"line"?: number | null,"occurred_on": string,"personal_expense_id"?: string | null,"possible_duplicate_of"?: string | null,"reference"?: string | null,"reference_key"?: never,"source": string,"status"?: string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "amount_paise"?: number,"classified_at"?: string | null,"counterparty"?: string | null,"counterparty_key"?: never,"created_at"?: string,"creation_request_id"?: string | null,"description"?: string | null,"direction"?: string,"expense_id"?: string | null,"id"?: string,"ignored_reason"?: string | null,"import_id"?: string | null,"line"?: number | null,"occurred_on"?: string,"personal_expense_id"?: string | null,"possible_duplicate_of"?: string | null,"reference"?: string | null,"reference_key"?: never,"source"?: string,"status"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "inbox_transactions_expense_id_fkey"
+      columns: ["expense_id"]
+isOneToOne: false
+      referencedRelation: "expenses"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "inbox_transactions_import"
+      columns: ["import_id","user_id"]
+isOneToOne: false
+      referencedRelation: "statement_imports"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "inbox_transactions_personal_expense"
+      columns: ["personal_expense_id","user_id"]
+isOneToOne: false
+      referencedRelation: "personal_expenses"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "inbox_transactions_possible_duplicate_of_fkey"
+      columns: ["possible_duplicate_of"]
+isOneToOne: false
+      referencedRelation: "inbox_transactions"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "inbox_transactions_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"journal_entries": {
                   Row: {
                     "description": string,"entry_date": string,"expense_id": string | null,"group_id": string,"id": number,"kind": string,"posted_at": string,"posted_by": string | null,"refund_id": string | null,"reverses_entry_id": number | null,"settlement_id": string | null
@@ -1117,6 +1161,26 @@ isOneToOne: false
       referencedColumns: ["id","group_id"]
     }
                   ]
+                },"statement_imports": {
+                  Row: {
+                    "account_label": string | null,"added_count": number,"consented_at": string,"created_at": string,"creation_request_id": string,"file_name": string,"flagged_count": number,"format": string,"id": string,"row_count": number,"skipped_count": number,"skipped_lines": (number)[],"source": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "account_label"?: string | null,"added_count": number,"consented_at": string,"created_at"?: string,"creation_request_id": string,"file_name": string,"flagged_count": number,"format": string,"id"?: string,"row_count": number,"skipped_count": number,"skipped_lines"?: (number)[],"source"?: string,"user_id": string
+                  }
+                  Update: {
+                    "account_label"?: string | null,"added_count"?: number,"consented_at"?: string,"created_at"?: string,"creation_request_id"?: string,"file_name"?: string,"flagged_count"?: number,"format"?: string,"id"?: string,"row_count"?: number,"skipped_count"?: number,"skipped_lines"?: (number)[],"source"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "statement_imports_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 }
           }
           Views: {
@@ -1134,11 +1198,17 @@ isOneToOne: false
 "add_group_member_by_user":
 { Args: { "p_group_id": string,"p_user_id": string }; Returns: string
                            },
+"add_inbox_transaction":
+{ Args: { "p_amount_paise": number,"p_counterparty": string,"p_description"?: string,"p_direction": string,"p_occurred_on": string,"p_reference"?: string,"p_request_id": string }; Returns: Json
+                           },
 "cancel_settlement":
 { Args: { "p_settlement_id": string }; Returns: undefined
                            },
 "carry_forward_settlement_round":
 { Args: { "p_round_id": string }; Returns: undefined
+                           },
+"classify_inbox_transactions":
+{ Args: { "p_action": string,"p_ids": (string)[] }; Returns: number
                            },
 "confirm_expense_for_member":
 { Args: { "p_expense_id": string,"p_member_id": string,"p_version": number }; Returns: string
@@ -1169,6 +1239,9 @@ isOneToOne: false
 "delete_group":
 { Args: { "p_group_id": string }; Returns: undefined
                            },
+"delete_inbox_transaction":
+{ Args: { "p_transaction_id": string }; Returns: undefined
+                           },
 "delete_merchant_rule":
 { Args: { "p_rule_id": string }; Returns: undefined
                            },
@@ -1186,6 +1259,9 @@ isOneToOne: false
                            },
 "delete_savings_move":
 { Args: { "p_move_id": string }; Returns: undefined
+                           },
+"delete_statement_import":
+{ Args: { "p_import_id": string }; Returns: Json
                            },
 "disable_group_invite_link":
 { Args: { "p_group_id": string }; Returns: undefined
@@ -1216,6 +1292,12 @@ isOneToOne: false
               "added_at": string,"added_by": string,"added_by_name": string,"avatar_emoji": string,"avatar_url": string,"full_name": string,"invite_expires_at": string,"joined_at": string,"left_at": string,"member_id": string,"phone": string,"phone_last4": string,"role": string,"status": string,"user_id": string
             }[]
                            },
+"get_inbox":
+{ Args: { "p_limit"?: number,"p_view"?: string }; Returns: Json
+                           },
+"get_inbox_transaction":
+{ Args: { "p_transaction_id": string }; Returns: Json
+                           },
 "get_insights":
 { Args: { "p_from": string,"p_to": string,"p_today"?: string }; Returns: Json
                            },
@@ -1234,8 +1316,17 @@ isOneToOne: false
 "get_shared_expense":
 { Args: { "p_token": string }; Returns: Json
                            },
+"get_statement_imports":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"import_statement":
+{ Args: { "p_account_label": string,"p_consent": boolean,"p_file_name": string,"p_format": string,"p_request_id": string,"p_rows": Json }; Returns: Json
+                           },
 "leave_group":
 { Args: { "p_group_id": string }; Returns: undefined
+                           },
+"link_inbox_transaction":
+{ Args: { "p_expense_id": string,"p_kind": string,"p_transaction_id": string }; Returns: undefined
                            },
 "list_my_expense_reviews":
 { Args: Record<PropertyKey, never>; Returns: Json
@@ -1314,6 +1405,9 @@ isOneToOne: false
 "save_personal_expense":
 { Args: { "p_amount_paise": number,"p_base_version": number,"p_category": string,"p_description": string,"p_expense_date": string,"p_expense_id": string,"p_merchant": string,"p_payment_method": string,"p_receipt_id"?: string,"p_request_id": string,"p_title": string }; Returns: Json
                            },
+"save_personal_expense_from_inbox":
+{ Args: { "p_amount_paise": number,"p_category": string,"p_description": string,"p_expense_date": string,"p_merchant": string,"p_payment_method": string,"p_receipt_id"?: string,"p_request_id": string,"p_title": string,"p_transaction_id": string }; Returns: Json
+                           },
 "save_receipt":
 { Args: { "p_bill": Json,"p_confirm": boolean,"p_receipt_id": string }; Returns: string
                            },
@@ -1342,6 +1436,9 @@ isOneToOne: false
                            },
 "suggest_personal_category":
 { Args: { "p_merchant": string,"p_title"?: string }; Returns: Json
+                           },
+"unlink_inbox_transaction":
+{ Args: { "p_transaction_id": string }; Returns: undefined
                            },
 "withdraw_expense_correction":
 { Args: { "p_expense_id": string,"p_version": number }; Returns: string

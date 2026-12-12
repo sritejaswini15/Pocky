@@ -5,16 +5,19 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { FieldError, inputClass, labelClass, MoneyInput } from '../components/expenses/fields'
 import { CategoryDialog, PaymentMethodPicker, PersonalCategoryPicker, personalCategoriesPath, VersionHistory } from '../components/expenses/PersonalExpenseParts'
 import { ArrowLeftIcon, TrashIcon } from '../components/icons'
+import { INBOX_PATH, TransactionSummary } from '../components/inbox/InboxParts'
 import { NAV } from '../components/nav'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import { useToast } from '../components/Toast'
 import { Button, Notice } from '../components/ui'
+import { inboxChanged, inboxTransactionSource } from '../data/inbox'
 import { personalLedgerSource } from '../data/ledger'
 import { personalExpenseVersionsSource } from '../data/personal'
 import { myReceiptsSource, receiptSource } from '../data/receipts'
 import { remote, useSource, type Source } from '../data/source'
 import { EARLIEST_EXPENSE_DATE, EXPENSE_NOTE_MAX, EXPENSE_TITLE_MAX, localDateInput } from '../lib/expenses'
+import { cannotClassify, linkInboxTransaction, personalDraftFromTransaction, savePersonalExpenseFromInbox, type InboxTransaction } from '../lib/inbox'
 import { formatLedgerDate } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
 import { canSuggest, categoryOf, MERCHANT_MAX, pickableCategories, suggestCategory, suggestionReason, type PersonalCategory, type Suggestion } from '../lib/personalCategories'
@@ -40,8 +43,12 @@ import { usePageTitle } from '../lib/usePageTitle'
 
 const backLink = 'mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-lg text-sm font-extrabold text-mute hover:text-ink'
 
-function Back() {
-  return (
+function Back({ toInbox = false }: { toInbox?: boolean }) {
+  return toInbox ? (
+    <Link to={INBOX_PATH} className={backLink}>
+      <ArrowLeftIcon className="size-4" /> Inbox
+    </Link>
+  ) : (
     <Link to={NAV.expenses.to} className={backLink}>
       <ArrowLeftIcon className="size-4" /> Expenses
     </Link>
@@ -59,31 +66,51 @@ function FormSkeleton() {
   )
 }
 
-/** No receipt to start from: nothing to load. */
+/** No receipt (or transaction) to start from: nothing to load. */
 const NO_RECEIPT: Source<Receipt | null> = remote('receipts:none', async () => null)
+const NO_TRANSACTION: Source<InboxTransaction | null> = remote('inbox:transaction:none', async () => null)
 
 /**
  * Add a personal expense (/app/expenses/personal/new): something you paid for yourself. With
- * ?receipt=<id> it starts from one of your confirmed receipts, which is attached to it.
+ * ?receipt=<id> it starts from one of your confirmed receipts, which is attached to it; with
+ * ?transaction=<id>, from a payment in your inbox, which is marked Personal when it's saved.
  */
 export function NewPersonalExpensePage() {
   usePageTitle('Add a personal expense')
   const [params] = useSearchParams()
   const receiptId = params.get('receipt')
+  const transactionId = params.get('transaction')
   const books = useSource(personalLedgerSource)
   const receiptLoad = useMemo(() => (receiptId ? receiptSource(receiptId) : NO_RECEIPT), [receiptId])
   const receipt = useSource(receiptLoad)
   const fromReceipt = receiptId ? receipt : null
+  const transactionLoad = useMemo(() => (transactionId ? inboxTransactionSource(transactionId) : NO_TRANSACTION), [transactionId])
+  const transaction = useSource(transactionLoad)
+  const fromInbox = transactionId ? transaction : null
+  const t = fromInbox?.status === 'ready' ? fromInbox.data : null
+  const problem = t ? cannotClassify(t) : null
   return (
     <>
-      <Back />
-      <PageHeader kicker="Just for you" title="Add a personal expense" />
-      {(books.status === 'loading' || fromReceipt?.status === 'loading') && <FormSkeleton />}
+      <Back toInbox={!!transactionId} />
+      <PageHeader kicker={transactionId ? 'From your inbox' : 'Just for you'} title="Add a personal expense" />
+      {(books.status === 'loading' || fromReceipt?.status === 'loading' || fromInbox?.status === 'loading') && <FormSkeleton />}
       {books.status === 'error' && <SectionError message={books.message} onRetry={books.retry} />}
       {fromReceipt?.status === 'error' && <SectionError message={fromReceipt.message} onRetry={fromReceipt.retry} />}
+      {fromInbox?.status === 'error' && <SectionError message={fromInbox.message} onRetry={fromInbox.retry} />}
       {fromReceipt?.status === 'ready' && !fromReceipt.data && <Notice tone="info">We couldn't find that receipt. You can still add the expense.</Notice>}
-      {books.status === 'ready' && books.data && (!fromReceipt || fromReceipt.status === 'ready') && (
-        <PersonalExpenseForm books={books.data} expense={null} receipt={fromReceipt?.status === 'ready' ? fromReceipt.data : null} />
+      {fromInbox?.status === 'ready' && !t && <Notice tone="info">We couldn't find that transaction in your inbox. You can still add the expense.</Notice>}
+      {t && problem && (
+        <Notice tone="info" action={<Link to={INBOX_PATH} className="font-extrabold underline underline-offset-2">Inbox</Link>}>
+          {problem} You can still add an expense, but it won't be linked to the transaction.
+        </Notice>
+      )}
+      {books.status === 'ready' && books.data && (!fromReceipt || fromReceipt.status === 'ready') && (!fromInbox || fromInbox.status === 'ready') && (
+        <PersonalExpenseForm
+          books={books.data}
+          expense={null}
+          receipt={fromReceipt?.status === 'ready' ? fromReceipt.data : null}
+          transaction={t && !problem ? t : null}
+        />
       )}
     </>
   )
@@ -124,7 +151,18 @@ export function EditPersonalExpensePage() {
   )
 }
 
-function PersonalExpenseForm({ books, expense, receipt }: { books: PersonalBooks; expense: PersonalExpense | null; receipt: Receipt | null }) {
+function PersonalExpenseForm({
+  books,
+  expense,
+  receipt,
+  transaction = null,
+}: {
+  books: PersonalBooks
+  expense: PersonalExpense | null
+  receipt: Receipt | null
+  /** A payment from your inbox: the expense starts from it, and it's marked Personal when saved. */
+  transaction?: InboxTransaction | null
+}) {
   const { client } = useAuth()
   const toast = useToast()
   const navigate = useNavigate()
@@ -152,6 +190,7 @@ function PersonalExpenseForm({ books, expense, receipt }: { books: PersonalBooks
   const [draft, setDraft] = useState<PersonalExpenseDraft>(() => {
     if (expense) return draftOf(expense)
     const last = lastPaymentMethod(books.personalExpenses)
+    if (transaction) return personalDraftFromTransaction(transaction, localDateInput(), last)
     return receipt && !receiptProblem ? draftFromReceipt(receipt, localDateInput(), last) : newPersonalExpenseDraft(localDateInput(), last)
   })
   const [errors, setErrors] = useState<PersonalExpenseErrors>({})
@@ -223,16 +262,21 @@ function PersonalExpenseForm({ books, expense, receipt }: { books: PersonalBooks
     setSaving(true)
     setFormError(null)
     try {
-      const saved = await savePersonalExpense(
-        client,
-        expense ? { id: expense.id, baseVersion: expense.version } : { id: null, requestId: lastAttempt.current.requestId },
-        checked.values,
-      )
+      const saved = transaction
+        ? await savePersonalExpenseFromInbox(client, transaction.id, lastAttempt.current.requestId, checked.values)
+        : await savePersonalExpense(
+            client,
+            expense ? { id: expense.id, baseVersion: expense.version } : { id: null, requestId: lastAttempt.current.requestId },
+            checked.values,
+          )
       const c = categoryOf(categories, checked.values.category)
-      const done = expense ? `${c.emoji} ${checked.values.title} saved` : `${c.emoji} ${checked.values.title} added (${formatPaise(checked.values.amountPaise)})`
+      const done = expense
+        ? `${c.emoji} ${checked.values.title} saved`
+        : `${c.emoji} ${checked.values.title} added (${formatPaise(checked.values.amountPaise)})${transaction ? '. The payment is marked Personal' : ''}`
       // One toast at a time: what was learned goes with it.
       toast.show(saved.learned ? `${done}. ${learnedMessage(saved.learned, categories)}` : done)
-      navigate(NAV.expenses.to)
+      if (transaction) inboxChanged()
+      navigate(transaction ? INBOX_PATH : NAV.expenses.to)
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "We couldn't save the expense. Please try again.")
     } finally {
@@ -243,6 +287,7 @@ function PersonalExpenseForm({ books, expense, receipt }: { books: PersonalBooks
   return (
     <form ref={formRef} onSubmit={submit} noValidate aria-label={expense ? 'Edit expense' : 'New personal expense'} className="grid max-w-2xl gap-[18px]">
       {receipt && receiptProblem && <Notice>{receiptProblem}</Notice>}
+      {transaction && <FromTransaction transaction={transaction} />}
       <SectionCard id="personal-expense-details" title="Details" subtitle="Only you can see your personal expenses. They're kept apart from your groups and never change anyone's balance.">
         <div className="grid gap-4">
           <div className="grid gap-1.5">
@@ -404,7 +449,7 @@ function PersonalExpenseForm({ books, expense, receipt }: { books: PersonalBooks
         <Button type="submit" variant="pink" loading={saving}>
           {saving ? 'Saving…' : expense ? 'Save changes' : 'Save expense'}
         </Button>
-        <Link to={NAV.expenses.to} className="inline-flex min-h-11 items-center rounded-xl px-4 font-bold">
+        <Link to={transaction ? INBOX_PATH : NAV.expenses.to} className="inline-flex min-h-11 items-center rounded-xl px-4 font-bold">
           Cancel
         </Link>
         {expense && (
@@ -521,6 +566,56 @@ function ReceiptCard({
           </p>
         </div>
       )}
+    </SectionCard>
+  )
+}
+
+/**
+ * The payment this expense starts from, and any expense you may already have recorded for it:
+ * linking to that one instead means it isn't counted twice.
+ */
+function FromTransaction({ transaction }: { transaction: InboxTransaction }) {
+  const { client } = useAuth()
+  const toast = useToast()
+  const navigate = useNavigate()
+  const [linking, setLinking] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const recorded = transaction.recorded.filter((r) => r.kind === 'personal')
+  async function link(id: string, title: string) {
+    if (linking) return
+    setLinking(id)
+    setError(null)
+    try {
+      await linkInboxTransaction(client, transaction.id, 'personal', id)
+      inboxChanged()
+      toast.show(`The payment is linked to “${title}”`)
+      navigate(INBOX_PATH)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "We couldn't link the payment. Please try again.")
+      setLinking(null)
+    }
+  }
+  return (
+    <SectionCard id="personal-expense-transaction" title="The payment" subtitle="From your inbox. Saving the expense marks it Personal.">
+      <TransactionSummary t={transaction} />
+      {recorded.length > 0 && (
+        <div className="mt-3 grid gap-2 rounded-xl bg-chip p-3 text-sm" data-testid="already-recorded">
+          <p className="m-0 font-extrabold">You may have recorded this already:</p>
+          <ul className="m-0 grid list-none gap-1.5 p-0">
+            {recorded.map((r) => (
+              <li key={r.id} className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  “{r.title}”, {formatPaise(r.amountPaise)} on {formatLedgerDate(r.date)}
+                </span>
+                <Button variant="plain" className="min-h-9 px-2 underline underline-offset-2" loading={linking === r.id} disabled={!!linking} onClick={() => void link(r.id, r.title)}>
+                  Link to it instead
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {error && <Notice className="mt-3 mb-0">{error}</Notice>}
     </SectionCard>
   )
 }

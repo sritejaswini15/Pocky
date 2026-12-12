@@ -7,12 +7,14 @@ import { ItemEditor } from '../components/expenses/ItemEditor'
 import { SplitValuesEditor } from '../components/expenses/SplitValuesEditor'
 import { useCreateGroup } from '../components/groups/CreateGroup'
 import { ArrowLeftIcon, PlusIcon } from '../components/icons'
+import { INBOX_PATH, TransactionSummary } from '../components/inbox/InboxParts'
 import { NAV } from '../components/nav'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import { useToast } from '../components/Toast'
 import { Button, Notice, cx } from '../components/ui'
 import { groupDetailSource, myGroupsSource, type GroupDetail } from '../data/groups'
+import { inboxChanged, inboxTransactionSource } from '../data/inbox'
 import { remote, useSource, type Source } from '../data/source'
 import {
   createGroupExpense,
@@ -41,6 +43,8 @@ import {
 } from '../lib/expenses'
 import { correctGroupExpense, draftFromExpense, VERSION_STATUS_LABELS } from '../lib/approvals'
 import { GroupActionError, type Group } from '../lib/groups'
+import { cannotClassify, groupDraftFromTransaction, linkInboxTransaction, type InboxTransaction } from '../lib/inbox'
+import { formatLedgerDate } from '../lib/ledger'
 import type { LedgerExpense } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
 import { usePageTitle } from '../lib/usePageTitle'
@@ -68,27 +72,45 @@ const TABS: [Tab, string, string][] = [
 ]
 const tabOf = (splitType: SplitType): Tab => (splitType === 'DUTCH' ? 'DUTCH' : 'SPLIT')
 
+const NO_TRANSACTION: Source<InboxTransaction | null> = remote('inbox:transaction:none', async () => null)
+
 /**
  * Add an expense to a group (/app/expenses/new?group=<id>): what it was, how much, who paid, and
  * how it's split: between people (equally, by exact amounts, by percentage or by shares) or item by
  * item (Dutch), with a live breakdown of every share. The preview comes from the expense splitting engine; the create-group-expense Edge Function
- * runs the same engine again on the server and stores the expense in one go.
+ * runs the same engine again on the server and stores the expense in one go. With
+ * ?transaction=<id> it starts from a payment in your inbox (its amount, date and payee), which is
+ * marked Group once the expense is saved.
  */
 export function AddExpensePage() {
   usePageTitle('Add expense')
   const groups = useSource(myGroupsSource)
+  const [params] = useSearchParams()
+  const transactionId = params.get('transaction')
+  const transactionLoad = useMemo(() => (transactionId ? inboxTransactionSource(transactionId) : NO_TRANSACTION), [transactionId])
+  const transaction = useSource(transactionLoad)
+  const fromInbox = transactionId ? transaction : null
 
-  if (groups.status === 'ready') {
+  if (groups.status === 'ready' && (!fromInbox || fromInbox.status === 'ready')) {
     if (!groups.data.some((g) => g.status === 'active')) return <NoGroups hasArchived={groups.data.length > 0} />
-    return <ExpenseComposer groups={groups.data} />
+    const t = fromInbox?.status === 'ready' ? fromInbox.data : null
+    const problem = t ? cannotClassify(t) : null
+    return (
+      <>
+        {fromInbox && !t && <Notice tone="info">We couldn't find that transaction in your inbox. You can still add the expense.</Notice>}
+        {t && problem && <Notice tone="info">{problem} You can still add an expense, but it won't be linked to the transaction.</Notice>}
+        <ExpenseComposer groups={groups.data} transaction={t && !problem ? t : null} />
+      </>
+    )
   }
+  const failed = groups.status === 'error' ? groups : fromInbox?.status === 'error' ? fromInbox : null
   return (
     <>
-      <Link to={NAV.groups.to} className={backLink}>
-        <ArrowLeftIcon className="size-4" /> All groups
+      <Link to={transactionId ? INBOX_PATH : NAV.groups.to} className={backLink}>
+        <ArrowLeftIcon className="size-4" /> {transactionId ? 'Inbox' : 'All groups'}
       </Link>
       <PageHeader kicker="Groups" title="Add an expense" />
-      {groups.status === 'error' ? <SectionError message={groups.message} onRetry={groups.retry} /> : <ComposerSkeleton />}
+      {failed ? <SectionError message={failed.message} onRetry={failed.retry} /> : <ComposerSkeleton />}
     </>
   )
 }
@@ -96,8 +118,19 @@ export function AddExpensePage() {
 /** Correcting an expense (Phase 8): its group, and the version it's corrected from. */
 export type ExpenseCorrection = { group: Group; expense: LedgerExpense; baseVersion: number }
 
-/** The expense form; with `correction`, the expense's latest version to correct (a new version, answered afresh). */
-export function ExpenseComposer({ groups, correction }: { groups: Group[]; correction?: ExpenseCorrection }) {
+/**
+ * The expense form; with `correction`, the expense's latest version to correct (a new version,
+ * answered afresh); with `transaction`, a payment from your inbox to start from and mark Group.
+ */
+export function ExpenseComposer({
+  groups,
+  correction,
+  transaction = null,
+}: {
+  groups: Group[]
+  correction?: ExpenseCorrection
+  transaction?: InboxTransaction | null
+}) {
   const { client, user } = useAuth()
   const toast = useToast()
   const navigate = useNavigate()
@@ -124,7 +157,11 @@ export function ExpenseComposer({ groups, correction }: { groups: Group[]; corre
   const people = members ?? NO_PEOPLE
   const meId = people.find((p) => p.userId && p.userId === user?.id)?.memberId ?? null
 
-  const [draft, setDraft] = useState<ExpenseDraft>(() => (correction ? draftFromExpense(correction.expense) : newExpenseDraft()))
+  const [draft, setDraft] = useState<ExpenseDraft>(() =>
+    correction ? draftFromExpense(correction.expense) : transaction ? groupDraftFromTransaction(transaction, newExpenseDraft()) : newExpenseDraft(),
+  )
+  // The expense saved for the inbox payment, if marking the payment then failed: trying again only marks it.
+  const savedForTransaction = useRef<{ id: string; groupName: string } | null>(null)
   // A correction starts from the expense as it is, not from everyone in the group.
   const [membersFor, setMembersFor] = useState<string | null>(correction ? correction.group.id : null)
   const [changeNote, setChangeNote] = useState('')
@@ -238,13 +275,25 @@ export function ExpenseComposer({ groups, correction }: { groups: Group[]; corre
         navigate(`/app/groups/${group.id}/expenses/${correction.expense.id}`)
         return
       }
-      await createGroupExpense(client, request)
+      const saved = savedForTransaction.current
+      const id = saved ? saved.id : await createGroupExpense(client, request)
+      if (transaction) {
+        savedForTransaction.current = { id, groupName: saved?.groupName ?? group.name }
+        try {
+          await linkInboxTransaction(client, transaction.id, 'group', id)
+        } catch (err) {
+          const why = err instanceof Error ? err.message : ''
+          setFormError(`The expense was added to ${savedForTransaction.current.groupName}, but the payment couldn't be marked Group. ${why} Try again to mark it.`.replace(/\s+/g, ' '))
+          return
+        }
+        inboxChanged()
+      }
       const others = new Set([...request.participants, request.paidBy])
       if (meId) others.delete(meId)
       toast.show(
-        `${EXPENSE_CATEGORIES[request.category].emoji} ${request.title} added to ${group.name}${others.size > 0 ? '. Everyone in it is asked to approve it' : ''}`,
+        `${EXPENSE_CATEGORIES[request.category].emoji} ${request.title} added to ${saved?.groupName ?? group.name}${transaction ? '. The payment is marked Group' : others.size > 0 ? '. Everyone in it is asked to approve it' : ''}`,
       )
-      navigate(`/app/groups/${group.id}`)
+      navigate(transaction ? INBOX_PATH : `/app/groups/${group.id}`)
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "We couldn't save the expense. Please try again.")
       // Someone left or was removed meanwhile: show the group as it is now.
@@ -257,7 +306,9 @@ export function ExpenseComposer({ groups, correction }: { groups: Group[]; corre
 
   const back = correction
     ? { to: `/app/groups/${correction.group.id}/expenses/${correction.expense.id}`, label: correction.expense.title }
-    : group
+    : transaction
+      ? { to: INBOX_PATH, label: 'Inbox' }
+      : group
       ? { to: `/app/groups/${group.id}`, label: group.name }
       : { to: NAV.groups.to, label: 'All groups' }
   const dutch = draft.splitType === 'DUTCH'
@@ -287,6 +338,8 @@ export function ExpenseComposer({ groups, correction }: { groups: Group[]; corre
         </Notice>
       )}
 
+      {transaction && <FromTransaction transaction={transaction} />}
+
       <form
         ref={formRef}
         onSubmit={submit}
@@ -306,7 +359,9 @@ export function ExpenseComposer({ groups, correction }: { groups: Group[]; corre
                   id={ids.group}
                   value={group?.id ?? ''}
                   onChange={(e) => {
-                    setParams({ group: e.target.value }, { replace: true })
+                    const next = new URLSearchParams(params)
+                    next.set('group', e.target.value)
+                    setParams(next, { replace: true })
                     setFormError(null)
                   }}
                   disabled={saving || !!correction}
@@ -699,6 +754,56 @@ export function ExpenseComposer({ groups, correction }: { groups: Group[]; corre
         </div>
       </form>
     </>
+  )
+}
+
+/**
+ * The inbox payment the expense starts from, and group expenses you paid that may already be it:
+ * linking to one of those instead means it isn't counted twice.
+ */
+function FromTransaction({ transaction }: { transaction: InboxTransaction }) {
+  const { client } = useAuth()
+  const toast = useToast()
+  const navigate = useNavigate()
+  const [linking, setLinking] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const recorded = transaction.recorded.filter((r) => r.kind === 'group')
+  async function link(id: string, title: string) {
+    if (linking) return
+    setLinking(id)
+    setError(null)
+    try {
+      await linkInboxTransaction(client, transaction.id, 'group', id)
+      inboxChanged()
+      toast.show(`The payment is linked to “${title}”`)
+      navigate(INBOX_PATH)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "We couldn't link the payment. Please try again.")
+      setLinking(null)
+    }
+  }
+  return (
+    <SectionCard id="expense-transaction" title="The payment" subtitle="From your inbox. Saving the expense marks it Group." className="mb-[18px] max-w-3xl">
+      <TransactionSummary t={transaction} />
+      {recorded.length > 0 && (
+        <div className="mt-3 grid gap-2 rounded-xl bg-chip p-3 text-sm" data-testid="already-recorded">
+          <p className="m-0 font-extrabold">You may have added this already:</p>
+          <ul className="m-0 grid list-none gap-1.5 p-0">
+            {recorded.map((r) => (
+              <li key={r.id} className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  “{r.title}” in {r.kind === 'group' ? r.groupName : ''}, {formatPaise(r.amountPaise)} on {formatLedgerDate(r.date)}
+                </span>
+                <Button variant="plain" className="min-h-9 px-2 underline underline-offset-2" loading={linking === r.id} disabled={!!linking} onClick={() => void link(r.id, r.title)}>
+                  Link to it instead
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {error && <Notice className="mt-3 mb-0">{error}</Notice>}
+    </SectionCard>
   )
 }
 

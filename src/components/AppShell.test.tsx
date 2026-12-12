@@ -145,14 +145,20 @@ describe('AppShell navigation', () => {
     expect(screen.queryByRole('dialog', { name: 'Menu' })).not.toBeInTheDocument()
   })
 
-  it('the notifications bell opens the inbox and shows no made-up unread count', async () => {
+  it('the inbox button counts the transactions waiting to be classified, and opens the inbox', async () => {
     const user = userEvent.setup()
-    renderApp('/app', signedIn())
-    const bells = await screen.findAllByRole('link', { name: 'Notifications' })
-    expect(bells.length).toBeGreaterThan(0)
-    await user.click(bells[0]!)
+    const fake = signedIn()
+    renderApp('/app', fake)
+    const empty = await screen.findAllByRole('link', { name: 'No transactions to classify' })
+    expect(empty.length).toBeGreaterThan(0)
+    fake.groups.inbox.seed({ occurred_on: '2026-01-05', amount_paise: 45000, counterparty: 'Swiggy' })
+    fake.groups.inbox.seed({ occurred_on: '2026-01-06', amount_paise: 12000, counterparty: 'Uber' })
+    // Fetched again on the next page.
+    await user.click(within(screen.getByRole('complementary', { name: 'Sidebar' })).getByRole('link', { name: 'Groups' }))
+    const buttons = await screen.findAllByRole('link', { name: '2 transactions to classify' })
+    await user.click(buttons[0]!)
     await waitFor(() => expect(at()).toBe('/app/inbox'))
-    expect(screen.getByText('Arrives with notifications.')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Swiggy' })).toBeInTheDocument()
   })
 
   it('unknown /app pages show an in-app not-found page, still signed in', async () => {

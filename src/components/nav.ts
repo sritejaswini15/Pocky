@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import { BellIcon, ChartIcon, GroupsIcon, HomeIcon, LedgerIcon, PiggyIcon, ReceiptIcon, SettingsIcon, SettleIcon, UserIcon } from './icons'
+import { ChartIcon, GroupsIcon, HomeIcon, InboxIcon, LedgerIcon, PiggyIcon, ReceiptIcon, SettingsIcon, SettleIcon, UserIcon } from './icons'
 
 export type NavItem = {
   to: string
@@ -17,7 +17,7 @@ export const NAV = {
   ledgers: { to: '/app/ledgers', label: 'Ledgers', icon: LedgerIcon },
   settlements: { to: '/app/settlements', label: 'Settlements', icon: SettleIcon },
   insights: { to: '/app/insights', label: 'Insights', icon: ChartIcon },
-  inbox: { to: '/app/inbox', label: 'Inbox', icon: BellIcon },
+  inbox: { to: '/app/inbox', label: 'Inbox', icon: InboxIcon },
   profile: { to: '/app/profile', label: 'Profile', icon: UserIcon },
   settings: { to: '/app/settings', label: 'Settings', icon: SettingsIcon },
 } satisfies Record<string, NavItem>

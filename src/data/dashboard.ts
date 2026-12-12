@@ -3,7 +3,7 @@ import { dashboardGroupsSource } from './groups'
 import { monthlySpendingSource, spendingByCategorySource, weeklySpendingSource } from './insights'
 import { personalSpendingSource, recentActivitySource, youAreOwedSource, youOweSource } from './ledger'
 import { availableBalanceSource, budgetProgressSource, savingsReservedSource } from './money'
-import { notYet, type Source } from './source'
+import type { Source } from './source'
 
 /* ------------------------------------------------------------------------------------------------
  * Shapes the dashboard renders. Amounts are integer paise. These are the contracts future
@@ -44,8 +44,8 @@ export type BudgetProgress = { spentPaise: number; limitPaise: number }
  * `remote(...)` query. Groups (Phase 3A), group balances (Phase 5A, from the groups' ledgers), your
  * spending and recent activity (Phase 5B, from your personal ledger), pending approvals (Phase 8),
  * your available balance, savings and budget (Phase 9B, worked out by get_money_overview) and your
- * spending by category, week and month (Phase 10, from get_insights) are real; notifications are
- * still to come.
+ * spending by category, week and month (Phase 10, from get_insights) are real. Every dashboard
+ * source is real now; the inbox button's count (Phase 11) is in src/data/inbox.ts.
  * ---------------------------------------------------------------------------------------------- */
 
 export const dashboardSources = {
@@ -65,7 +65,6 @@ export const dashboardSources = {
   monthlySpending: monthlySpendingSource,
   // null = the user hasn't set a budget.
   budgetProgress: budgetProgressSource,
-  unreadNotifications: notYet<number>('notifications'),
 } satisfies Record<string, Source<unknown>>
 
 export type DashboardSources = typeof dashboardSources
