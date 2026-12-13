@@ -1,6 +1,9 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { useAuth } from '../auth/context'
 import { PageHeader } from '../components/PageHeader'
+import { DeleteAccount, DownloadYourData } from '../components/settings/AccountData'
+import { NotificationSettings } from '../components/settings/NotificationSettings'
 import { SectionCard } from '../components/states'
 import { Button, Notice, cx } from '../components/ui'
 import { readThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme'
@@ -44,6 +47,8 @@ export function SettingsPage() {
           ))}
         </div>
       </SectionCard>
+
+      <NotificationSettings />
 
       <SectionCard id="sessions" title="Signing out" subtitle="Your session stays active until you sign out">
         {error && <Notice>{error}</Notice>}
@@ -95,8 +100,19 @@ export function SettingsPage() {
         </div>
       </SectionCard>
 
+      <DownloadYourData />
+      <DeleteAccount />
+
       <p className="m-0 text-center text-[13px] text-mute">
-        Currency, notifications and budget preferences will appear here as those features arrive.
+        When your month starts, your income and savings are in{' '}
+        <Link to="/app/budgets/setup" className="font-bold underline">
+          your money plan
+        </Link>
+        ; your categories are{' '}
+        <Link to="/app/expenses/categories" className="font-bold underline">
+          here
+        </Link>
+        . Pocky shows money in Indian rupees.
       </p>
     </div>
   )

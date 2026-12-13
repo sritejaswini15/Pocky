@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { dashboardSources, type BudgetProgress, type CategorySpend, type PeriodSpend } from '../../data/dashboard'
+import { MONEY_KINDS, useRefreshOnNotification } from '../../data/notifications'
 import { useSource, type Resource, type Source } from '../../data/source'
 import { formatPaise } from '../../lib/money'
 import { arrivesWith } from '../../data/features'
@@ -21,6 +22,11 @@ export function SpendingOverview({ sources = {}, className }: { sources?: Spendi
   const categories = useSource(sources.categories ?? dashboardSources.spendingByCategory)
   const weekly = useSource(sources.weekly ?? dashboardSources.weeklySpending)
   const monthly = useSource(sources.monthly ?? dashboardSources.monthlySpending)
+  useRefreshOnNotification(() => {
+    categories.refresh()
+    weekly.refresh()
+    monthly.refresh()
+  }, MONEY_KINDS)
   const budget = useSource<BudgetProgress | null>(sources.budget ?? dashboardSources.budgetProgress)
 
   return (

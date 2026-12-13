@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router'
+import { Link, NavLink, Outlet, useLocation, useSearchParams } from 'react-router'
 import { useAuth } from '../auth/context'
 import { inboxCountsSource, onInboxChanged } from '../data/inbox'
+import { notificationsChanged, unreadCountSource, useNotificationsChanged, useNotificationsLive } from '../data/notifications'
 import { useSource } from '../data/source'
+import { setNotificationsRead } from '../lib/notifications'
+import { refreshPushToken } from '../lib/push'
 import { formatPhoneForDisplay } from '../lib/phone'
 import type { Profile } from '../lib/profile'
 import { QuickAddSheet } from './actions'
+import { ErrorBoundary } from './ErrorBoundary'
 import { CreateGroupProvider } from './groups/CreateGroup'
-import { InboxIcon, MenuIcon, PlusIcon } from './icons'
+import { BellIcon, InboxIcon, MenuIcon, PlusIcon } from './icons'
 import { Modal } from './Modal'
 import { BOTTOM_NAV_LEFT, BOTTOM_NAV_RIGHT, NAV, SIDEBAR_NAV, type NavItem } from './nav'
 import { Skeleton } from './states'
@@ -24,6 +28,9 @@ import { Avatar, Button, cx, Logo } from './ui'
 export function AppShell() {
   const { profile } = useAuth()
   const location = useLocation()
+  useNotificationsLive()
+  useOpenedFromPush()
+  usePushTokenRefresh()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [quickAddOpen, setQuickAddOpen] = useState(false)
   const mainRef = useRef<HTMLElement>(null)
@@ -73,7 +80,10 @@ export function AppShell() {
             <Link to={NAV.dashboard.to} aria-label="Pocky dashboard">
               <Logo height={26} />
             </Link>
-            <InboxButton />
+            <div className="flex items-center">
+              <InboxButton />
+              <NotificationsButton />
+            </div>
           </header>
 
           <main
@@ -82,7 +92,9 @@ export function AppShell() {
             tabIndex={-1}
             className="mx-auto w-full max-w-[1120px] px-4 pt-5 pb-32 outline-none sm:px-6 lg:px-8 lg:pt-7 lg:pb-12"
           >
-            <Outlet />
+            <ErrorBoundary resetKey={location.pathname}>
+              <Outlet />
+            </ErrorBoundary>
           </main>
         </div>
 
@@ -126,7 +138,12 @@ function SidebarContent({
         <Link to={NAV.dashboard.to} aria-label="Pocky dashboard" className="rounded-xl" onClick={onNavigate}>
           <Logo />
         </Link>
-        {!inDrawer && <InboxButton />}
+        {!inDrawer && (
+          <div className="flex items-center">
+            <InboxButton />
+            <NotificationsButton />
+          </div>
+        )}
       </div>
 
       <div className="p-3">
@@ -225,6 +242,68 @@ function InboxButton() {
       )}
     </NavLink>
   )
+}
+
+/* ---------- Notifications ---------- */
+
+function NotificationsButton() {
+  // How many are unread: fetched again on every page, and whenever a notification arrives (live)
+  // or is read.
+  const unread = useSource(unreadCountSource)
+  const { refresh } = unread
+  const location = useLocation()
+  const seen = useRef(location.pathname)
+  useEffect(() => {
+    if (seen.current === location.pathname) return
+    seen.current = location.pathname
+    refresh()
+  }, [location.pathname, refresh])
+  useNotificationsChanged(refresh)
+  const count = unread.status === 'ready' ? unread.data : 0
+  return (
+    <NavLink
+      to={NAV.notifications.to}
+      aria-label={unread.status !== 'ready' ? 'Notifications' : count > 0 ? `Notifications, ${count} unread` : 'Notifications, none unread'}
+      className={({ isActive }) => cx('relative grid size-11 place-items-center rounded-xl', isActive ? 'bg-chip' : 'hover:bg-chip')}
+    >
+      <BellIcon className="size-5" />
+      {count > 0 && (
+        <span className="absolute top-1.5 right-1.5 grid min-w-[18px] place-items-center rounded-full bg-pink px-1 text-[11px] font-black text-pinkink">
+          {count > 99 ? '99+' : count}
+        </span>
+      )}
+    </NavLink>
+  )
+}
+
+/* A push notification opens its screen with ?notification=<id>: that one is read now. */
+function useOpenedFromPush() {
+  const { client } = useAuth()
+  const [params, setParams] = useSearchParams()
+  const id = params.get('notification')
+  useEffect(() => {
+    if (!id) return
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current)
+        next.delete('notification')
+        return next
+      },
+      { replace: true },
+    )
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return
+    setNotificationsRead(client, [id], true)
+      .then(() => notificationsChanged())
+      .catch(() => undefined)
+  }, [id, client, setParams])
+}
+
+/* Where push is on, the browser's current token is saved again once per start. */
+function usePushTokenRefresh() {
+  const { client, config } = useAuth()
+  useEffect(() => {
+    void refreshPushToken(client, config.firebase)
+  }, [client, config.firebase])
 }
 
 /* ---------- Phone bottom navigation ---------- */

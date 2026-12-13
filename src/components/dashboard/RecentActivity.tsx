@@ -1,4 +1,5 @@
 import { dashboardSources, type ActivityItem, type ActivityKind } from '../../data/dashboard'
+import { useRefreshOnNotification } from '../../data/notifications'
 import { useSource, type Source } from '../../data/source'
 import { whenLabel } from '../../lib/greeting'
 import { formatPaise } from '../../lib/money'
@@ -15,6 +16,7 @@ const KIND: Record<ActivityKind, { emoji: string; label: string }> = {
 
 export function RecentActivity({ source = dashboardSources.recentActivity, limit = 6 }: { source?: Source<ActivityItem[]>; limit?: number }) {
   const activity = useSource(source)
+  useRefreshOnNotification(activity.refresh)
   return (
     <SectionCard id="recent-activity" title="Recent activity" subtitle="Expenses, payments, settlements and pending actions">
       {activity.status === 'unavailable' && (

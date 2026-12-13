@@ -8,6 +8,7 @@ import { PageHeader } from '../components/PageHeader'
 import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/states'
 import { Button } from '../components/ui'
 import { groupPlansSource, myRoundTransfersSource, personalLedgerSource } from '../data/ledger'
+import { MONEY_KINDS, useRefreshOnNotification } from '../data/notifications'
 import { useSource } from '../data/source'
 import type { GroupPlan } from '../lib/ledger'
 import { formatPaise } from '../lib/money'
@@ -30,6 +31,8 @@ export function SettlementsPage() {
     plans.refresh()
     rounds.refresh()
   }
+  // A payment recorded or confirmed, an expense approved, a plan made: live.
+  useRefreshOnNotification(refresh, MONEY_KINDS)
   return (
     <>
       <PageHeader kicker="Getting even" title="Settlements">

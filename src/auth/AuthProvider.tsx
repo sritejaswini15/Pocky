@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { isAuthApiError, type Session } from '@supabase/supabase-js'
 import type { PublicConfig } from '../lib/env'
+import { forgetPushOnSignOut } from '../lib/push'
 import { clearStoredSession, type PockyClient } from '../lib/supabase'
 import { fetchProfile, type Profile } from '../lib/profile'
 import { clearPendingOtp } from '../lib/otp'
@@ -110,17 +111,21 @@ export function AuthProvider({
     setProfileState({ status: 'ready', profile: next })
   }, [])
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (afterwards?: string) => {
     userInitiatedSignOut.current = true
     clearPendingOtp()
     setNotice(null)
+    // This browser stops getting push notifications for this account.
+    await forgetPushOnSignOut(client)
     // scope 'local' clears this device first, then revokes this session's refresh token.
     const { error } = await client.auth.signOut({ scope: 'local' })
     if (error) {
       // Make sure nothing of the session survives on this device, then start clean.
       clearStoredSession()
       browser.assign('/login')
+      return
     }
+    if (afterwards) setNotice(afterwards)
   }, [client])
 
   /**
@@ -130,6 +135,8 @@ export function AuthProvider({
    */
   const signOutEverywhere = useCallback(async (): Promise<{ error?: string }> => {
     userInitiatedSignOut.current = true
+    // No device gets push notifications for this account any more.
+    await forgetPushOnSignOut(client, true)
     const { error } = await client.auth.signOut({ scope: 'global' })
     if (error) {
       userInitiatedSignOut.current = false

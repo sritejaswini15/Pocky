@@ -6,6 +6,7 @@ import { readPublicConfig } from './lib/env'
 import { applyThemePreference, readThemePreference } from './lib/theme'
 import { createPockyClient } from './lib/supabase'
 import { AuthProvider } from './auth/AuthProvider'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { ToastProvider } from './components/Toast'
 import { AppRoutes } from './App'
 import { SetupRequiredPage } from './pages/StaticPages'
@@ -28,9 +29,11 @@ if (!configResult.ok) {
     <StrictMode>
       <BrowserRouter>
         <ToastProvider>
-          <AuthProvider client={client} config={configResult.config}>
-            <AppRoutes />
-          </AuthProvider>
+          <ErrorBoundary fullScreen>
+            <AuthProvider client={client} config={configResult.config}>
+              <AppRoutes />
+            </AuthProvider>
+          </ErrorBoundary>
         </ToastProvider>
       </BrowserRouter>
     </StrictMode>,

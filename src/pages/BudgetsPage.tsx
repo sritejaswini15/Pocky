@@ -18,6 +18,7 @@ import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/s
 import { useToast } from '../components/Toast'
 import { Button, cx } from '../components/ui'
 import { moneyOverviewSource } from '../data/money'
+import { useRefreshOnNotification } from '../data/notifications'
 import { useSource } from '../data/source'
 import { formatPaise } from '../lib/money'
 import {
@@ -51,6 +52,7 @@ import { usePageTitle } from '../lib/usePageTitle'
 export function BudgetsPage() {
   usePageTitle('Budgets and savings')
   const overview = useSource(moneyOverviewSource)
+  useRefreshOnNotification(overview.refresh, ['budget_approaching', 'budget_exceeded', 'expense_approved'])
   return (
     <>
       <PageHeader kicker="Plan your money" title="Budgets and savings" />

@@ -11,6 +11,7 @@ import { simplifyDebts } from '../../supabase/functions/_shared/debt-simplificat
 import { CHARGE_LINE_NAMES, type ChargeLineKind } from '../../supabase/functions/_shared/bill-split.ts'
 import type { ReviseReceiptSplitArgs, SaveReceiptSplitArgs, StoredSplitVersion } from '../../supabase/functions/_shared/split-receipt.ts'
 import { createFakeInbox } from './fake-inbox'
+import { createFakeNotifications } from './fake-notifications'
 import { createFakeMoney } from './fake-money'
 import { createFakePersonal } from './fake-personal'
 
@@ -422,6 +423,20 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       }),
     savePersonalExpense: (args) => handlers.save_personal_expense!(args),
     personalForRequest: (requestId) => personalRequests.get(requestId),
+  })
+  /** Notifications, preferences, push devices, export and account deletion (Phase 12). */
+  const notifications = createFakeNotifications({
+    now: () => new Date().toISOString(),
+    newId: () => fakeExpenseId(),
+    activeGroups: () =>
+      groups
+        .filter((g) => myRow(g.id))
+        .map((g) => ({ id: g.id, name: g.name, emoji: g.emoji, role: myRow(g.id)!.role, balance_paise: myBalance(g) })),
+    exportRest: () => ({
+      profile: { id: me.id, full_name: me.name },
+      groups: groups.filter((g) => myRow(g.id)).map((g) => ({ id: g.id, name: g.name, emoji: g.emoji })),
+      personal_expenses: structuredClone(personalExpenses),
+    }),
   })
   /** The receipts backend, for attaching one to a personal expense (set by fake-supabase). */
   let receiptLink: ReceiptLink | null = null
@@ -1312,6 +1327,7 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     ...personal.handlers,
     ...money.handlers,
     ...inbox.handlers,
+    ...notifications.handlers,
     record_settlement: (args) => {
       const repeat = settlementRequests.get(args.p_request_id as string)
       if (repeat) return { data: repeat, error: null }
@@ -2040,6 +2056,10 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
       const result = await added(body)
       return result.status === 200 ? { data: result.body, error: null } : httpError(result.status, (result.body as { error: unknown }).error)
     }
+    if (name === 'delete-account') {
+      const result = notifications.deleteAccount(body)
+      return result.status === 200 ? { data: result.body, error: null } : httpError(result.status, (result.body as { error: unknown }).error)
+    }
     if (name !== 'create-group-expense') return httpError(404, { code: 'not_found', message: `unknown function ${name}` })
     const result = await handleCreateExpense(body, {
       authenticate: async () => me.id,
@@ -2468,6 +2488,8 @@ export function createFakeGroups(me: { id: string; name: string; emoji: string |
     money,
     /** The transaction inbox (see fake-inbox.ts). */
     inbox,
+    /** Notifications, push devices, export and account deletion (see fake-notifications.ts). */
+    notifications,
     /** A query on personal_merchant_rules or personal_expense_versions (failNext(name) applies). */
     personalTable(name: 'personal_merchant_rules' | 'personal_expense_versions') {
       return personal.table(name, () => {

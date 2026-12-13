@@ -18,6 +18,7 @@ export const TEST_CONFIG: PublicConfig = {
   supabaseKey: 'sb_publishable_test_key_for_unit_tests',
   otpExpirySeconds: 300,
   otpResendSeconds: 60,
+  firebase: null,
 }
 
 export const TEST_USER_ID = '11111111-1111-4111-8111-111111111111'

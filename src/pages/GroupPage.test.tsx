@@ -17,6 +17,8 @@ const ME = makeMemberRow({ user_id: TEST_USER_ID, full_name: 'Asha Rao', avatar_
 const RAHUL = makeMemberRow({ user_id: RAHUL_ID, full_name: 'Rahul', avatar_emoji: '😎', joined_at: '2026-12-02T10:00:00Z', phone_last4: '4455' })
 
 const location = () => screen.getByTestId('location').textContent
+/** The group channels open (the app shell also keeps your own notifications channel, "user:<id>"). */
+const groupChannels = (fake: ReturnType<typeof signedIn>) => fake.realtime.channels().filter((c) => c.topic.startsWith('group:'))
 const feed = () => screen.getByRole('log', { name: 'Group activity' })
 
 /** The database's live signal for this group, as Realtime delivers it. */
@@ -63,7 +65,7 @@ describe('GroupPage (workspace)', () => {
 
     expect(await within(await screen.findByRole('log', { name: 'Group activity' })).findByText('You created the group')).toBeInTheDocument()
     expect(within(screen.getByRole('region', { name: 'Activity' })).getByRole('status')).toHaveTextContent('Live')
-    expect(fake.realtime.channels()).toEqual([{ topic: `group:${g.id}`, params: { config: { private: true } }, state: 'joined' }])
+    expect(groupChannels(fake)).toEqual([{ topic: `group:${g.id}`, params: { config: { private: true } }, state: 'joined' }])
   })
 
   it('posts a message with Enter; it appears in the feed', async () => {
@@ -114,7 +116,7 @@ describe('GroupPage (workspace)', () => {
     expect(figure('You owe')).toHaveTextContent('₹0')
     await waitFor(() => expect(figure('Pending expenses')).toHaveTextContent('₹3001 expense awaiting approval'))
     expect(figure('Outstanding settlements')).toHaveTextContent('₹4501 payment to settle')
-    await waitFor(() => expect(fake.realtime.channels()[0]?.state).toBe('joined'))
+    await waitFor(() => expect(groupChannels(fake)[0]?.state).toBe('joined'))
 
     // Rahul's cab is approved elsewhere: the database posts it and signals the group.
     fake.groups.changeExpense(fake.groups.expenses[1]!.id, { status: 'approved' })
@@ -156,7 +158,7 @@ describe('GroupPage (workspace)', () => {
     const g = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME] })
     renderApp(`/app/groups/${g.id}`, fake)
     expect(await screen.findByRole('link', { name: '1 member' })).toBeInTheDocument()
-    await waitFor(() => expect(fake.realtime.channels()[0]?.state).toBe('joined'))
+    await waitFor(() => expect(groupChannels(fake)[0]?.state).toBe('joined'))
 
     fake.groups.members(g.id).push(RAHUL)
     fake.groups.groups.find((x) => x.id === g.id)!.name = 'Goa 2026'
@@ -171,7 +173,7 @@ describe('GroupPage (workspace)', () => {
     const deleted = fake.groups.seed(makeGroupRow({ name: 'Goa Trip' }), { members: [ME, RAHUL] })
     const { unmount } = renderApp(`/app/groups/${deleted.id}`, fake)
     await screen.findByRole('heading', { level: 1, name: 'Goa Trip' })
-    await waitFor(() => expect(fake.realtime.channels()[0]?.state).toBe('joined'))
+    await waitFor(() => expect(groupChannels(fake)[0]?.state).toBe('joined'))
     signal(fake, deleted.id, 'deleted')
     expect(await screen.findByRole('heading', { name: 'Goa Trip was deleted' })).toBeInTheDocument()
     unmount()
@@ -270,6 +272,6 @@ describe('GroupPage (workspace)', () => {
     renderApp(`/app/groups/${id}`, fake)
     expect(await screen.findByText("This group isn't available")).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to your groups' })).toHaveAttribute('href', '/app/groups')
-    expect(fake.realtime.channels()).toEqual([])
+    expect(groupChannels(fake)).toEqual([])
   })
 })

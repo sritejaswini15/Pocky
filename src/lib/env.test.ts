@@ -26,8 +26,30 @@ describe('readPublicConfig', () => {
         supabaseKey: 'sb_publishable_abcdefghijklmnopqrstuvwxyz',
         otpExpirySeconds: 300,
         otpResendSeconds: 60,
+        firebase: null,
       },
     })
+  })
+
+  it('reads the Firebase web configuration for push notifications only when all five values are set', () => {
+    const base = { VITE_SUPABASE_URL: 'https://x.supabase.co', VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_abcdefghijklmnopqrstuvwxyz' }
+    const firebase = {
+      VITE_FIREBASE_API_KEY: ' AIzaSyExample ',
+      VITE_FIREBASE_PROJECT_ID: 'pocky-app',
+      VITE_FIREBASE_MESSAGING_SENDER_ID: '1234567890',
+      VITE_FIREBASE_APP_ID: '1:1234567890:web:abc',
+      VITE_FIREBASE_VAPID_KEY: 'BExampleVapidKey',
+    }
+    const full = readPublicConfig({ ...base, ...firebase })
+    expect(full.ok && full.config.firebase).toEqual({
+      apiKey: 'AIzaSyExample',
+      projectId: 'pocky-app',
+      messagingSenderId: '1234567890',
+      appId: '1:1234567890:web:abc',
+      vapidKey: 'BExampleVapidKey',
+    })
+    const partial = readPublicConfig({ ...base, ...firebase, VITE_FIREBASE_VAPID_KEY: '' })
+    expect(partial.ok && partial.config.firebase).toBeNull()
   })
 
   it('refuses a service-role / secret key in the browser', () => {

@@ -313,7 +313,7 @@ describe('GroupLedgerPage', () => {
     const { fake, g, cab } = goaTrip()
     renderApp(`/app/groups/${g.id}/ledger`, fake)
     const overview = await screen.findByRole('region', { name: 'Group overview' })
-    await waitFor(() => expect(fake.realtime.channels()[0]?.state).toBe('joined'))
+    await waitFor(() => expect(fake.realtime.channels().find((c) => c.topic.startsWith('group:'))?.state).toBe('joined'))
     fake.groups.changeExpense(cab.id, { status: 'approved' })
     act(() => {
       expect(fake.realtime.broadcast(`group:${g.id}`, 'ledger')).toBe(true)
@@ -343,7 +343,7 @@ describe('GroupLedgerPage', () => {
     expect(await screen.findByRole('heading', { name: "We couldn't find that member" })).toBeInTheDocument()
     // Joining the live channel reloads the books in the background, which would use up the failure
     // below: wait until that reload has been made (the page's first load, then the rejoin's).
-    await waitFor(() => expect(fake.realtime.channels()[0]?.state).toBe('joined'))
+    await waitFor(() => expect(fake.realtime.channels().find((c) => c.topic.startsWith('group:'))?.state).toBe('joined'))
     await waitFor(() => expect(fake.groups.calls.filter((c) => c.fn === 'get_group_ledger')).toHaveLength(2))
 
     fake.groups.failNext('get_group_ledger', { code: 'XX000', message: 'boom' })

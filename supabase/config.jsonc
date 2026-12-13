@@ -541,6 +541,12 @@
     },
     "split-receipt": {
       "verify_jwt": false
+    },
+    "send-push": {
+      "verify_jwt": false
+    },
+    "delete-account": {
+      "verify_jwt": false
     }
   },
 

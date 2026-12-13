@@ -485,14 +485,14 @@ isOneToOne: false
                   ]
                 },"group_members": {
                   Row: {
-                    "added_at": string,"added_by": string | null,"group_id": string,"id": string,"invite_expires_at": string | null,"invite_token_hash": string | null,"invited_name": string | null,"joined_at": string | null,"left_at": string | null,"phone": string | null,"removed_by": string | null,"role": string,"status": string,"user_id": string | null
+                    "account_deleted_at": string | null,"added_at": string,"added_by": string | null,"group_id": string,"id": string,"invite_expires_at": string | null,"invite_token_hash": string | null,"invited_name": string | null,"joined_at": string | null,"left_at": string | null,"phone": string | null,"removed_by": string | null,"role": string,"status": string,"user_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "added_at"?: string,"added_by"?: string | null,"group_id": string,"id"?: string,"invite_expires_at"?: string | null,"invite_token_hash"?: string | null,"invited_name"?: string | null,"joined_at"?: string | null,"left_at"?: string | null,"phone"?: string | null,"removed_by"?: string | null,"role"?: string,"status"?: string,"user_id"?: string | null
+                    "account_deleted_at"?: string | null,"added_at"?: string,"added_by"?: string | null,"group_id": string,"id"?: string,"invite_expires_at"?: string | null,"invite_token_hash"?: string | null,"invited_name"?: string | null,"joined_at"?: string | null,"left_at"?: string | null,"phone"?: string | null,"removed_by"?: string | null,"role"?: string,"status"?: string,"user_id"?: string | null
                   }
                   Update: {
-                    "added_at"?: string,"added_by"?: string | null,"group_id"?: string,"id"?: string,"invite_expires_at"?: string | null,"invite_token_hash"?: string | null,"invited_name"?: string | null,"joined_at"?: string | null,"left_at"?: string | null,"phone"?: string | null,"removed_by"?: string | null,"role"?: string,"status"?: string,"user_id"?: string | null
+                    "account_deleted_at"?: string | null,"added_at"?: string,"added_by"?: string | null,"group_id"?: string,"id"?: string,"invite_expires_at"?: string | null,"invite_token_hash"?: string | null,"invited_name"?: string | null,"joined_at"?: string | null,"left_at"?: string | null,"phone"?: string | null,"removed_by"?: string | null,"role"?: string,"status"?: string,"user_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -671,6 +671,58 @@ isOneToOne: false
       foreignKeyName: "money_settings_user_id_fkey"
       columns: ["user_id"]
 isOneToOne: true
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"notification_preferences": {
+                  Row: {
+                    "enabled": boolean,"kind": string,"push": boolean,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "enabled"?: boolean,"kind": string,"push"?: boolean,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "enabled"?: boolean,"kind"?: string,"push"?: boolean,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "notification_preferences_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"notifications": {
+                  Row: {
+                    "actor_id": string | null,"created_at": string,"data": NonNullable<Json>,"dedupe_key": string | null,"group_id": string | null,"id": string,"kind": string,"link": string,"push_attempts": number,"push_status": string | null,"pushed_at": string | null,"read_at": string | null,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "actor_id"?: string | null,"created_at"?: string,"data"?: NonNullable<Json>,"dedupe_key"?: string | null,"group_id"?: string | null,"id"?: string,"kind": string,"link": string,"push_attempts"?: number,"push_status"?: string | null,"pushed_at"?: string | null,"read_at"?: string | null,"user_id": string
+                  }
+                  Update: {
+                    "actor_id"?: string | null,"created_at"?: string,"data"?: NonNullable<Json>,"dedupe_key"?: string | null,"group_id"?: string | null,"id"?: string,"kind"?: string,"link"?: string,"push_attempts"?: number,"push_status"?: string | null,"pushed_at"?: string | null,"read_at"?: string | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "notifications_actor_id_fkey"
+      columns: ["actor_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "notifications_group_id_fkey"
+      columns: ["group_id"]
+isOneToOne: false
+      referencedRelation: "groups"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "notifications_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
       referencedRelation: "profiles"
       referencedColumns: ["id"]
     }
@@ -864,6 +916,26 @@ isOneToOne: false
                   }
                   Relationships: [
                     
+                  ]
+                },"push_tokens": {
+                  Row: {
+                    "created_at": string,"id": string,"label": string | null,"last_seen_at": string,"token": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"id"?: string,"label"?: string | null,"last_seen_at"?: string,"token": string,"user_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"id"?: string,"label"?: string | null,"last_seen_at"?: string,"token"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "push_tokens_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
                   ]
                 },"receipt_charges": {
                   Row: {
@@ -1190,6 +1262,12 @@ isOneToOne: false
             "accept_group_invite":
 { Args: { "p_token": string }; Returns: string
                            },
+"account_deletion_blockers":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"account_deletion_blockers_for":
+{ Args: { "p_user": string }; Returns: Json
+                           },
 "add_group_member_by_phone":
 { Args: { "p_group_id": string,"p_name"?: string,"p_phone": string }; Returns: {
               "invite_expires_at": string,"invite_token": string,"member_id": string,"member_status": string
@@ -1206,6 +1284,9 @@ isOneToOne: false
                            },
 "carry_forward_settlement_round":
 { Args: { "p_round_id": string }; Returns: undefined
+                           },
+"claim_push_notifications":
+{ Args: { "p_ids": (string)[],"p_limit"?: number }; Returns: Json
                            },
 "classify_inbox_transactions":
 { Args: { "p_action": string,"p_ids": (string)[] }; Returns: number
@@ -1266,6 +1347,12 @@ isOneToOne: false
 "disable_group_invite_link":
 { Args: { "p_group_id": string }; Returns: undefined
                            },
+"export_my_data":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"finish_push_notifications":
+{ Args: { "p_dead_tokens"?: (string)[],"p_results": Json }; Returns: undefined
+                           },
 "get_expense_details":
 { Args: { "p_expense_id": string }; Returns: Json
                            },
@@ -1303,6 +1390,12 @@ isOneToOne: false
                            },
 "get_money_overview":
 { Args: { "p_today"?: string }; Returns: Json
+                           },
+"get_notification_preferences":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"get_notifications":
+{ Args: { "p_before"?: string,"p_limit"?: number,"p_unread_only"?: boolean }; Returns: Json
                            },
 "get_personal_ledger":
 { Args: Record<PropertyKey, never>; Returns: Json
@@ -1346,6 +1439,9 @@ isOneToOne: false
               "amount_paise": number,"from_member_id": string,"group_id": string,"other_avatar_emoji": string,"other_avatar_url": string,"other_member_id": string,"other_name": string,"other_status": string,"other_user_id": string,"paid_paise": number,"pending_paise": number,"round_id": string,"round_number": number,"to_member_id": string,"to_upi_id": string,"transfer_id": string
             }[]
                            },
+"mark_all_notifications_read":
+{ Args: Record<PropertyKey, never>; Returns: number
+                           },
 "pay_recurring_bill":
 { Args: { "p_amount_paise": number,"p_bill_id": string,"p_due_on": string,"p_paid_on": string,"p_payment_method"?: string,"p_record": boolean,"p_request_id": string }; Returns: Json
                            },
@@ -1361,8 +1457,17 @@ isOneToOne: false
 "record_settlement":
 { Args: { "p_amount_paise": number,"p_from_member": string,"p_group_id": string,"p_method"?: string,"p_note"?: string,"p_request_id": string,"p_settled_on": string,"p_to_member": string }; Returns: string
                            },
+"register_push_token":
+{ Args: { "p_label"?: string,"p_token": string }; Returns: undefined
+                           },
+"remove_all_push_devices":
+{ Args: Record<PropertyKey, never>; Returns: number
+                           },
 "remove_group_member":
 { Args: { "p_member_id": string }; Returns: undefined
+                           },
+"remove_push_device":
+{ Args: { "p_device_id": string }; Returns: undefined
                            },
 "remove_receipt_photo":
 { Args: { "p_receipt_id": string }; Returns: undefined
@@ -1399,6 +1504,9 @@ isOneToOne: false
 "save_money_settings":
 { Args: { "p_alert_below_paise": number,"p_base_version": number,"p_month_start_day": number,"p_monthly_income_paise": number,"p_reserve_amount_paise": number,"p_reserve_kind": string,"p_reserve_percent": number,"p_savings_target_paise": number }; Returns: number
                            },
+"save_notification_preference":
+{ Args: { "p_enabled": boolean,"p_kind": string,"p_push": boolean }; Returns: undefined
+                           },
 "save_personal_category":
 { Args: { "p_category_id": string,"p_emoji": string,"p_name": string }; Returns: string
                            },
@@ -1429,6 +1537,9 @@ isOneToOne: false
 "set_group_member_role":
 { Args: { "p_member_id": string,"p_role": string }; Returns: undefined
                            },
+"set_notifications_read":
+{ Args: { "p_ids": (string)[],"p_read"?: boolean }; Returns: number
+                           },
 "suggest_group_members":
 { Args: { "p_group_id": string }; Returns: {
               "avatar_emoji": string,"avatar_url": string,"full_name": string,"phone_last4": string,"shared_groups": number,"user_id": string
@@ -1439,6 +1550,9 @@ isOneToOne: false
                            },
 "unlink_inbox_transaction":
 { Args: { "p_transaction_id": string }; Returns: undefined
+                           },
+"unregister_push_token":
+{ Args: { "p_token": string }; Returns: undefined
                            },
 "withdraw_expense_correction":
 { Args: { "p_expense_id": string,"p_version": number }; Returns: string

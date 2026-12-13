@@ -161,6 +161,21 @@ describe('AppShell navigation', () => {
     expect(await screen.findByRole('heading', { name: 'Swiggy' })).toBeInTheDocument()
   })
 
+  it('the bell counts unread notifications, on the phone bar and the sidebar, and opens them', async () => {
+    const user = userEvent.setup()
+    const fake = signedIn()
+    renderApp('/app', fake)
+    expect((await screen.findAllByRole('link', { name: 'Notifications, none unread' })).length).toBe(2)
+    fake.groups.notifications.seed({ kind: 'new_member', data: { group: { name: 'Goa Trip' }, member: 'Rahul' }, link: '/app/groups' })
+    // Fetched again on the next page.
+    await user.click(within(screen.getByRole('complementary', { name: 'Sidebar' })).getByRole('link', { name: 'Groups' }))
+    const bells = await screen.findAllByRole('link', { name: 'Notifications, 1 unread' })
+    expect(bells).toHaveLength(2)
+    await user.click(bells[0]!)
+    await waitFor(() => expect(at()).toBe('/app/notifications'))
+    expect(await screen.findByRole('button', { name: 'Unread: Rahul joined Goa Trip' })).toBeInTheDocument()
+  })
+
   it('unknown /app pages show an in-app not-found page, still signed in', async () => {
     renderApp('/app/nope', signedIn())
     expect(await screen.findByRole('heading', { level: 1, name: /wandered off/i })).toBeInTheDocument()

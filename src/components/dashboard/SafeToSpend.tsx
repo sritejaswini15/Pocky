@@ -1,5 +1,6 @@
 import { Link } from 'react-router'
 import { moneyOverviewSource } from '../../data/money'
+import { MONEY_KINDS, useRefreshOnNotification } from '../../data/notifications'
 import { useSource, type Source } from '../../data/source'
 import { formatPaise } from '../../lib/money'
 import { formatDay, moneyAlerts, type MoneyOverview } from '../../lib/moneyPlan'
@@ -14,6 +15,7 @@ import { cx } from '../ui'
  */
 export function SafeToSpendCard({ source = moneyOverviewSource }: { source?: Source<MoneyOverview> }) {
   const resource = useSource(source)
+  useRefreshOnNotification(resource.refresh, [...MONEY_KINDS, 'budget_approaching', 'budget_exceeded'])
   return (
     <section aria-labelledby="safe-to-spend-heading" className="mb-[18px] rounded-2xl border border-line bg-panel p-4 shadow-soft">
       <div className="flex flex-wrap items-start justify-between gap-2">

@@ -1,5 +1,6 @@
 import { Link } from 'react-router'
 import { dashboardSources, type GroupSummary } from '../../data/dashboard'
+import { MONEY_KINDS, useRefreshOnNotification } from '../../data/notifications'
 import { useSource, type Source } from '../../data/source'
 import { whenLabel } from '../../lib/greeting'
 import { useCreateGroup } from '../groups/CreateGroup'
@@ -10,6 +11,7 @@ import { Button } from '../ui'
 
 export function GroupsOverview({ source = dashboardSources.groups, limit = 4 }: { source?: Source<GroupSummary[]>; limit?: number }) {
   const groups = useSource(source)
+  useRefreshOnNotification(groups.refresh, MONEY_KINDS)
   const { openCreateGroup } = useCreateGroup()
   return (
     <SectionCard

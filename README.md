@@ -62,8 +62,16 @@ Intelligent group expense manager and personal finance tracker.
     ignored. Duplicates are caught by reference, amount, date, merchant and source: a certain one
     is left out and named, an uncertain one is flagged for you to review, never dropped. A payment
     you'd already recorded is linked instead of counted twice.
+20. Notifications and application hardening (Phase 12): notifications for invitations, new
+    members, expenses added, waiting for you, disputed and approved, settlement plans, payments to
+    confirm and confirmed, budgets near or over their limit, and reminders to settle; a bell with
+    the unread count, a list with read and unread, mark all as read, each one opening its screen;
+    live (Supabase Realtime) and as push notifications (Firebase Cloud Messaging, optional and
+    free) where the browser supports them, as each person chooses. Then a security review of the
+    whole app, a copy of your data, deleting your account, and complete user journeys tested end
+    to end.
 
-Notifications, PDF statements, Android payment notifications and Account Aggregator imports are
+PDF statements, Android payment notifications and Account Aggregator imports are
 later phases. They are intentionally not built yet: the app shows labelled "coming soon" or empty
 states for them, never sample data.
 
@@ -169,21 +177,28 @@ tests/
 | `/app/inbox/import` | signed-in                         | Import a bank statement: choose a CSV, check what Pocky read (match the columns by hand if needed), choose the rows, consent, import; your imports (remove one); every way to bring transactions in |
 | `/app/insights`  | signed-in                            | Insights: this month against last, week by week, what's changed, budgets and savings; then reports for the period you pick (`?view=daily\|weekly\|monthly`, `&end=`; or `?view=custom&from=&to=`): spending, categories, days of the week, groups, merchants, available balance |
 | `/app/profile`   | signed-in                            | Account: edit name/avatar, add Google or phone, your UPI ID (payment details), sign out |
-| `/app/settings`  | signed-in                            | Appearance (system/light/dark), sign out of this device / everywhere |
+| `/app/notifications` | signed-in                        | Your notifications (`?show=unread` for unread only): newest first, each marked read or unread, opening the screen it's about; mark all as read; older ones on request |
+| `/app/settings`  | signed-in                            | Appearance (system/light/dark); notifications (`#notifications`: which kinds you get in Pocky and as push notifications, push on this device, your devices); sign out of this device / everywhere; download your data; delete your account |
 | `/legal/terms`, `/legal/privacy` | anyone               | Clearly labelled placeholders. |
 
 Unauthenticated → `/login`. New user → `/onboarding`. Existing / onboarded user → `/app`, or
 back to `/join` if they opened an invitation link before signing in.
 
+Any `/app/…` screen opened from a push notification carries `?notification=<id>`: that
+notification is marked read and the parameter leaves the address bar.
+
 ### App shell (Phase 2)
 
-- **Desktop (≥ 1024 px):** left sidebar with the brand, the Inbox button (how many transactions wait to be classified; Phase 11), an **Add expense** button,
+- **Desktop (≥ 1024 px):** left sidebar with the brand, the Inbox button (how many transactions wait to be classified; Phase 11), the notifications bell (how many are unread; Phase 12), an **Add expense** button,
   navigation (Dashboard, Groups, Expenses, Budgets, Ledgers, Settlements, Insights, Inbox), Settings and a
   profile chip.
-- **Phones:** a top bar (menu → drawer with the full navigation, the Inbox button) and a bottom bar (Dashboard,
+- **Phones:** a top bar (menu → drawer with the full navigation, the Inbox button, the notifications bell) and a bottom bar (Dashboard,
   Groups, central **+**, Insights, Profile).
 - All `/app/*` pages are nested routes, so navigation is client-side and never touches the session.
   While the session and profile load, a skeleton of the shell is shown.
+- Each screen is wrapped in an error boundary (Phase 12): if one fails to render, it says so with
+  **Try again** and **Go to the dashboard**, the rest of the shell keeps working, and moving to
+  another screen clears it.
 
 ### How dashboard data works
 
@@ -214,8 +229,11 @@ overview (see [Budgets, savings and safe to spend](#budgets-savings-and-safe-to-
 Since Phase 10, the Spending overview's panels (this month by category, this week and this month
 against the same days before) come from your insights (see
 [Financial insights](#financial-insights-phase-10)). Every dashboard figure is real now. Since
-Phase 11, the header's Inbox button (it replaced the notifications bell) shows how many
-transactions wait to be classified (see [Transaction inbox and imports](#transaction-inbox-and-imports-phase-11)).
+Phase 11, the header's Inbox button shows how many transactions wait to be classified (see
+[Transaction inbox and imports](#transaction-inbox-and-imports-phase-11)). Since Phase 12, the
+bell beside it shows how many notifications are unread, and the money figures refresh when a
+notification about money arrives (see
+[Notifications and application hardening](#notifications-and-application-hardening-phase-12)).
 
 ---
 
@@ -291,12 +309,12 @@ never falls back to sample data, and it refuses to start with a secret/service-r
 ```bash
 npm test                  # unit tests (jsdom, fake client — test-only), incl. the expense splitting engine, the bill splitter, refunds, the personal ledger, personal expenses and categories, budgets, savings and safe to spend, insights and their charts, bank statements read on the device, the transaction inbox, and debt simplification, with fast-check property tests
 npm run typecheck
-npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched), budgets, savings and safe to spend (each figure's definition, bills due, savings limits, every group expense counted once), insights (spending netted by day, merchants, groups, the balance day by day, agreeing with the money overview; yours alone), the transaction inbox (duplicates by reference, imports with consent, classifying, links to expenses, yours alone) (needs db:start)
-npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched), safe to spend followed through group and personal spending, a payment, a bill and savings, insights agreeing with the Budgets page, a bank statement imported and classified (needs db:start)
+npm run test:db           # pgTAP: triggers, constraints, privileges, group + member RLS and guards, messages, group links, who may join a group's live channel, who may read and send messages, expenses (save_group_expense: server-only, validation, RLS, commit-time checks), the ledger (balanced entries, reversals, append-only, pending expenses, balance guards, who may read it), payments, refunds, personal expenses and the personal ledger, every balance in your groups, settlement rounds (finalizing, partial payments, carrying forward, UPI IDs), receipts (the private bucket's policies, photos only at their receipt's path, bills saved as given, confirming), receipt splits (save_receipt_split: server-only, the bill copied from the receipt, every line once, commit-time checks, split once, locked, who may read it), expense approvals (versions kept for good, answers append-only, approving and disputing, corrections, share links, confirming for someone, only approved versions in the books), personal expense management (categories of your own, suggestions and learning, merchant rules, versions, a receipt used once, group books untouched), budgets, savings and safe to spend (each figure's definition, bills due, savings limits, every group expense counted once), insights (spending netted by day, merchants, groups, the balance day by day, agreeing with the money overview; yours alone), the transaction inbox (duplicates by reference, imports with consent, classifying, links to expenses, yours alone), notifications (who is told what, never the actor, preferences, budget alerts, reminders, live channels, push queue), your data (export, deletion with the books intact), a security audit of the whole schema (needs db:start)
+npm run test:integration  # real GoTrue + Postgres + Realtime: OTP, expiry, rate limits, sessions, profile + group RLS, members and invitations, live group updates and chat, expenses through the create-group-expense Edge Function (preview = what the server saves; client shares ignored), the ledger (books, corrections, who can read them, live "ledger" signals), the personal ledger (personal expenses, refunds through the record-expense-refund Edge Function, payments confirmed and declined, transactions read back), who owes whom (the same settlement plan from both ways of reading balances, followed to zero), settlement rounds through the finalize-settlement-round Edge Function (paid in parts, settled, carried forward), receipts saved as read on the device, with or without their photo, receipts split item by item through the split-receipt Edge Function (preview = what the server saves, adding up to the bill; a batch of generated bills), expense approvals (disputed, corrected, answered through a share link signed out, confirmed for someone, corrections of approved expenses withdrawn; balances only from approved versions), personal expense management (categories, suggestions, a correction learned, versions, a receipt attached once, group balances untouched), safe to spend followed through group and personal spending, a payment, a bill and savings, insights agreeing with the Budgets page, a bank statement imported and classified, notifications live on your own channel, push through the send-push Edge Function, double taps and concurrent answers counted once, export and deletion through the delete-account Edge Function (needs db:start)
 npm run test:google       # Google OAuth configuration of the local stack (also part of test:integration)
 npm run test:ocr          # the real Tesseract (WebAssembly, in Node) reading the receipt photos in tests/fixtures/receipts: no network, no AI
 npx playwright install chromium   # once
-npm run test:e2e          # browser journeys against the local stack, including two members in two browsers (needs db:start)
+npm run test:e2e          # browser journeys against the local stack, including two members in two browsers and the complete user journeys (journeys.spec.ts) (needs db:start)
 ```
 
 Google checks depend on whether Google is configured in `supabase/.env`. When it isn't, the
@@ -328,6 +346,7 @@ test calls any AI or paid service.
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | yes | Publishable key (`sb_publishable_…`) or legacy anon key. **Never** a secret/service-role key — the app refuses those. |
 | `VITE_OTP_EXPIRY_SECONDS` | no (300) | Must match the project's SMS OTP expiry |
 | `VITE_OTP_RESEND_SECONDS` | no (60) | Must match the project's minimum SMS interval |
+| `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_VAPID_KEY` | no | Push notifications (Phase 12): the Firebase web app's config and its Web Push key. All five, or push is off ("not set up"). Public by design. |
 
 ### Local Supabase stack (`supabase/.env`, read by the Supabase CLI only)
 
@@ -337,12 +356,16 @@ test calls any AI or paid service.
 | `SUPABASE_AUTH_SMS_TWILIO_ACCOUNT_SID` / `_MESSAGE_SERVICE_SID` / `_AUTH_TOKEN` | Placeholders locally (see note in config.jsonc) |
 | `POCKY_LOCAL_SMS_SINK_ENABLED` / `POCKY_LOCAL_SMS_SINK_SECRET` | Local send-SMS hook: delivers codes to the local SMS inbox (`npm run sms:inbox`) or the automated tests' sink |
 
+Push notifications (optional) also need, on the server only: the Edge Function secret
+`FIREBASE_SERVICE_ACCOUNT` and two Vault secrets in the database. See
+[Push notifications](#push-notifications).
+
 ### Where each kind of setting lives
 
 | Kind | Examples | Where |
 | --- | --- | --- |
 | Public frontend config | Supabase URL, publishable key, OTP timings | `.env.local` (local) / hosting provider env (prod). Visible to anyone using the app. |
-| Backend-only secrets | Supabase secret / service-role key, database password | Never in this app. Only the Supabase CLI and tests use the local service key, read at runtime from `supabase status`. |
+| Backend-only secrets | Supabase secret / service-role key, database password, Firebase service account | Never in this app. Only the Supabase CLI and tests use the local service key, read at runtime from `supabase status`. Push: `FIREBASE_SERVICE_ACCOUNT` (Edge Function secret) and the Vault secrets `pocky_functions_url` / `pocky_service_role_key`. |
 | Supabase-managed provider config | Google Client ID + **Client Secret**, SMS provider credentials, OTP expiry, rate limits | Local: `supabase/.env` + `supabase/config.jsonc`. Hosted: Supabase Dashboard → Authentication. |
 
 No secrets are needed in the frontend. The Google client secret and SMS provider credentials live
@@ -2632,3 +2655,215 @@ Migration `20261229120000_transaction_inbox.sql`:
 **Not included:** PDF statements, Android payment notifications and Account Aggregator imports
 (later phases, labelled in the app); income tracking (money in can only be ignored); splitting
 one payment into several expenses; automatic classification rules.
+
+---
+
+## Notifications and application hardening (Phase 12)
+
+Pocky tells people when something needs them or changed for them, in the app, live, and as push
+notifications if they want them. This phase also reviewed the whole app for security and
+integrity, added a copy of your data and account deletion, and tested complete user journeys
+end to end.
+
+### What you're told, and who is told
+
+Every notification is made by the database, in the same transaction as what it's about, so none
+is lost or made for something that didn't happen. Nobody is told about what they did themselves.
+
+| Kind | When | Who is told | Opens |
+| --- | --- | --- | --- |
+| New group invitation | You're added to a group, or you sign up with a number you were invited on | You | The group |
+| New group member | Someone joins or is added | The group's other members | The group |
+| Expense added | An expense is added that you aren't part of | The group's other members | The expense |
+| Expense awaiting approval | An expense you're in is added or corrected | Everyone in it who hasn't accepted it, with their share | The expense |
+| Expense disputed | Someone disputes it or asks for a correction | Whoever added it, with the reason | The expense |
+| Expense approved | Everyone in it agreed | Everyone in it, and whoever added it | The expense |
+| Settlement plan created | The group's expenses are finalized | Everyone in the plan who pays or receives, with how much | Settle up |
+| Payment confirmation requested | Someone says they paid you | You | Settlements |
+| Payment marked as paid | Your payment is confirmed, or recorded as received | Whoever paid | The group's ledger |
+| Budget approaching its limit | A budget reaches 80% in its period | You | Budgets |
+| Budget exceeded | A budget reaches 100% | You | Budgets |
+| Upcoming settlement reminder | You still owe on an open round: 3 days after it was finalized, then weekly until paid | Whoever owes | Settle up |
+
+Each budget level, approval, plan, payment and weekly reminder is told once (a key per
+notification). A budget alert comes again only for a new period or a new amount. Reminders are
+sent daily at 09:00 IST by `pg_cron` and count payments waiting for confirmation as paid.
+
+### In the app
+
+- **The bell** in the header (sidebar on desktop, top bar on phones) shows how many are unread,
+  and opens `/app/notifications`.
+- **The list:** newest first, each with its icon, what happened, the details and when. Unread ones
+  are marked. Opening one marks it read and goes to its screen. Each can be marked read or unread.
+  **Mark all as read**, **All / Unread**, and older ones on request (up to 200).
+- **Choosing what you get:** Settings → Notifications lists every kind by topic (Groups,
+  Expenses, Settling up, Budgets). Each can be on or off in Pocky, and on or off as a push
+  notification. A kind turned off isn't made at all, so it's never pushed either.
+
+### Live updates (Supabase Realtime)
+
+Each person has a private Realtime channel, `user:<their id>`, that only they can join. The
+database sends each new notification on it (`realtime.send`, private). The app listens once,
+updates the bell, and refreshes what the notification is about: the dashboard's money figures,
+Settlements and Expenses on money changes, the reviews waiting for you on expense changes, and
+Budgets on budget alerts. Group screens keep their group channels (Phase 3C). Nobody can send on
+either kind of channel from a client.
+
+### Push notifications
+
+Optional, and free: web push through Firebase Cloud Messaging (no paid plan, no AI). Where the
+browser supports it, Settings → Notifications → **Push on this device** turns it on: the browser
+asks permission, the device's token is saved (up to 10 devices each), and push can be turned off
+here or for any device. Signing out forgets this device's token; signing out everywhere forgets
+all of them. A push isn't shown while Pocky is open and visible (the bell already counts it).
+Tapping one opens its screen.
+
+How a push is sent: a notification for someone with push on for its kind and a device is queued
+(`push_status = 'pending'`). The database calls the `send-push` Edge Function (`pg_net`), which
+claims the queued ones, sends each to every device of its person through the FCM HTTP v1 API
+(signed with the service account, in the function), and records the result. A device FCM says is
+gone is removed. Failures are retried every 5 minutes (`pg_cron`), up to 3 attempts, for a day.
+Without Firebase set up, queued notifications are marked skipped and nothing else changes.
+
+**Setting it up** (each step is free):
+
+1. In the [Firebase console](https://console.firebase.google.com/), create a project (or use the
+   Google Cloud project you made for Google sign-in) and add a **Web app**. Its config gives
+   `apiKey`, `projectId`, `messagingSenderId` and `appId`.
+2. Project settings → Cloud Messaging → **Web Push certificates** → Generate key pair: the VAPID
+   key.
+3. Put the five values in the app's environment (`.env.local` locally; your host's env for
+   production): `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_PROJECT_ID`,
+   `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_VAPID_KEY`. They
+   are public by design. The service worker is `public/firebase-messaging-sw.js`.
+4. Project settings → Service accounts → **Generate new private key**. Give the JSON to the Edge
+   Function as a secret, never to the app:
+   `npx supabase secrets set FIREBASE_SERVICE_ACCOUNT="$(cat service-account.json)"`, then delete
+   the file.
+5. Tell the database where the function is, in the SQL editor (Vault keeps both encrypted):
+
+   ```sql
+   select vault.create_secret('https://<project-ref>.supabase.co/functions/v1', 'pocky_functions_url');
+   select vault.create_secret('<the project''s service role key>', 'pocky_service_role_key');
+   ```
+
+   Until both exist, nothing is queued and Settings says push isn't set up. The function accepts
+   only that key.
+
+### Your data
+
+Settings → **Your data** → **Download your data**: one JSON file (`pocky-data-YYYY-MM-DD.json`,
+from `export_my_data()`) with your profile; your groups with your role and balance; the group
+expenses you were in with your share; your payments; your messages; your personal expenses with
+every version; categories, merchant rules, money settings, balances, budgets, bills and their
+payments, savings; receipts with their items; statement imports and inbox; notifications and
+preferences; and your devices (their names, not their tokens). Other people appear only by name:
+never their numbers or anything of theirs.
+
+### Deleting your account
+
+Settings → **Delete account**. You must leave every group first, so nobody's books are left owing
+to an account that's gone. Until then, it lists the groups you're still in, with your balance in
+each and a link to leave. Then you type DELETE to confirm, and the `delete-account` Edge Function:
+
+1. checks again on the server that you're in no group (`409 in_groups` otherwise),
+2. deletes your receipt photos from Storage,
+3. deletes your account. Your profile and everything that was only yours go with it (personal
+   expenses, budgets, savings, bills, receipts, inbox, notifications, devices).
+
+Groups you were in keep their history. Your past memberships stay, without you, as "Deleted
+account", so every balance still adds up. The books only forget who posted each entry. Other
+people's notifications stop naming you. You're signed out with a message saying the account was
+deleted.
+
+### Hardening review
+
+| Area | What's in place | Checked by |
+| --- | --- | --- |
+| Authentication | Phone OTP and Google through Supabase Auth. OTP expiry, resend limits and Auth rate limits. One-hour access tokens with refresh-token rotation (reuse window 10 s). Anonymous sign-ins off. The app refuses to start with a secret key. Edge Functions check the user's token with the Auth server. | `phone-auth.test.ts`, `google-oauth.test.ts`, `auth.spec.ts` |
+| Database RLS | Every table in `public` has row level security. Clients never write a table directly: every change goes through a function that checks who you are and what you may do. Every function pins its `search_path`. Signed out, only the invitation and share-link functions run. The private schema is closed to clients. | `security_audit.test.sql` (whole schema) and each feature's suite |
+| API validation | Every function checks its input and says what's wrong (`22023`). The app parses every answer (Zod). Edge Functions validate their bodies. Notification links must be `/app` paths, checked in the database, the app and the service worker. | Each suite; `notifications.test.ts` |
+| Financial integrity | Integer paise everywhere. Double-entry books whose postings add up to zero, append-only, with corrections as reversals. Splits, receipt splits and settlement plans are worked out on the server, never trusted from the client. Only approved expenses count. | `security_audit.test.sql` (books add up across all groups), ledger suites, `journeys.spec.ts` |
+| Duplicate requests | Every retryable action carries a request id that is unique in the database, so a double tap or a retry never makes two. Every notification has a key, so it's made once. | `security_audit.test.sql` (every request id unique); `notifications.test.ts` (same expense sent twice, same payment twice) |
+| Concurrent updates | Row locks in the functions that change balances. Answers name the version they answer. The push queue is claimed with `skip locked`. | `notifications.test.ts` (two answers at once: one approval, one entry) |
+| Receipt storage | A private bucket, images only, up to 5 MB. Each person reads, uploads and deletes only in their own folder, uploads only at their receipt's path, and can't overwrite. Photos are deleted with the account. | `security_audit.test.sql`, `receipts.test.sql`, `delete-account.test.ts` |
+| Invitation links | 256-bit random tokens, stored only as hashes (a group's reusable link only in the private schema, for its admins). Kept in the URL fragment, never sent to a server, and cleared from the address bar. Single use; share links expire. | `security_audit.test.sql`, `members.spec.ts`, approvals suites |
+| Error handling | Each screen has an error boundary. Every request failure becomes a plain message with a retry. A failing notification never blocks the action it's about (logged, not raised). Push failures are retried, and devices that are gone are removed. | `ErrorBoundary.test.tsx`, page tests, `push.test.ts` |
+| Session expiry | A session that ends or is revoked elsewhere returns you to sign-in with a message. Sign out everywhere ends every session. Push tokens are forgotten on sign-out. | `phone-auth.test.ts`, `routing.test.tsx`, `auth.spec.ts`, `push.test.ts` |
+| Data export | `export_my_data()`: everything that's yours, nothing of anyone else's. | `account_data.test.sql`, `notifications.test.ts`, `journeys.spec.ts` |
+| Account deletion | Only after leaving every group, checked on the server. The books are intact and the person is anonymised. | `account_data.test.sql`, `delete-account.test.ts`, `notifications.test.ts`, `journeys.spec.ts` |
+
+### In the database
+
+Migration `20261230120000_notifications.sql`:
+
+- `notifications` (kind, group, actor, details, link, key, read, push status), `notification_preferences`
+  (in Pocky and push, per kind; on unless turned off), `push_tokens` (device token and name).
+  Row level security: you read your own; nobody writes them directly.
+- `private.notify(...)` makes one notification (skipping the actor, kinds turned off, repeats),
+  queues it for push when wanted, and sends it on your channel. An `AFTER INSERT` trigger on
+  `group_activity` turns group events into notifications. Statement triggers on
+  `personal_postings` and `postings` check budgets. `pg_cron` runs the reminders
+  (`pocky-settlement-reminders`, daily 03:30 UTC) and the push retries (`pocky-push-sweep`,
+  every 5 minutes). `pg_net` calls `send-push`.
+- Functions (signed in): `get_notifications`, `set_notifications_read`,
+  `mark_all_notifications_read`, `get_notification_preferences`, `save_notification_preference`,
+  `register_push_token`, `unregister_push_token`, `remove_push_device`, `remove_all_push_devices`.
+  Server only: `claim_push_notifications`, `finish_push_notifications`.
+- Realtime: "People receive their own notifications" lets each person join `user:<their id>`.
+
+Migration `20261231120000_account_data.sql`:
+
+- `export_my_data()`, `account_deletion_blockers()` and, server only,
+  `account_deletion_blockers_for(user)`.
+- Before a profile is deleted: its memberships are ended (an admin's role passes to the longest
+  standing member), kept as "Deleted account" (`group_members.account_deleted_at`), and other
+  people's notifications stop naming it. The books' append-only guard allows only forgetting who
+  posted an entry.
+
+Edge Functions: `send-push` (called by the database with the service role key) and
+`delete-account` (signed in). Shared code in `supabase/functions/_shared/`: `notification-text.ts`
+(each notification's words, used by the app and by push), `push.ts` (FCM), `delete-account.ts`.
+
+### Tests
+
+- **Unit:** `notification-text.test.ts` (every kind's words), `push.test.ts` (the service
+  account, its signed token, FCM messages, results, the send-push flow),
+  `delete-account.test.ts`; `src/lib/notifications.test.ts` and `src/lib/push.test.ts` (reading,
+  links, ages, push support, enabling and forgetting); `NotificationsPage.test.tsx` (the list,
+  read and unread, mark all, filters, opening one, older ones, failures);
+  `SettingsPage.test.tsx` (preferences, push on this device, your data, deleting the account,
+  blocked by groups); `AppShell.test.tsx` (the bell's count); `ErrorBoundary.test.tsx`. Fake
+  backend: `tests/support/fake-notifications.ts`.
+- **Database:** `notifications.test.sql` (58: privileges and cron; who is told about each event,
+  never the actor; reading and marking; validation; preferences; plans and reminders on their
+  days; payments; budget alerts as soon as they're reached, once per level; live channels; the
+  push queue, claimed and finished, devices moved and removed), `account_data.test.sql` (22:
+  export, blockers, deletion with the books intact, an admin's group kept with an admin),
+  `security_audit.test.sql` (16: the whole schema's rules, see the review above).
+- **Integration** (`notifications.test.ts`, real phone sign-ups): told live on your own channel,
+  which nobody else can join; review requests and approvals; a retry and two taps at once counted
+  once; reading and preferences; a push through `pg_net` and `send-push` (skipped without
+  Firebase); payments asked and confirmed; export, deletion refused while in a group, then done
+  with the books intact and the session ended.
+- **Complete journeys** (`journeys.spec.ts`, real browsers, on a phone and on desktop, nothing
+  done through the database):
+  1. **The group journey:** Hari creates an account and a group, adds Rahul (told live) and invites
+     Meera, who signs up and is in it. Hari records a dinner. Rahul and Meera each open the
+     notification, review it and accept it. It enters the ledger as one balanced entry. Pocky
+     shows who owes whom (Rahul's overview: owes ₹300). Hari finalizes. Rahul and Meera are told
+     to settle up and pay. Hari opens the request to confirm, and confirms. Rahul is told it
+     counts. Everyone's overview ends at ₹0 owed and ₹300 spent, the books agree, and mark all as
+     read clears the bell.
+  2. **The personal journey:** Sam adds a Food budget and two expenses. Notifications warn at 84%
+     and when it's reached, and lead to Budgets. The overview counts both. Sam downloads their
+     data, then deletes the account and is signed out.
+
+**Hosted project:** `npx supabase db push`, then
+`npx supabase functions deploy send-push delete-account`. Push is optional (see
+[Push notifications](#push-notifications)). Without it, notifications still work in the app and
+live.
+
+**Not included:** email or SMS notifications (push and in-app only); quiet hours; notifications
+grouped into digests; push on iPhones outside an installed web app (Safari allows web push only
+for apps added to the home screen).

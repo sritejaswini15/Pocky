@@ -9,6 +9,7 @@ import { EmptyState, SectionCard, SectionError, Skeleton } from '../components/s
 import { Button, Notice } from '../components/ui'
 import { myReviewsSource } from '../data/approvals'
 import { personalLedgerSource } from '../data/ledger'
+import { MONEY_KINDS, useRefreshOnNotification } from '../data/notifications'
 import { useSource } from '../data/source'
 import type { ReviewItem } from '../lib/approvals'
 import { EXPENSE_CATEGORIES, type ExpenseCategory } from '../lib/expenses'
@@ -38,6 +39,7 @@ import { newPersonalExpensePath } from './LedgersPage'
 export function ExpensesPage() {
   usePageTitle('Expenses')
   const books = useSource(personalLedgerSource)
+  useRefreshOnNotification(books.refresh, MONEY_KINDS)
   return (
     <>
       <PageHeader
@@ -264,6 +266,7 @@ const categoryOf = (key: string) => EXPENSE_CATEGORIES[(key in EXPENSE_CATEGORIE
 /** Group expenses waiting for you: shown only when there are some. */
 function ReviewsCard() {
   const reviews = useSource(myReviewsSource)
+  useRefreshOnNotification(reviews.refresh, ['expense_awaiting_approval', 'expense_approved', 'expense_disputed'])
   if (reviews.status === 'error') {
     return (
       <SectionCard id="expense-reviews" title="Waiting for you" className="mb-[18px]">

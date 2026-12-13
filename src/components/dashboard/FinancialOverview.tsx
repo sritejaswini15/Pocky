@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 import { Link } from 'react-router'
 import { dashboardSources } from '../../data/dashboard'
 import { arrivesWith } from '../../data/features'
+import { MONEY_KINDS, useRefreshOnNotification } from '../../data/notifications'
 import { useSource, type Source } from '../../data/source'
 import { formatPaise } from '../../lib/money'
 import { ArrowDownLeftIcon, ArrowUpRightIcon, ClockIcon, PiggyIcon, ReceiptIcon, RetryIcon, WalletIcon } from '../icons'
@@ -55,6 +56,7 @@ export function FinancialOverview({ sources = {} }: { sources?: FinancialSources
 
 function MetricCard({ metric, source }: { metric: Metric; source: Source<number | null> }) {
   const resource = useSource(source)
+  useRefreshOnNotification(resource.refresh, MONEY_KINDS)
   const Icon = metric.icon
   return (
     <div className="flex h-full flex-col rounded-2xl border border-line bg-panel px-3.5 py-3 shadow-soft sm:px-4 sm:py-3.5">

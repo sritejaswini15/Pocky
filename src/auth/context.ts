@@ -25,7 +25,8 @@ export type AuthContextValue = {
   clearNotice: () => void
   reloadProfile: () => void
   setProfile: (profile: Profile) => void
-  signOut: () => Promise<void>
+  /** Signs out of this device; `notice` is then shown on the sign-in page. */
+  signOut: (notice?: string) => Promise<void>
   /** Revoke all of this user's sessions on every device. */
   signOutEverywhere: () => Promise<{ error?: string }>
 }

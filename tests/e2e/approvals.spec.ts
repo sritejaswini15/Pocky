@@ -38,6 +38,8 @@ async function addByPhone(page: Page, groupUrl: string, phone: string, name?: st
 }
 
 test('a shared expense is reviewed, disputed, corrected and approved, and counts only then', async ({ page, browser, sink, db, createdPhones }) => {
+  // Three people in three browsers, about 20 page loads: like the other long journeys, more than the default minute.
+  test.setTimeout(120_000)
   const rahulPhone = newPhone(createdPhones)
   const rahulContext = await browser.newContext({ viewport: page.viewportSize() })
   const rahul = await rahulContext.newPage()
